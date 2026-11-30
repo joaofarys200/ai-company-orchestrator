@@ -337,8 +337,9 @@ def test_phase7_webview2_tauri_ipc_ui_and_voice_sync_e2e() -> None:
     try:
         with sync_playwright() as p:
             browser = None
-            # Prefer real WebView2 Chromium engine (msedge) on Windows; fall back to Chromium in headless CI
-            if sys.platform == "win32":
+            # Prefer real WebView2 Chromium engine (msedge) on local Windows desktop;
+            # use Playwright's pinned Chromium in headless CI (installed explicitly via playwright install chromium).
+            if sys.platform == "win32" and not os.environ.get("CI") and not os.environ.get("GITHUB_ACTIONS"):
                 try:
                     browser = p.chromium.launch(channel="msedge", headless=True)
                 except Exception:

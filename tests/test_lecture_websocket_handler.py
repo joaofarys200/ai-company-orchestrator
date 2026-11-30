@@ -36,7 +36,26 @@ class MockConnectionManager:
 
 def test_lecture_websocket_workflow(tmp_path, monkeypatch):
     # Ensure lecture test never writes inside the workspace obsidian_vault/
-    # and stays isolated if backend.startup.configure_runtime_environment() loaded .env earlier.
+    # and stays isolated if backend.startup.configure_runtime_environment() loaded .env earlier,
+    # and stays deterministic on headless CI runners without audio hardware.
+    import services.lecture_recorder as lr_mod
+
+    class _FakeStream:
+        def start(self):
+            return None
+
+        def stop(self):
+            return None
+
+        def close(self):
+            return None
+
+    class _FakeSd:
+        @staticmethod
+        def InputStream(*_args, **_kwargs):
+            return _FakeStream()
+
+    monkeypatch.setattr(lr_mod, "sd", _FakeSd())
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OBSIDIAN_VAULT_PATH", raising=False)
 
