@@ -91,8 +91,8 @@ export function getVoiceVisualMeta(
     case 'transcribing':
       return {
         status: voiceStatus,
-        label: 'A transcrever...',
-        orbLabel: 'WHISPER A TRANSCREVER...',
+        label: 'A processar áudio...',
+        orbLabel: 'GEMINI LIVE A PROCESSAR...',
         shortLabel: 'A transcrever',
         hex: '#f59e0b',
         rgba: 'rgba(245, 158, 11, 0.16)',
@@ -127,7 +127,7 @@ export function getVoiceVisualMeta(
       return {
         status: voiceStatus,
         label: 'A reproduzir resposta...',
-        orbLabel: 'JARVIS A FALAR (TTS)...',
+        orbLabel: 'GEMINI LIVE A FALAR...',
         shortLabel: 'A falar',
         hex: '#38bdf8',
         rgba: 'rgba(56, 189, 248, 0.18)',

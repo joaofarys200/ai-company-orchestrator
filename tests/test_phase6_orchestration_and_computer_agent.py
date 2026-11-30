@@ -649,12 +649,22 @@ def test_domain_worker_runtime_routes_phase6_ai_and_mission_actions_and_fails_cl
     asyncio.run(_run())
 
 
-def test_local_voice_and_sounddevice_preserved_intact():
+def test_gemini_live_and_study_audio_preserved_after_local_voice_cleanup():
+    import importlib
     import sounddevice  # noqa: F401
-    import voice_service  # noqa: F401
-    from backend.services.voice_runtime import VoiceDirectiveService  # noqa: F401
+    from gemini_live import GeminiLiveService  # noqa: F401
+    from backend.services.voice_runtime import VoiceDirectiveService, normalize_voice_prompt  # noqa: F401
+    from services.lecture_recorder import LectureRecorderService  # noqa: F401
+    from services.lecture_synthesizer import LocalTranscriber  # noqa: F401
 
-    assert hasattr(voice_service, "VoiceService")
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("voice_service")
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("services.voice_tts")
+    assert normalize_voice_prompt("abro o Excel") == "Abre o Excel"
+    assert GeminiLiveService is not None
+    assert LectureRecorderService is not None
+    assert LocalTranscriber is not None
     assert VoiceDirectiveService is not None
 
 

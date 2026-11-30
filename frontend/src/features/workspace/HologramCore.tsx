@@ -481,7 +481,7 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
           <button
             onClick={() => stopVoiceSpeaking()}
             className="p-2 rounded-full text-cyan-300 hover:bg-cyan-500/15 transition-all cursor-pointer"
-            title="Interromper resposta falada (TTS)"
+            title="Interromper resposta falada (Gemini Live)"
           >
             <Square className="w-3.5 h-3.5 fill-current" />
           </button>

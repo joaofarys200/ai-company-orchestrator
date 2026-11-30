@@ -105,7 +105,7 @@ class VoiceWebSocketHandler:
                         websocket,
                         {
                             "type": "system",
-                            "content": "Reconhecimento de Voz está desativado (VOICE_MODE=none).",
+                            "content": "Gemini Live desativado (VOICE_MODE=none).",
                         },
                     )
                     await self.connections.broadcast(
@@ -113,7 +113,7 @@ class VoiceWebSocketHandler:
                             "type": "voice_status",
                             "status": "error",
                             "error_code": "VOICE_DISABLED",
-                            "error": "Reconhecimento de Voz desativado (VOICE_MODE=none).",
+                            "error": "Gemini Live desativado (VOICE_MODE=none).",
                         }
                     )
             except Exception as voice_error:

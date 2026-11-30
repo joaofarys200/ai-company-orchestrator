@@ -6,7 +6,7 @@ import uuid
 from typing import Any
 
 from backend.logging_config import log_event
-from backend.services.voice_service import normalize_voice_prompt
+from backend.services.voice_runtime import normalize_voice_prompt
 from backend.websocket.context import WebSocketSessionState
 from backend.websocket.contracts import MessageHandler
 from backend.websocket.gateway import ConnectionManager

@@ -16,7 +16,6 @@ from backend.services.local_app_service import (
     find_local_app_request,
     normalize_voice_command_text,
 )
-from backend.services.voice_service import normalize_voice_prompt
 from backend.websocket.gateway import ConnectionManager
 from security.permission_gateway.policy_engine import PermissionPolicyEngine
 from security.safety_classifier import SafetyClassifier, SafetyStatus
@@ -106,6 +105,40 @@ VOICE_MUTATION_DISQUALIFIERS = {
     "format",
     "mkfs",
 }
+
+
+def normalize_voice_prompt(text: str) -> str:
+    """Normaliza variantes faladas comuns de pedidos de abertura para forma canónica."""
+    clean = text.strip()
+    lower = clean.lower()
+
+    replacements = [
+        ("ok, abro o ", "abre o "),
+        ("ok, abro a ", "abre a "),
+        ("ok, abro um ", "abre um "),
+        ("ok, abro uma ", "abre uma "),
+        ("ok abro o ", "abre o "),
+        ("ok abro a ", "abre a "),
+        ("ok abro um ", "abre um "),
+        ("ok abro uma ", "abre uma "),
+        ("abro o ", "abre o "),
+        ("abro a ", "abre a "),
+        ("abro um ", "abre um "),
+        ("abro uma ", "abre uma "),
+        ("avas o ", "abras o "),
+        ("avas um ", "abras um "),
+        ("avas ", "abre "),
+        ("avas o", "abre o"),
+        ("que tu avas ", "que tu abras "),
+    ]
+
+    for old, new in replacements:
+        if lower.startswith(old):
+            clean = clean[len(old) :]
+            clean = new.capitalize() + clean
+            break
+
+    return clean
 
 
 def _compute_pending_integrity_hash(prompt: str, action: str, resource: str) -> str:

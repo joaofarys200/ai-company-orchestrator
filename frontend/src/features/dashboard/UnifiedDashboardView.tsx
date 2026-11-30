@@ -255,7 +255,7 @@ export const UnifiedDashboardView: React.FC<UnifiedDashboardViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleTts(!voiceTtsEnabled)}
-                    title={voiceTtsEnabled ? 'Resposta falada (TTS) ativa' : 'Resposta falada (TTS) silenciada'}
+                    title={voiceTtsEnabled ? 'Áudio Gemini Live ativo' : 'Áudio Gemini Live silenciado'}
                     className={`inline-flex h-8.5 w-8.5 items-center justify-center rounded-md border transition cursor-pointer ${
                       voiceTtsEnabled
                         ? 'border-cyan-500/35 bg-cyan-500/12 text-cyan-200'
