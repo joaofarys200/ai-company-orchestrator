@@ -98,3 +98,62 @@ Documentação formal publicada em [THIRD_PARTY_LICENSES.md](file:///c:/Users/jo
 - O workflow [.github/workflows/tauri-windows-validation.yml](file:///c:/Users/joaor/Desktop/JarvisOS/.github/workflows/tauri-windows-validation.yml) executará automaticamente assim que for aberto um Pull Request de `fix/eliminate-cmd-windows` para `main`.
 
 **Classificação Final:** **`READY FOR PR`**
+
+---
+
+## 7. Auditoria Pós-Migração, Correção IPC P0 e Limpeza Técnica Controlada (Branch `feat/workflow-studio-engine`)
+
+### 7.1 Nota Sobre Documentação Histórica de Migração
+- `docs/migration/AUTONOMOUS_MIGRATION_STATE.md` e `docs/migration/POST_MERGE_VALIDATION.md` tinham sido removidos originalmente no commit `ad2c8bf` (integrado em `origin/main` via PR #6 `3ec7539`). Nesta branch (`fix/workflow-interview-engine`), [AUTONOMOUS_MIGRATION_STATE.md](./AUTONOMOUS_MIGRATION_STATE.md) foi restaurado e atualizado como registo consolidado das Fases 1–6 do roadmap Gemini Live e trilhos paralelos, em conjunto com [GEMINI_LIVE_PHASE3_MIGRATION_STATE.md](./GEMINI_LIVE_PHASE3_MIGRATION_STATE.md) e [GEMINI_LIVE_PHASE4_MIGRATION_STATE.md](./GEMINI_LIVE_PHASE4_MIGRATION_STATE.md) e com este documento (`POST_CLEANUP_AUDIT.md`).
+- O conjunto de documentação do repositório foi sincronizado com a realidade pós-Tauri 2 + Rust (`README.md`, `ARCHITECTURE.md`, `docs/PROJECT_MAP.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `schemas/README.md`, **12** Draft-07 JSON Schemas em `schemas/`, Python `3.14.7`, e **`300` / `352`** tipos de mensagens sincronizados em `websocket_schema.py`, `backend/websocket/contracts.py` e `frontend/src/protocol/websocket.ts`).
+
+### 7.2 Diagnóstico e Correção P0 (`Falha IPC Tauri ao enviar workflow_ai_interview_start.`)
+1. **Causa-raiz dupla confirmada por logs vivos (`%LOCALAPPDATA%\JarvisOS\logs\`) e inspeção estática**:
+   - **Erro subjacente no bundle instalado desatualizado**: o instalador anterior (`runtime-bundle.zip` SHA-256 `17a8c51d...`) ainda empacotava a versão antiga de `workflow_ai_service.py` que acedia a `res.parsed_json` (`AttributeError`) após resposta HTTP 200 OK do Ollama (`qwen3.5:9b`), fazendo o RPC `workflow.ai_interview` devolver `AppError { code: "WORKFLOW_AI_INTERVIEW_FAILED", message: ... }`.
+   - **Mascaramento IPC no Frontend ([TauriTransportAdapter.ts](file:///c:/Users/joaor/Desktop/JarvisOS/frontend/src/transport/TauriTransportAdapter.ts))**: o Tauri 2 rejeita promessas `invoke()` com objetos `{ code, message }` (não `instanceof Error`), e `invoke`/`openStream`/`send` descartavam `err.code` e `err.message`, substituindo-os por `Falha IPC Tauri ao enviar workflow_ai_interview_start.` ou `"[object Object]"`.
+   - **Alinhamento de timeouts**: `src-tauri/src/workflows/dispatch.rs` e `frontend/src/features/workflows/useWorkflowStudio.ts` tinham timeouts inferiores ao pior caso de 2 tentativas do `WorkflowAiService` (ex.: `60s` em Rust vs `45s × 2 = 90s` em Python para entrevista IA).
+2. **Correções aplicadas**:
+   - Extraídos `extractTauriErrorDetail`, `formatTauriErrorMessage` e `normalizeIpcInvokeError` em `TauriTransportAdapter.ts` (`REMOTE_ERROR` / `TIMEOUT` com preservação integral de `[CODE] message`, `details.backendCode`, `cause` e `console.error` estruturado).
+   - Alinhados os timeouts IPC/RPC: entrevista `105s` Rust / `120s` frontend; geração e modificação IA `160s` Rust / `180s` frontend; proposta de nó `120s` Rust / `135s` frontend.
+   - Regenerado `src-tauri/py-runtime/runtime-bundle.zip` já contendo as correções de `ModelResponse` (`structured_output`, `model`, `provider`) em `workflow_ai_service.py`, `model_service.py` e `domain_bridge.py`.
+   - Cobertura de regressão adicionada em [workflowStudio.test.ts](file:///c:/Users/joaor/Desktop/JarvisOS/frontend/src/transport/__tests__/workflowStudio.test.ts) e [src-tauri/src/workflows/dispatch.rs](file:///c:/Users/joaor/Desktop/JarvisOS/src-tauri/src/workflows/dispatch.rs) (incluindo round-trip stdio JSON-RPC real com sucesso e erro).
+
+### 7.3 Integridade Criptográfica e Zip-Slip do Bundle Python
+- **Pinning em compile-time ([src-tauri/build.rs](file:///c:/Users/joaor/Desktop/JarvisOS/src-tauri/build.rs))**: quando `py-runtime/manifest.json` e `py-runtime/runtime-bundle.zip` estão presentes no build, `build.rs` recalcula o SHA-256 do ZIP, valida correspondência exata com `manifest.json:bundle_sha256` (falhando a compilação em caso de divergência) e embute `JARVIS_BUNDLED_PY_RUNTIME_SHA256` dentro de `jarvis-os.exe`.
+- **Verificação fail-closed em runtime ([src-tauri/src/workers/supervisor.rs](file:///c:/Users/joaor/Desktop/JarvisOS/src-tauri/src/workers/supervisor.rs))**:
+  - `ensure_bundled_python_runtime_with_expected_sha` calcula o SHA-256 real de `runtime-bundle.zip` **antes** da extração e antes de confiar em `.extracted_sha256`, rejeita discrepâncias contra o hash confiável de compilação e/ou `manifest.json` (sem fallback fraco `size:{len}`), rejeita atalhos pré-extraídos quando existe bundle/hash, valida todas as entradas do Central Directory ZIP contra traversal (`..`, caminhos absolutos, drives/streams, bytes nulos) e symlinks/reparse points (`validate_zip_archive_paths`), extrai para diretoria temporária `python-bundle.staging` com swap atómico e grava `.extracted_sha256` apenas após validação final.
+  - Provado via testes unitários Rust (`bundled_runtime_rejects_tampered_zip_manifest_and_zip_slip_and_extracts_verified_bundle`) e adulteração real do `runtime-bundle.zip` contra `jarvis-os.exe` release (`TAMPER_EXIT=2`, `STAMP_EXISTS=False`, `bundle_integrity_rejected`).
+
+### 7.4 Forense de Checkpoints, WebSockets Legados, Python `3.14` & Limpeza Controlada
+- **Checkpoints (`agents/autonomous_loop/.checkpoints/`)**: Confirmado via histórico Git que os `193` ficheiros removidos em `ad2c8bf` eram artefactos sintéticos de testes/benchmark (`m_ctrl_01..03` e `m_p40_*`, gerados sem `checkpoint_dir`), com **zero** impacto nas missões reais (`database.db` e `workspace/.jarvis/projects/*/missions/*/checkpoints/`) e zero falhas em `restore_latest_checkpoint()` (`test_crash_recovery_loop.py` e `test_autonomous_loop_controller.py` passam integralmente). Adicionado `agents/autonomous_loop/.checkpoints/` ao `.gitignore` sem apagar os 4 `.json` locais existentes.
+- **WebSockets / `server.py`**: Confirmado que o executável empacotado Tauri usa exclusivamente `TauriTransportAdapter` + IPC nativo + pipes stdio NDJSON (sem servidor WS `:8001` nem HTTP `:8000`; `websockets` em runtime serve apenas o cliente de saída `gemini_live.py` quando `VOICE_MODE=gemini_live`). `WebSocketTransportAdapter.ts` e `server.py` foram preservados como `LEGADO AINDA NECESSÁRIO` para os harnesses de testes Python/Playwright existentes.
+- **Uniformização Python `3.14`**: Validado que todas as `27` dependências fixadas em [requirements.txt](file:///c:/Users/joaor/Desktop/JarvisOS/requirements.txt) importam nativamente em Python `3.14.7`. Atualizado [.github/workflows/tauri-windows-validation.yml](file:///c:/Users/joaor/Desktop/JarvisOS/.github/workflows/tauri-windows-validation.yml) para `python-version: "3.14"` e `pip install -r requirements.txt` (+ `tests/test_workflow_ai_service.py` na CI).
+- **Limpeza controlada (`16` ficheiros `OBSOLETO CONFIRMADO` removidos com 0 referências ativas)**:
+  - Frontend morto em `dist/`: `frontend/public/direct_pdf_test.js`, `frontend/public/direct_pdf_test.css`, `frontend/README.md`.
+  - Submódulos mortos: `agents/orchestrator/{context,dispatcher,execution,loop,planner,state,providers}.py`.
+  - Baseline/testes/scripts obsoletos `:8001`: `workspace/sentinel/baselines/BASELINE-1787529482-4fa7.json`, `workspace/sentinel/reports/BASELINE-1787529482-4fa7_REPORT.md`, `tests/test_full_system_e2e.py`, `tests/test_live_agent.py`, `tests/run_lecture_tests.py`, `scripts/isolated_mission_worker.py`.
+  - Limpezas pontuais de configuração: `<title>JARVIS OS</title>` em `frontend/index.html`, remoção de variáveis mortas Electron/WS em `.env.example`, regra `# Node` e `.checkpoints/` em `.gitignore`.
+
+### 7.5 Bundle & Validação Atualizados (`2026-11-18`)
+- **Bundle Autónomo (`manifest.json`)**: `runtime-bundle.zip` (`110 151 211` bytes | SHA-256: `ba1a0d5aec9c397879b4bbd54eeb6defbc688e5d7ab304fc737952705e476d42` | Python `3.14.7` | `app_files_count: 794` | `python_files_count: 2751` | `site_packages_count: 94`).
+- **Instaladores Gerados (`npm run tauri:build -- --bundles msi,nsis`)**:
+  - `src-tauri/target/release/jarvis-os.exe`: `26 146 304` bytes
+  - `JARVIS OS_0.1.0_x64_en-US.msi`: `120 668 160` bytes (`115.08 MiB`)
+  - `JARVIS OS_0.1.0_x64-setup.exe`: `118 323 703` bytes (`112.84 MiB`)
+- **Smoke Test `MSI` em `PATH` limpo (`PATH=C:\Windows\System32;C:\Windows`)**: extração verificada (`EXTRACTED_STAMP == ba1a0d5a...`), arranque completo dos 4 workers (`ai`, `study`, `mission`, `voice`), **0 órfãos** (`post_shutdown_live_pids: []`), teste isolado (`python.exe -I`) de `WorkflowAiService.ai_interview` dentro do bundle extraído (`needs_info q1`), e arranque GUI isolado em `%LOCALAPPDATA%` temporário com **0 janelas CMD** (`CONSOLE_WINDOWS=0`) e **0 processos filhos órfãos**.
+
+---
+
+## 8. Consolidação Workflow Studio, Features Core & Fases 1–6 Gemini Live (`2026-11-30`, Branch `fix/workflow-interview-engine`)
+
+- **Base `main` preservada intacta:** `3ec75390e0d439c3b3548b438527394d3b9b6019` (`origin/main`).
+- **Bundle Python Atualizado ([`manifest.json`](../../src-tauri/py-runtime/manifest.json))**:
+  - `runtime-bundle.zip`: **`190 771 323`** bytes | SHA-256: **`bacbdd2284ea285634beedbf9074f4d1260100238d4dbeeeb03a33ea799c2c19`** | Python `3.14.7`
+  - Composição: `app_files_count: 809`, `python_files_count: 3896`, `site_packages_count: 127`
+  - Inclui as dependências de Voz STT/VAD (`faster-whisper==1.2.1`, `ctranslate2==4.9.0`, `onnxruntime==1.32.0`, `av==16.1.0`, `webrtcvad-wheels==2.0.14.post1`, `huggingface-hub==1.33.0`, `tokenizers==0.23.2`) documentadas em [`THIRD_PARTY_LICENSES.md`](../../THIRD_PARTY_LICENSES.md) e [`src-tauri/py-runtime/THIRD_PARTY_LICENSES.md`](../../src-tauri/py-runtime/THIRD_PARTY_LICENSES.md), mais `GeminiToolHub` (`services/gemini_tool_hub.py`), `ComputerAgent` (`services/computer_agent/`) e `MultiModuleOrchestrator` (`services/multi_module_orchestrator/`).
+- **Higiene, Contrato de Protocolo & Deduplicação**:
+  - Dados runtime locais e artefactos temporários limpos (`data/` e `docs/phase39_prediction_outcomes.json` restaurados à baseline; `data/obsidian/proposals/`, notas temporárias locais em `obsidian_vault/` e `tasks/` removidos).
+  - Suítes duplicadas da Fase 6 consolidadas em [`tests/test_phase6_orchestration_and_computer_agent.py`](../../tests/test_phase6_orchestration_and_computer_agent.py) e [`frontend/src/transport/__tests__/phase6OrchestrationSync.test.ts`](../../frontend/src/transport/__tests__/phase6OrchestrationSync.test.ts); rascunho órfão `services/computer_agent/models.py` removido.
+  - Contrato de mensagens sincronizado para **`300` tipos de cliente / `352` tipos de servidor** (`websocket_schema.py`, `backend/websocket/contracts.py`, handlers Python `knowledge`/`permissions`/`system` e `frontend/src/protocol/websocket.ts`).
+  - Workflow CI [`.github/workflows/tauri-windows-validation.yml`](../../.github/workflows/tauri-windows-validation.yml) atualizado com triggers para `fix/**` e `feat/**`, instalação de Chromium (`playwright install chromium`) e Pass 3 cobrindo Obsidian RAG, Web Intelligence, Local Voice Phase 4A, Study staged import, Vault read-only policy e Gemini Live Fases 1–6.
+  - Fase 7 (remoção de componentes Local Voice / `sounddevice` legados) **não iniciada**, aguardando validação verde na CI Windows do GitHub Actions.

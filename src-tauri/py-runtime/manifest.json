@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "bundle_filename": "runtime-bundle.zip",
-  "bundle_sha256": "2476e3bb978c48da7cd6b3a60d75183341602a250ea602353dbbf7c1c9735a93",
-  "bundle_size_bytes": 110142147,
+  "bundle_sha256": "bacbdd2284ea285634beedbf9074f4d1260100238d4dbeeeb03a33ea799c2c19",
+  "bundle_size_bytes": 190771323,
   "python_version": "3.14.7",
   "python_rel_path": "python/python.exe",
   "app_rel_path": "app",
@@ -27,7 +27,7 @@
     "websocket_schema.py",
     "workspace_policy.py"
   ],
-  "app_files_count": 800,
-  "python_files_count": 2751,
-  "site_packages_count": 94
+  "app_files_count": 809,
+  "python_files_count": 3896,
+  "site_packages_count": 127
 }

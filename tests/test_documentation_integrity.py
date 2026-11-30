@@ -64,6 +64,7 @@ def test_json_schemas_exist_and_are_valid_draft07():
         "economic-mission.schema.json",
         "evidence.schema.json",
         "document-provenance.schema.json",
+        "project-architecture-snapshot.schema.json",
     ]
 
     for name in expected_schemas:

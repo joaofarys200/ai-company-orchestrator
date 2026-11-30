@@ -17,7 +17,7 @@ Thank you for your interest in contributing to **JARVIS OS**! We welcome contrib
 ### Prerequisites
 - Windows 10/11 (primary target with WebView2 Runtime)
 - Rust toolchain (`rustup`, stable MSVC target on Windows) for building `src-tauri/`
-- Python 3.11+
+- Python 3.14 (`venv` & standalone bundle target)
 - Node.js v20+ and `npm`
 
 ### Local Setup
@@ -30,7 +30,6 @@ cd ai-company-orchestrator
 python -m venv venv
 ./venv/Scripts/python.exe -m pip install --upgrade pip
 ./venv/Scripts/python.exe -m pip install -r requirements.txt
-./venv/Scripts/python.exe -m playwright install chromium
 
 # 3. Setup Frontend dependencies
 npm install
@@ -53,7 +52,12 @@ Before submitting a pull request, all automated test suites must pass:
 # Run documentation integrity tests
 ./venv/Scripts/python.exe -m pytest tests/test_documentation_integrity.py -q
 
-# Build frontend to ensure TypeScript zero-error compliance
+# Run Rust checks & tests
+cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+# Run frontend unit tests & build
+npm test --prefix frontend
 npm run build --prefix frontend
 ```
 

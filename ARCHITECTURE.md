@@ -13,7 +13,7 @@
 5. [Coding Agent 2.0 Pipeline](#5-coding-agent-20-pipeline)
 6. [Model Harness &amp; Profile Routing](#6-model-harness--profile-routing)
 7. [Persistence &amp; Multi-Tier Storage](#7-persistence--multi-tier-storage)
-8. [Duplex WebSocket Message Protocol](#8-duplex-websocket-message-protocol)
+8. [Duplex IPC &amp; Domain Message Protocol](#8-duplex-ipc--domain-message-protocol)
 9. [Knowledge Vault, Cornell Lectures &amp; RAG](#9-knowledge-vault-cornell-lectures--rag)
 10. [Security Sentinel EDR &amp; Host Watchdog](#10-security-sentinel-edr--host-watchdog)
 11. [Economic Layer &amp; 4-Tier Evidence Taxonomy](#11-economic-layer--4-tier-evidence-taxonomy)
@@ -52,7 +52,7 @@ JARVIS OS bridges human natural language direction and deterministic desktop sof
 The JARVIS OS desktop runtime uses a native **Tauri 2 + Rust Core** shell orchestrating specialized **Python Domain Workers** over authenticated stdio NDJSON JSON-RPC 2.0 pipes (replacing the legacy Electron shell and `:8001`/`:8000` TCP servers):
 - **Rust Core & Tauri IPC Router (`src-tauri/src/`)**: Manages application lifecycle, Win32 Job Object worker supervision (`workers/supervisor.rs`), single-writer SQLite persistence (`storage/sqlite.rs`), `StudyStore` (`storage/study_store.rs`), and synchronous/streaming command dispatch (`commands/dispatch.rs`).
 - **Ephemeral Loopback Media & Preview Servers (`127.0.0.1:0`)**: Serves range-request PDF/media streams (`protocol/loopback.rs`) gated by `OsRng` bearer tokens and scoped HMAC tickets, plus isolated project previews (`process/preview_server.rs`) and restricted local sandbox previews (`sandbox.py` bound exclusively to `127.0.0.1`).
-- **Domain Worker Pool (`workers/`)**: Launches role-isolated Python workers (`ai`, `study`, `knowledge`, `mission`, `voice`) using Windows `PeekNamedPipe`-safe NDJSON stdio RPC (`workers/common/stdio_rpc.py`) and `DomainWorkerRuntime` (`workers/common/domain_bridge.py`).
+- **Domain Worker Pool (`workers/`)**: Launches role-isolated Python production workers (`ai`, `study`, `mission`, `voice`) using Windows `PeekNamedPipe`-safe NDJSON stdio RPC (`workers/common/stdio_rpc.py`) and `DomainWorkerRuntime` (`workers/common/domain_bridge.py`). Knowledge Vault graph/indexing, Sentinel EDR, Permissions HITL, and Workflow Engine orchestration run natively inside the Rust Core (`src-tauri/src/{knowledge,sentinel,commands/permission_dispatch,workflows}/`).
 - **Frontend Transport Abstraction (`frontend/src/transport/`)**: Routes React HUD operations through `JarvisTransport` and `TauriTransportAdapter` onto native Tauri IPC commands and `jarvis:event` streams without requiring localhost WebSocket daemons.
 
 ![Runtime WebSocket Flow](./docs/diagrams/09-runtime-websocket-flow.svg)
@@ -106,7 +106,7 @@ The Coding Agent pipeline (`intelligence/`) replaces fragile fuzzy patching with
 6. **Coding Session Planner**: Generates multi-file unified diffs with pre-state checkpoint backups (`coding_session.py`).
 7. **Atomic Patch Engine**: Swaps exact AST node snippets without altering surrounding lines (`agents/patch_engine.py`).
 8. **Build &amp; Runtime Verification**: Validates compilation (`py_compile`, `tsc`) and starts sandboxed preview servers.
-9. **Real Browser QA &amp; Self-Repair Loop**: Inspects browser DOM/DevTools and triggers `autonomous_repair_loop.py` on failures.
+9. **Real Browser QA &amp; Action/Build Repair**: Inspects browser DOM/DevTools and runs bounded AST/action repair (`agents/orchestrator/action_repair.py`) on failures.
 
 ---
 
@@ -150,7 +150,7 @@ JARVIS OS uses a multi-tier persistence model combining relational speed, filesy
 ## 8. Duplex IPC & Domain Message Protocol
 
 All frontend-to-core interaction runs over **`JarvisTransport` / Tauri IPC** backed by JSON-RPC 2.0 NDJSON worker streams and shared message contracts:
-- **Client & Server Message Types**: 263 client opcodes and 326 server message types synchronized across [`websocket_schema.py`](./websocket_schema.py), `backend/websocket/contracts.py`, and [`frontend/src/protocol/websocket.ts`](./frontend/src/protocol/websocket.ts).
+- **Client & Server Message Types**: **300** client opcodes and **352** server message types synchronized across [`websocket_schema.py`](./websocket_schema.py), `backend/websocket/contracts.py`, and [`frontend/src/protocol/websocket.ts`](./frontend/src/protocol/websocket.ts).
 - **Zero Protocol Drift Validation**: [`tests/test_websocket_dispatcher_contract.py`](./tests/test_websocket_dispatcher_contract.py) and `tests/test_protocol_contracts.py` assert complete registration and zero-stub dispatch across all handlers.
 
 ---
@@ -159,7 +159,7 @@ All frontend-to-core interaction runs over **`JarvisTransport` / Tauri IPC** bac
 
 ![Knowledge Architecture](./docs/diagrams/07-knowledge-architecture.svg)
 
-- **Obsidian Knowledge Vault**: Over 100 structured markdown files categorized into MOCs, fleeting notes, and literature reviews.
+- **Obsidian Knowledge Vault**: 240+ tracked structured markdown files categorized into MOCs, fleeting notes, and literature reviews, indexed natively by Rust [`src-tauri/src/knowledge/`](./src-tauri/src/knowledge/).
 - **Cornell Lecture Recorder &amp; Synthesizer (`services/`)**: Captures live audio, transcribes with Whisper, generates formatted Cornell notes with cues and summaries, and synthesizes interactive quizzes.
 - **Hybrid Vector &amp; Epistemic RAG**: Combines vector embeddings with graph backlinks for high-precision retrieval.
 
@@ -192,7 +192,7 @@ JARVIS OS strictly classifies economic tasks into 4 verifiable tiers to prevent 
 
 ## 12. Browser QA &amp; Computer Use Engine
 
-- **Chrome DevTools Protocol Integration**: Real browser automation for E2E testing (`evidence/browser_validation/`).
+- **Chrome DevTools Protocol / Playwright Integration**: Automated DOM, console and visual QA via [`scripts/run_real_browser_qa.cjs`](./scripts/run_real_browser_qa.cjs) and `security/delivery_governance/real_browser_qa.py`.
 - **DOM &amp; Visual Evidence**: Captures full-page DOM trees, network error logs, and multi-step screenshots (`before`, `action`, `after`).
 - **Desktop Control**: Voice-activated Windows application launching (`abrir VS Code`, `abrir Excel`, `abrir Chrome`).
 
@@ -200,7 +200,7 @@ JARVIS OS strictly classifies economic tasks into 4 verifiable tiers to prevent 
 
 ## 13. Observability, Telemetry &amp; Flight Recorder
 
-- **Flight Recorder (`diagnostics/`)**: Records structured event timelines for every mission.
+- **Structured Rotating Runtime Logs**: Rust WorkerSupervisor and Python workers write redacted structured diagnostics to `%LOCALAPPDATA%\JarvisOS\logs\`; historical harness benchmarks are archived in `diagnostics/`.
 - **Model Telemetry (`TelemetryRecord`)**: Measures request latency, prompt/completion tokens, and financial cost.
 - **Progress Monitoring**: Halts execution if semantic progress is stalled (`NO_PROGRESS` / `REPEATED_FAILURES`).
 
@@ -250,4 +250,4 @@ JARVIS OS strictly classifies economic tasks into 4 verifiable tiers to prevent 
 2. **No Unchecked File Overwrites**: All code patches must be preceded by an automated checkpoint.
 3. **No Unapproved Sentinel Mutations**: Containment actions require human operator sign-off.
 4. **Strict Economic Transparency**: Synthetic benchmarks are never labeled as financial revenue.
-5. **Full Test Suite Integrity**: Zero failing tests allowed across all 38+ pytest suites.
+5. **Full Test Suite Integrity**: Automated test verification across Rust (`cargo test --locked`), Python (`pytest` suites), and TypeScript frontend tests.

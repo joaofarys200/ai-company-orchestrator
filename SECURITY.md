@@ -46,7 +46,8 @@ We take the security and integrity of JARVIS OS seriously. If you discover a sec
 
 | Version | Supported | Security Maintenance |
 |---|---|---|
-| 1.0.x (Current `main`) | :white_check_mark: | Active Security Updates &amp; Sentinel Fixes |
+| 2.0.0-tauri (Current `main`) | :white_check_mark: | Active Rust Sentinel, Tauri IPC &amp; Bundle Integrity Security Updates |
+| 1.0.x | :x: | Legacy Electron/WebSocket runtime (Retired) |
 | &lt; 1.0.0 | :x: | Deprecated |
 
 ---
