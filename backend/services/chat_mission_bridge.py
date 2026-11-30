@@ -205,10 +205,25 @@ class ChatRequestResolver:
         context: Mapping[str, Any] | None,
         history: list[dict] | None,
     ) -> bool:
+        has_explicit_study_keyword = bool(
+            re.search(
+                r"\b(flashcards?|cornell|active\s+recall|sess[aã]o\s+de\s+estudo|material\s+de\s+estudo|materiais\s+de\s+estudo|documento\s+de\s+estudo|[aá]rea\s+de\s+estudo|biblioteca\s+de\s+estudo|revis[aã]o\s+di[aá]ria|cart[oõ]es\s+de\s+estudo)\b",
+                clean_lower,
+            )
+        )
+
+        # Never hijack Obsidian Vault, Web Research, or external URL queries unless unmistakable Study Engine terms appear
+        if not has_explicit_study_keyword:
+            if re.search(r"https?://[^\s]+", clean_lower):
+                return False
+            if any(re.search(pat, clean_lower) for pat in self.PERSONAL_KNOWLEDGE_QUERY_PATTERNS):
+                return False
+            if any(re.search(pat, clean_lower) for pat in self.WEB_RESEARCH_QUERY_PATTERNS):
+                return False
+
         # Never hijack explicit technical/coding projects or source code files
         if any(re.search(pat, clean_lower) for pat in self.CODING_ONLY_DISQUALIFIERS):
-            # Unless unmistakable Study Engine nouns like flashcards/cornell/active recall appear
-            if not re.search(r"\b(flashcards?|cornell|active\s+recall|sess[aã]o\s+de\s+estudo|material\s+de\s+estudo|revis[aã]o\s+di[aá]ria)\b", clean_lower):
+            if not has_explicit_study_keyword:
                 return False
 
         explicit_project_mention = re.search(
@@ -221,8 +236,15 @@ class ChatRequestResolver:
         if any(re.search(pat, clean_lower) for pat in self.STUDY_EXPLICIT_PATTERNS):
             return True
 
-        # Contexto ativo vindo da UI ou sessão de conversa recente sobre estudo
-        has_ui_ctx = bool(isinstance(context, Mapping) and (context.get("has_active_study_context") or context.get("study_context")))
+        # Contexto ativo vindo da UI apenas quando existe selecao de estudo real (nao apenas chat_session_id)
+        study_ctx_map = context.get("study_context") if isinstance(context, Mapping) else None
+        has_non_session_study_fields = isinstance(study_ctx_map, Mapping) and any(
+            bool(v) for k, v in study_ctx_map.items() if k != "chat_session_id"
+        )
+        has_ui_ctx = bool(
+            isinstance(context, Mapping)
+            and (context.get("has_active_study_context") or has_non_session_study_fields)
+        )
         has_hist_study = False
         if history:
             recent_txt = " ".join(str(m.get("content") or "")[:300].lower() for m in history[-4:] if isinstance(m, dict))
@@ -231,7 +253,7 @@ class ChatRequestResolver:
                 for marker in (
                     "flashcard", "cornell", "active recall", "revisão diária", "revisao diaria",
                     "sessão de estudo", "sessao de estudo", "biblioteca de estudo", "source_fact",
-                    "model_inference", "documento de estudo", "progresso", "capítulo", "capitulo",
+                    "model_inference", "documento de estudo",
                 )
             ):
                 has_hist_study = True
@@ -252,6 +274,21 @@ class ChatRequestResolver:
 
     CODING_TARGET_PATTERNS = [
         r"\b(aplica[cç][aã]o|app|website|site|endpoint|componente|api|fun[cç][aã]o|m[oó]dulo|teste|script|ficheiro|arquivo|c[oó]digo|p[aá]gina|tela|view|servi[cç]o|database|banco|sqlite|tabela|bot[aã]o|layout|css|html|js|backend|frontend|porta|logger|timeout|cors|middleware|filtro|rota|autentica[cç][aã]o|jwt)\b",
+    ]
+
+    PERSONAL_KNOWLEDGE_QUERY_PATTERNS = [
+        r"\b(minhas\s+notas|nas\s+minhas\s+notas|meu\s+vault|o\s+meu\s+vault|no\s+vault|obsidian|documentad[oa]\s+no\s+obsidian|tenho\s+registado|tenho\s+anotado|tenho\s+escrito|tenho\s+guardado)\b",
+        r"^(resume|resuma|sumariza|compara|sintetiza|organiza|enumera|relembra)\b.*\b(notas|registo|registado|anota[cç][oõ]es|decis[oõ]es|estudado|assunto|assuntos|tema|projeto)\b",
+        r"\b(que\s+decis[oõ]es|quais\s+decis[oõ]es|decis[oõ]es\s+(?:que\s+)?tomei|o\s+que\s+(?:eu\s+)?escrevi|o\s+que\s+tenho\s+(?:sobre|estudado|registado|anotado))\b",
+    ]
+
+    WEB_RESEARCH_QUERY_PATTERNS = [
+        r"\b(?:pesquisa(?:r)?|procura(?:r)?|busca(?:r)?)\s+(?:na\s+internet|na\s+web|online|no\s+google)\b",
+        r"\b(?:na\s+internet|na\s+web|fontes?\s+externas?|p[aá]ginas?\s+web|documenta[cç][aã]o\s+oficial|site\s+oficial|refer[eê]ncia\s+oficial|official\s+docs?|official\s+documentation)\b",
+        r"\b(?:[uú]ltimas?\s+not[ií]cias?|not[ií]cias?\s+(?:de|sobre|atuais|recentes)|novidades|o\s+que\s+(?:h[aá]|existe)\s+de\s+novo|benchmarks?\s+(?:atuais|recentes|sobre)?|o\s+que\s+mudou)\b",
+        r"\b(?:[uú]ltima\s+vers[aã]o|vers[aã]o\s+(?:atual|mais\s+recente)|latest\s+(?:version|release)|current\s+version|release\s+notes|changelog|estado\s+atual|tend[eê]ncias?\s+atuais|recentemente)\b",
+        r"\b(?:quem\s+(?:ganhou|venceu|[eé]\s+o\s+atual)|search\s+(?:the\s+web|online)|news\s+about|what(?:'s|\s+is)\s+(?:new|the\s+latest))\b",
+        r"\b(?:consulta(?:r)?\s+(?:o\s+site|a\s+p[aá]gina|este\s+url|este\s+link)|https?://[^\s]+)\b",
     ]
 
     def resolve_request(
@@ -445,9 +482,10 @@ class ChatRequestResolver:
                 if target_proj:
                     break
 
-        # Check explicit file name in prompt
+        # Check explicit file name in prompt (excluding filenames embedded in http(s) URLs)
         target_file = None
-        file_match = re.search(self.FILE_EXTENSION_PATTERN, clean)
+        clean_without_urls = re.sub(r"https?://[^\s]+", " ", clean, flags=re.IGNORECASE)
+        file_match = re.search(self.FILE_EXTENSION_PATTERN, clean_without_urls)
         if file_match:
             target_file = file_match.group(1).strip()
         elif target_proj:
@@ -461,6 +499,36 @@ class ChatRequestResolver:
                             break
                 except Exception:
                     pass
+
+        # ── 4.2. Confirmações afirmativas isoladas sem contexto verificável ─────
+        bare_norm = re.sub(r"[.!?,;:\s]+$", "", clean_lower).strip()
+        if bare_norm in {
+            "sim",
+            "yes",
+            "ok",
+            "okay",
+            "confirmo",
+            "confirma",
+            "confirmar",
+            "aprovo",
+            "aprovar",
+            "autorizo",
+            "autorizar",
+        }:
+            return ResolvedChatRequest(
+                raw_prompt=clean,
+                intent=ChatIntentType.AMBIGUOUS,
+                title="Confirmação Sem Operação Pendente",
+                objective="Não existe nenhuma operação pendente verificável para confirmar neste momento.",
+                project_id=target_proj,
+                confidence=1.0,
+                context_reference={"bare_confirmation_without_pending": True},
+                planned_action="clarification",
+                requires_mission=False,
+                requires_model=False,
+                requires_approval=True,
+                decision_reason="Resposta afirmativa isolada sem operação pendente associada.",
+            )
 
         # ── 4.5. Short Execution Confirmation ("então faz isso", "avança", "trata disso") ────
         is_short_confirmation = any(re.search(pat, clean_lower) for pat in self.CONFIRMATION_PATTERNS)
@@ -802,7 +870,20 @@ class ChatRequestResolver:
             ]
         )
 
-        is_execution = not is_user_complaint and not is_study_query and (
+        is_personal_knowledge_query = (
+            not target_file
+            and not has_coding_verb
+            and not has_test_execution
+            and not has_polite_execution
+            and any(re.search(pat, clean_lower) for pat in self.PERSONAL_KNOWLEDGE_QUERY_PATTERNS)
+        )
+
+        is_web_research_query = (
+            not target_file
+            and any(re.search(pat, clean_lower) for pat in self.WEB_RESEARCH_QUERY_PATTERNS)
+        )
+
+        is_execution = not is_user_complaint and not is_study_query and not is_personal_knowledge_query and not is_web_research_query and (
             has_test_execution
             or (has_polite_execution and (has_coding_target or target_proj or has_coding_verb))
             or (has_coding_verb and (has_coding_target or not is_pure_concept))
@@ -857,24 +938,50 @@ class ChatRequestResolver:
         ) and not has_polite_execution and not (has_coding_verb and not is_pure_concept and not is_user_complaint)
         is_greeting = any(re.search(pat, clean_lower) for pat in self.CONVERSATIONAL_PATTERNS)
 
-        if is_greeting or is_conversational_question or is_chat_dialogue or is_study_query:
+        if is_greeting or is_conversational_question or is_chat_dialogue or is_study_query or is_personal_knowledge_query or is_web_research_query:
             return ResolvedChatRequest(
                 raw_prompt=clean,
                 intent=ChatIntentType.CHAT,
-                title="Consulta de Estudo" if is_study_query else "Conversação",
+                title=(
+                    "Consulta de Estudo"
+                    if is_study_query
+                    else (
+                        "Pesquisa Combinada (Obsidian + Web)"
+                        if (is_personal_knowledge_query and is_web_research_query)
+                        else (
+                            "Pesquisa Web"
+                            if is_web_research_query
+                            else ("Consulta ao Conhecimento" if is_personal_knowledge_query else "Conversação")
+                        )
+                    )
+                ),
                 objective=clean,
                 project_id=target_proj,
                 confidence=0.95,
                 planned_action="study_query" if is_study_query else "casual_chat",
                 requires_mission=False,
                 requires_model=True,
-                requires_external_network=False,
-                decision_reason="Consulta à área de estudo e disciplinas de aprendizagem." if is_study_query else "Diálogo conversacional geral ou pergunta sem diretiva de desenvolvimento.",
+                requires_external_network=bool(is_web_research_query),
+                decision_reason=(
+                    "Consulta à área de estudo e disciplinas de aprendizagem."
+                    if is_study_query
+                    else (
+                        "Pesquisa autónoma na Web e/ou cruzamento com notas do Vault."
+                        if is_web_research_query
+                        else (
+                            "Consulta conversacional com pesquisa semântica nas notas do Vault."
+                            if is_personal_knowledge_query
+                            else "Diálogo conversacional geral ou pergunta sem diretiva de desenvolvimento."
+                        )
+                    )
+                ),
             )
 
         # ── 11. Default to Execution if Substantive Directive ───────────────
         has_substantive_execution = (
             not is_study_query
+            and not is_personal_knowledge_query
+            and not is_web_research_query
             and (
                 (has_coding_verb and not any(w in clean_lower.split() for w in ["aquilo", "algo"]))
                 or has_coding_target
@@ -985,7 +1092,41 @@ class ChatMissionBridge:
         self.file_lease_manager = get_file_lease_manager()
         self.dependency_manager = ProjectDependencyManager()
         self._pending_dependency_requests: dict[str, dict[str, Any]] = {}
+        self._pending_action_confirmations: dict[str, dict[str, Any]] = {}
+        self._terminated_confirmations: dict[str, str] = {}
         self.rehydrate_pending_dependency_requests()
+
+    def _sweep_expired_pending_confirmations(self) -> list[str]:
+        now = time.time()
+        expired_ids: list[str] = []
+        gw = self.dependency_manager.gateway
+        for req_id in list(self._pending_dependency_requests.keys()):
+            info = self._pending_dependency_requests[req_id]
+            exp = info.get("expires_at")
+            rec = gw.get_request(req_id) if hasattr(gw, "get_request") else None
+            is_exp = (isinstance(exp, (int, float)) and exp > 0 and now > float(exp)) or (
+                rec is not None and (now > rec.expires_at or rec.status == "EXPIRED")
+            )
+            if is_exp:
+                self._pending_dependency_requests.pop(req_id, None)
+                self._terminated_confirmations[req_id] = "EXPIRED"
+                expired_ids.append(req_id)
+                if rec is not None and hasattr(gw, "check_and_expire_requests"):
+                    try:
+                        gw.check_and_expire_requests()
+                    except Exception:
+                        pass
+        for req_id in list(self._pending_action_confirmations.keys()):
+            info = self._pending_action_confirmations[req_id]
+            exp = info.get("expires_at")
+            if isinstance(exp, (int, float)) and exp > 0 and now > float(exp):
+                self._pending_action_confirmations.pop(req_id, None)
+                self._terminated_confirmations[req_id] = "EXPIRED"
+                op_id = str(info.get("operation_id") or "").strip()
+                if op_id:
+                    self._terminated_confirmations[op_id] = "EXPIRED"
+                expired_ids.append(req_id)
+        return expired_ids
 
     def rehydrate_pending_dependency_requests(self) -> int:
         """
@@ -1067,6 +1208,9 @@ class ChatMissionBridge:
         correlation_id: str | None = None,
         study_card: dict[str, Any] | None = None,
         suppress_completion_mark: bool = False,
+        rag_sources: list[dict[str, Any]] | None = None,
+        has_rag_grounding: bool = False,
+        web_sources: list[dict[str, Any]] | None = None,
     ) -> None:
         if correlation_id:
             if correlation_id not in self._request_registry:
@@ -1078,11 +1222,11 @@ class ChatMissionBridge:
                 )
             record = self._request_registry[correlation_id]
             if role == "Assistant":
-                # Fiscalização da Verdade de Execução: proibir afirmações de que código foi alterado sem ferramentas/evidências
+                # Fiscalização da Verdade de Execução: proibir afirmações sem ferramentas/evidências reais
                 if record.intent in {"CHAT", "CONVERSATIONAL", "AMBIGUOUS"}:
                     _, content = ExecutionTruthEnforcer.audit_response_truth(
                         content,
-                        tools_called_count=0,
+                        tools_called_count=1 if (has_rag_grounding or rag_sources or web_sources) else 0,
                         files_modified_count=0,
                         execution_state=ExecutionTruthState.REQUEST_RECEIVED,
                     )
@@ -1099,7 +1243,14 @@ class ChatMissionBridge:
         canonical_sender = normalize_canonical_sender(sender)
         if self.connections:
             await self.connections.broadcast(
-                chat_message(canonical_sender, role, content, study_card=study_card)
+                chat_message(
+                    canonical_sender,
+                    role,
+                    content,
+                    study_card=study_card,
+                    rag_sources=rag_sources,
+                    web_sources=web_sources,
+                )
             )
         if self.orchestration_service and hasattr(self.orchestration_service, "_append_history"):
             self.orchestration_service._append_history("assistant", content)
@@ -1188,9 +1339,12 @@ class ChatMissionBridge:
         has_persisted_study_ctx = bool(
             coord and chat_study_sid and coord.context_manager.get_context(chat_study_sid).active_document_id
         )
+        has_ui_study_fields = isinstance(study_context, dict) and any(
+            bool(v) for k, v in study_context.items() if k != "chat_session_id"
+        )
         resolver_ctx = {
             "study_context": dict(study_context) if isinstance(study_context, dict) else {},
-            "has_active_study_context": bool(study_context) or has_persisted_study_ctx,
+            "has_active_study_context": has_ui_study_fields or has_persisted_study_ctx,
         }
 
         resolved: ResolvedChatRequest = self.resolver.resolve_request(
@@ -1219,18 +1373,234 @@ class ChatMissionBridge:
         )
 
         # ── Phase 24: Check if prompt is a decision on a pending dependency request ───
+        expired_now = self._sweep_expired_pending_confirmations()
         clean_prompt_lower = (prompt or "").strip().lower()
+        clean_prompt_norm = re.sub(r"[.!?,;:\s]+$", "", clean_prompt_lower).strip()
+
+        id_match = re.search(r"\b((?:perm|req|conf|op)-[a-zA-Z0-9_\-]+)\b", prompt or "")
+        explicit_ref_id = id_match.group(1).strip() if id_match else None
+
+        approval_kws = ("aprovo", "autorizo", "autorizar", "aprovar", "pode instalar", "sim, instala", "sim", "confirmo", "confirma", "ok", "yes")
+        denial_kws = ("recuso", "recusar", "não", "nao", "cancelar", "cancela", "não instales", "nao instales")
+        is_approval = any(clean_prompt_norm == kw or clean_prompt_norm.startswith(f"{kw} ") for kw in approval_kws)
+        is_denial = any(clean_prompt_norm == kw or clean_prompt_norm.startswith(f"{kw} ") for kw in denial_kws)
+
+        if (is_approval or is_denial) and explicit_ref_id:
+            if explicit_ref_id in self._terminated_confirmations:
+                term_state = self._terminated_confirmations[explicit_ref_id]
+                err_msg = (
+                    f"⛔ A confirmação '{explicit_ref_id}' já não é válida (estado: {term_state})."
+                )
+                await self.broadcast_chat("JARVIS", "Segurança", err_msg, correlation_id=correlation_id)
+                await self.broadcast_state("idle")
+                return {
+                    "status": "REJECTED",
+                    "code": f"CONFIRMATION_{term_state}",
+                    "request_id": explicit_ref_id,
+                    "error": err_msg,
+                    "correlation_id": correlation_id,
+                }
+            if (
+                explicit_ref_id not in self._pending_dependency_requests
+                and explicit_ref_id not in self._pending_action_confirmations
+            ):
+                err_msg = (
+                    f"⛔ Pedido '{explicit_ref_id}' não corresponde a nenhuma operação pendente nesta sessão."
+                )
+                await self.broadcast_chat("JARVIS", "Segurança", err_msg, correlation_id=correlation_id)
+                await self.broadcast_state("idle")
+                return {
+                    "status": "REJECTED",
+                    "code": "OPERATION_MISMATCH",
+                    "request_id": explicit_ref_id,
+                    "error": err_msg,
+                    "correlation_id": correlation_id,
+                }
+
+        all_pending_ids = list(self._pending_dependency_requests.keys()) + list(self._pending_action_confirmations.keys())
+
+        if is_approval and not all_pending_ids:
+            if expired_now:
+                msg = "⌛ O pedido de confirmação pendente expirou e foi descartado. Envia um novo pedido explícito."
+                code = "PERMISSION_EXPIRED"
+            elif clean_prompt_norm in {"sim", "yes", "ok", "confirmo", "confirma", "aprovo", "autorizo"}:
+                msg = "Não existe nenhuma operação pendente válida para confirmar."
+                code = "NO_PENDING_OPERATION"
+            else:
+                msg = ""
+                code = ""
+            if msg:
+                await self.broadcast_chat("JARVIS", "Segurança", msg, correlation_id=correlation_id)
+                await self.broadcast_state("idle")
+                return {
+                    "status": "REJECTED",
+                    "code": code,
+                    "error": msg,
+                    "correlation_id": correlation_id,
+                }
+
+        if (is_approval or is_denial) and all_pending_ids:
+            if explicit_ref_id:
+                chosen_id = explicit_ref_id
+            elif len(all_pending_ids) > 1:
+                candidates = ", ".join(all_pending_ids)
+                amb_msg = (
+                    f"⚠️ Existem múltiplos pedidos pendentes ({candidates}). "
+                    "Indica explicitamente o `request_id` a aprovar ou recusar."
+                )
+                await self.broadcast_chat("JARVIS", "Segurança", amb_msg, correlation_id=correlation_id)
+                await self.broadcast_state("idle")
+                return {
+                    "status": "WAITING_FOR_APPROVAL",
+                    "code": "AMBIGUOUS_CONFIRMATION",
+                    "candidate_ids": all_pending_ids,
+                    "error": amb_msg,
+                    "correlation_id": correlation_id,
+                }
+            else:
+                chosen_id = all_pending_ids[0]
+
+            if chosen_id in self._pending_action_confirmations:
+                action_info = self._pending_action_confirmations.pop(chosen_id)
+                op_id = str(action_info.get("operation_id") or "")
+                from workers.common.action_bus import ActionBusClient
+                from workers.common.permission_client import PermissionBridgeClient
+
+                if is_denial:
+                    self._terminated_confirmations[chosen_id] = "CANCELLED"
+                    if op_id:
+                        self._terminated_confirmations[op_id] = "CANCELLED"
+                    if PermissionBridgeClient.is_available():
+                        try:
+                            await PermissionBridgeClient.deny_request(chosen_id, reason="Recusado no chat")
+                        except Exception:
+                            pass
+                    elif hasattr(self.dependency_manager.gateway, "deny_request"):
+                        try:
+                            self.dependency_manager.gateway.deny_request(chosen_id, reason="Recusado no chat")
+                        except Exception:
+                            pass
+                    deny_msg = f"⛔ Ação '{action_info.get('label', chosen_id)}' cancelada sem execução."
+                    await self.broadcast_chat("JARVIS", "Segurança", deny_msg, correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "CANCELLED",
+                        "request_id": chosen_id,
+                        "correlation_id": correlation_id,
+                        "reason": deny_msg,
+                    }
+
+                self._terminated_confirmations[chosen_id] = "CONSUMED"
+                if op_id:
+                    self._terminated_confirmations[op_id] = "CONSUMED"
+
+                if action_info.get("action") == "mission.execute":
+                    target_proj = str(action_info.get("project_id") or "default-project")
+                    orig_prompt = str(action_info.get("original_prompt") or action_info.get("label") or "")
+                    if PermissionBridgeClient.is_available():
+                        try:
+                            await PermissionBridgeClient.approve_request(
+                                chosen_id,
+                                user="chat_user",
+                                project_id=target_proj,
+                                expected_action="mission.execute",
+                                expected_operation_id=op_id or None,
+                                user_confirmation=prompt,
+                            )
+                        except Exception as exc:
+                            await self.broadcast_state("idle")
+                            return {
+                                "status": "FAILED",
+                                "request_id": chosen_id,
+                                "error": f"Aprovação rejeitada pelo PermissionGateway: {exc}",
+                                "correlation_id": correlation_id,
+                            }
+                    elif hasattr(self.dependency_manager.gateway, "approve_request"):
+                        self.dependency_manager.gateway.approve_request(
+                            chosen_id, user="chat_user", project_id=target_proj
+                        )
+                    await self.broadcast_chat(
+                        "JARVIS",
+                        "Segurança",
+                        f"✅ Autorização '{chosen_id}' confirmada para '{target_proj}'.",
+                        correlation_id=correlation_id,
+                    )
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "APPROVED",
+                        "intent": "PERMISSION_CONFIRMED",
+                        "request_id": chosen_id,
+                        "project_id": target_proj,
+                        "original_prompt": orig_prompt,
+                        "correlation_id": correlation_id,
+                    }
+
+                local_app = action_info.get("local_app")
+                label = str(action_info.get("label") or chosen_id)
+                if PermissionBridgeClient.is_available():
+                    try:
+                        await PermissionBridgeClient.approve_request(
+                            chosen_id,
+                            user="chat_user",
+                            expected_action="app.open_local",
+                            expected_operation_id=op_id or None,
+                            user_confirmation=prompt,
+                        )
+                    except Exception as exc:
+                        await self.broadcast_state("idle")
+                        return {
+                            "status": "FAILED",
+                            "request_id": chosen_id,
+                            "error": f"Aprovação rejeitada pelo PermissionGateway: {exc}",
+                            "correlation_id": correlation_id,
+                        }
+                elif hasattr(self.dependency_manager.gateway, "approve_request"):
+                    self.dependency_manager.gateway.approve_request(chosen_id, user="chat_user")
+
+                ok = False
+                details = ""
+                if ActionBusClient.is_available():
+                    bus_res = await ActionBusClient.dispatch_action(
+                        "app.open_local",
+                        {"app_request": local_app} if isinstance(local_app, dict) else {"target": str(local_app)},
+                        timeout_ms=15_000,
+                        permission_request_id=chosen_id,
+                    )
+                    ok = bus_res.ok
+                    details = bus_res.error_message("Não foi possível executar app.open_local.")
+                elif self.orchestration_service and hasattr(self.orchestration_service, "_open_local_app"):
+                    res = await self.orchestration_service._open_local_app(local_app)
+                    if isinstance(res, tuple) and len(res) == 2:
+                        ok, details = bool(res[0]), str(res[1] or "")
+                    else:
+                        ok = bool(res)
+                await self.broadcast_chat(
+                    "JARVIS",
+                    "Assistant",
+                    f"Abri {label}." if ok else f"Não foi possível abrir {label}: {details}",
+                    correlation_id=correlation_id,
+                )
+                await self.broadcast_state("idle")
+                if ok:
+                    return {
+                        "status": "COMPLETED",
+                        "intent": "LOCAL_ACTION",
+                        "request_id": chosen_id,
+                        "correlation_id": correlation_id,
+                        "result": f"Aplicação local '{label}' iniciada com sucesso.",
+                    }
+                return {
+                    "status": "FAILED",
+                    "intent": "LOCAL_ACTION",
+                    "request_id": chosen_id,
+                    "correlation_id": correlation_id,
+                    "error": details or f"Não foi possível iniciar a aplicação local '{label}'.",
+                }
+
         if self._pending_dependency_requests:
-            is_approval = any(
-                clean_prompt_lower == kw or clean_prompt_lower.startswith(f"{kw} ")
-                for kw in ("aprovo", "autorizo", "autorizar", "aprovar", "pode instalar", "sim, instala", "sim")
-            )
-            is_denial = any(
-                clean_prompt_lower == kw or clean_prompt_lower.startswith(f"{kw} ")
-                for kw in ("recuso", "recusar", "não", "nao", "cancelar", "cancela", "não instales", "nao instales")
-            )
             if is_approval or is_denial:
-                req_id, pending_info = list(self._pending_dependency_requests.items())[-1]
+                req_id = explicit_ref_id if explicit_ref_id in self._pending_dependency_requests else list(self._pending_dependency_requests.keys())[-1]
+                pending_info = self._pending_dependency_requests[req_id]
                 target_proj = pending_info["project_id"]
                 pkg_name = pending_info["package_name"]
                 original_prompt = pending_info["original_prompt"]
@@ -1238,7 +1608,20 @@ class ChatMissionBridge:
                 proj_dir = os.path.join(self.mission_state.projects_root, target_proj)
 
                 if is_approval:
-                    self.dependency_manager.gateway.approve_request(req_id, decided_by="user")
+                    self._terminated_confirmations[req_id] = "CONSUMED"
+                    del self._pending_dependency_requests[req_id]
+                    try:
+                        self.dependency_manager.gateway.approve_request(req_id, decided_by="user")
+                    except Exception as exc:
+                        await self.broadcast_chat("JARVIS", "Segurança", f"⛔ Aprovação recusada: {exc}", correlation_id=correlation_id)
+                        await self.broadcast_state("idle")
+                        return {
+                            "status": "REJECTED",
+                            "mission_id": orig_mission_id,
+                            "request_id": req_id,
+                            "error": str(exc),
+                            "correlation_id": correlation_id,
+                        }
                     install_res = self.dependency_manager.execute_authorized_installation(
                         request_id=req_id,
                         project_root=proj_dir,
@@ -1246,7 +1629,6 @@ class ChatMissionBridge:
                         project_id=target_proj,
                         mock_run_cmd=pending_info.get("mock_run_cmd"),
                     )
-                    del self._pending_dependency_requests[req_id]
 
                     if not install_res.success:
                         err_text = f"❌ Falha ao instalar o pacote '{pkg_name}' no projeto '{target_proj}': {install_res.error}"
@@ -1375,6 +1757,7 @@ class ChatMissionBridge:
                             "correlation_id": correlation_id,
                         }
                 else:
+                    self._terminated_confirmations[req_id] = "DENIED"
                     self.dependency_manager.deny_authorization_request(req_id, reason="Recusado pelo utilizador")
                     del self._pending_dependency_requests[req_id]
                     deny_text = f"⛔ Instalação do pacote '{pkg_name}' recusada pelo utilizador. A tarefa no projeto '{target_proj}' foi bloqueada sem alterações de ambiente."
@@ -1418,27 +1801,191 @@ class ChatMissionBridge:
                 "result": clarify_msg,
             }
 
-        # ── 3. LOCAL ACTION ───────────────────────────────────────────────────
+        # ── 3. LOCAL ACTION (Gated by PermissionGateway + Explicit Confirmation) ─
         if resolved.intent == ChatIntentType.LOCAL_ACTION:
-            action_text = f"Operação local solicitada: {resolved.title}"
-            if self.orchestration_service and hasattr(self.orchestration_service, "_open_local_app"):
-                local_app = resolved.context_reference.get("local_app")
-                if local_app:
-                    await self.orchestration_service._open_local_app(local_app)
-                    action_text = f"Aplicação local '{local_app}' iniciada com sucesso."
-            await self.broadcast_chat("JARVIS", "Assistant", action_text, correlation_id=correlation_id)
+            local_app = resolved.context_reference.get("local_app")
+            label = (
+                str(local_app.get("label") or local_app.get("id") or resolved.title)
+                if isinstance(local_app, dict)
+                else str(local_app or resolved.title)
+            )
+            from security.permission_gateway.policy_engine import PermissionPolicyEngine
+            from workers.common.permission_client import PermissionBridgeClient
+
+            app_params = (
+                {"app_request": local_app, "prompt": prompt}
+                if isinstance(local_app, dict)
+                else {"target": str(local_app or resolved.title), "prompt": prompt}
+            )
+            policy_decision = PermissionPolicyEngine.evaluate_action("app.open_local", app_params, "LOW_RISK_MUTATION")
+            if policy_decision.is_blocked_by_policy:
+                await self.broadcast_chat("JARVIS", "Segurança", f"⛔ {policy_decision.reason}", correlation_id=correlation_id)
+                await self.broadcast_state("idle")
+                return {
+                    "status": "REFUSED",
+                    "intent": "REFUSED_POLICY",
+                    "reason": policy_decision.reason,
+                    "correlation_id": correlation_id,
+                }
+
+            op_id = f"op-chat-app-{uuid.uuid4().hex[:10]}"
+            conf_id = f"conf-chat-{uuid.uuid4().hex[:10]}"
+            ttl_sec = 300.0
+            req_id: str | None = None
+            if PermissionBridgeClient.is_available():
+                try:
+                    rust_rec = await PermissionBridgeClient.create_request(
+                        action="app.open_local",
+                        tool_name="app.open_local",
+                        resource=label,
+                        reason=f"Pedido em chat para abrir '{label}'",
+                        risk_level="LOW_RISK_MUTATION",
+                        operation_id=op_id,
+                        confirmation_id=conf_id,
+                        params=app_params,
+                        ttl_seconds=ttl_sec,
+                    )
+                    req_id = str(rust_rec.get("request_id") or "").strip() or None
+                except Exception as exc:
+                    await self.broadcast_chat("JARVIS", "Segurança", f"⛔ PermissionGateway indisponível: {exc}", correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "FAILED",
+                        "intent": resolved.intent.value,
+                        "error": f"PermissionGateway indisponível: {exc}",
+                        "correlation_id": correlation_id,
+                    }
+            else:
+                local_perm = self.dependency_manager.gateway.create_request(
+                    tool_name="app.open_local",
+                    requested_operation=f"app.open_local {label}",
+                    reason=f"Pedido em chat para abrir '{label}'",
+                    risk_level="LOW_RISK_MUTATION",
+                    required_privileges="Userland",
+                    affected_resources=[label],
+                    ttl_seconds=ttl_sec,
+                )
+                req_id = local_perm.request_id
+
+            if not req_id:
+                await self.broadcast_state("idle")
+                return {
+                    "status": "FAILED",
+                    "intent": resolved.intent.value,
+                    "error": "Falha ao registar pedido no PermissionGateway.",
+                    "correlation_id": correlation_id,
+                }
+
+            self._pending_action_confirmations[req_id] = {
+                "request_id": req_id,
+                "operation_id": op_id,
+                "confirmation_id": conf_id,
+                "action": "app.open_local",
+                "local_app": local_app,
+                "label": label,
+                "expires_at": time.time() + ttl_sec,
+            }
+            confirm_prompt_msg = (
+                f"⚠️ Pedido de ação local **app.open_local** para **{label}** (`{req_id}`).\n"
+                f"• Responda **`aprovo {req_id}`** (ou **`aprovo`**) para confirmar a execução.\n"
+                f"• Responda **`recuso`** para cancelar."
+            )
+            await self.broadcast_chat("JARVIS", "Segurança", confirm_prompt_msg, correlation_id=correlation_id)
             await self.broadcast_state("idle")
             return {
-                "status": "COMPLETED",
+                "status": "WAITING_FOR_APPROVAL",
                 "intent": resolved.intent.value,
+                "request_id": req_id,
+                "operation_id": op_id,
+                "requires_approval": True,
                 "correlation_id": correlation_id,
-                "result": action_text,
             }
 
         # ── 3.5. STUDY ENGINE ORCHESTRATION (Phase 7 Integration) ─────────────
         if resolved.intent == ChatIntentType.STUDY_OPERATION:
             coord = self._get_study_coordinator()
             if coord is None:
+                from workers.common.action_bus import ActionBusClient
+                from workers.common.permission_client import PermissionBridgeClient
+
+                if ActionBusClient.is_available():
+                    study_payload: dict[str, Any] = {
+                        "tool_name": "study_handle_directive",
+                        "arguments": {
+                            "prompt": prompt,
+                            "correlation_id": correlation_id,
+                            "ui_study_context": dict(study_context) if isinstance(study_context, dict) else {},
+                            "history": list(history or []),
+                        },
+                        "require_chat_session": False,
+                    }
+                    if chat_study_sid:
+                        study_payload["chat_session_id"] = chat_study_sid
+                    study_perm_id: str | None = None
+                    if PermissionBridgeClient.is_available():
+                        try:
+                            op_s = f"op-chat-study-{uuid.uuid4().hex[:10]}"
+                            c_s = f"conf-chat-study-{uuid.uuid4().hex[:10]}"
+                            rec_s = await PermissionBridgeClient.create_request(
+                                action="study.execute",
+                                tool_name="study.execute",
+                                resource="study_handle_directive",
+                                reason=f"Chat study directive: {prompt[:120]}",
+                                risk_level="LOW_RISK_MUTATION",
+                                operation_id=op_s,
+                                confirmation_id=c_s,
+                                params=study_payload,
+                            )
+                            study_perm_id = str(rec_s.get("request_id") or "").strip() or None
+                            if study_perm_id:
+                                await PermissionBridgeClient.approve_request(
+                                    study_perm_id,
+                                    user="chat_user",
+                                    expected_action="study.execute",
+                                    expected_operation_id=op_s,
+                                    user_confirmation="chat_explicit_directive",
+                                )
+                        except Exception as exc:
+                            err_msg = f"⛔ Study Engine bloqueado pelo PermissionGateway: {exc}"
+                            await self.broadcast_chat("JARVIS", "Segurança", err_msg, correlation_id=correlation_id)
+                            await self.broadcast_state("idle")
+                            return {"status": "FAILED", "intent": resolved.intent.value, "error": err_msg, "correlation_id": correlation_id}
+                    bus_res = await ActionBusClient.dispatch_action(
+                        "study.execute",
+                        study_payload,
+                        timeout_ms=120_000,
+                        permission_request_id=study_perm_id,
+                    )
+                    if bus_res.ok and isinstance(bus_res.result, dict):
+                        study_res_dict = dict(bus_res.result)
+                        summary_md = str(study_res_dict.get("summary_markdown") or "Operação de estudo concluída.")
+                        await self.broadcast_chat(
+                            "JARVIS",
+                            "Tutor Académico",
+                            summary_md,
+                            correlation_id=correlation_id,
+                            study_card=study_res_dict.get("study_card") if isinstance(study_res_dict.get("study_card"), dict) else None,
+                        )
+                        await self.broadcast_state("idle")
+                        return {
+                            "status": study_res_dict.get("status", "COMPLETED"),
+                            "intent": resolved.intent.value,
+                            "operation_id": study_res_dict.get("operation_id") or bus_res.operation_id,
+                            "document_id": study_res_dict.get("document_id"),
+                            "correlation_id": correlation_id,
+                            "result": study_res_dict,
+                        }
+                    err_msg = bus_res.error_message("O Study Engine falhou ao processar o pedido via Action Bus.")
+                    await self.broadcast_chat("JARVIS", "Tutor Académico", err_msg, correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "FAILED",
+                        "intent": resolved.intent.value,
+                        "correlation_id": correlation_id,
+                        "request_id": bus_res.request_id,
+                        "error": err_msg,
+                    }
+
                 err_msg = "O Study Engine não está disponível nesta sessão de servidor."
                 await self.broadcast_chat("JARVIS", "Assistant", err_msg, correlation_id=correlation_id)
                 await self.broadcast_state("idle")
@@ -1613,7 +2160,96 @@ class ChatMissionBridge:
 
         # ── 8. EXECUTABLE DIRECTIVE → OFFICIAL MISSION PIPELINE ───────────────
         target_proj = resolved.project_id or "default-project"
-        
+
+        if self.mission_state is None:
+            from security.permission_gateway.policy_engine import PermissionPolicyEngine
+            from workers.common.action_bus import ActionBusClient
+            from workers.common.permission_client import PermissionBridgeClient
+
+            mission_params = {
+                "prompt": prompt,
+                "project_id": target_proj,
+                "title": resolved.title,
+                "objective": resolved.objective,
+                "correlation_id": correlation_id,
+                "session_id": int(session_id or 1),
+                "action": "create",
+            }
+            policy_eval = PermissionPolicyEngine.evaluate_action("mission.execute", mission_params, "LOW_RISK_MUTATION")
+            if policy_eval.is_blocked_by_policy:
+                await self.broadcast_chat("JARVIS", "Segurança", f"⛔ {policy_eval.reason}", correlation_id=correlation_id)
+                await self.broadcast_state("idle")
+                return {
+                    "status": "REFUSED",
+                    "intent": "REFUSED_POLICY",
+                    "reason": policy_eval.reason,
+                    "correlation_id": correlation_id,
+                }
+
+            if ActionBusClient.is_available():
+                mission_perm_id: str | None = None
+                if PermissionBridgeClient.is_available():
+                    try:
+                        op_m = f"op-chat-mission-{uuid.uuid4().hex[:10]}"
+                        c_m = f"conf-chat-mission-{uuid.uuid4().hex[:10]}"
+                        rec_m = await PermissionBridgeClient.create_request(
+                            action="mission.execute",
+                            tool_name="mission.execute",
+                            resource=target_proj,
+                            project_id=target_proj,
+                            reason=f"Execução de missão via chat: {resolved.title[:120]}",
+                            risk_level="LOW_RISK_MUTATION",
+                            operation_id=op_m,
+                            confirmation_id=c_m,
+                            params=mission_params,
+                        )
+                        mission_perm_id = str(rec_m.get("request_id") or "").strip() or None
+                        if mission_perm_id:
+                            await PermissionBridgeClient.approve_request(
+                                mission_perm_id,
+                                user="chat_user",
+                                project_id=target_proj,
+                                expected_action="mission.execute",
+                                expected_operation_id=op_m,
+                                user_confirmation="chat_explicit_directive",
+                            )
+                    except Exception as exc:
+                        err_msg = f"⛔ Execução de missão bloqueada pelo PermissionGateway: {exc}"
+                        await self.broadcast_chat("JARVIS", "Segurança", err_msg, correlation_id=correlation_id)
+                        await self.broadcast_state("idle")
+                        return {"status": "FAILED", "error": err_msg, "correlation_id": correlation_id}
+                bus_res = await ActionBusClient.dispatch_action(
+                    "mission.execute",
+                    mission_params,
+                    timeout_ms=120_000,
+                    permission_request_id=mission_perm_id,
+                )
+                if bus_res.ok and isinstance(bus_res.result, dict):
+                    res_payload = dict(bus_res.result)
+                    res_payload.setdefault("correlation_id", correlation_id)
+                    res_payload.setdefault("request_id", bus_res.request_id)
+                    msg = str(res_payload.get("message") or f"Missão encaminhada para execução ({res_payload.get('mission_id', 'ok')}).")
+                    await self.broadcast_chat("JARVIS", "Orquestrador", msg, correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return res_payload
+                err_msg = bus_res.error_message(
+                    f"Não foi possível executar a missão via Action Bus ({bus_res.state.value})."
+                )
+                await self.broadcast_chat("JARVIS", "Orquestrador", err_msg, correlation_id=correlation_id)
+                await self.broadcast_state("idle")
+                return {
+                    "status": "FAILED",
+                    "action_state": bus_res.state.value,
+                    "request_id": bus_res.request_id,
+                    "error": err_msg,
+                    "correlation_id": correlation_id,
+                }
+
+            err_msg = "Serviço de missões indisponível neste processo (sem MissionStateStore nem Action Bus ativo)."
+            await self.broadcast_chat("JARVIS", "Orquestrador", err_msg, correlation_id=correlation_id)
+            await self.broadcast_state("idle")
+            return {"status": "FAILED", "error": err_msg, "correlation_id": correlation_id}
+
         # Ensure project exists in workspace/projects if not present
         proj_dir = os.path.join(self.mission_state.projects_root, target_proj)
         if not os.path.isdir(proj_dir):
@@ -1645,6 +2281,48 @@ class ChatMissionBridge:
             history=history,
         )
         resolved.decision_assessment = decision
+        if decision.policy == PolicyStatus.BLOCKED_POLICY:
+            refuse_msg = f"⛔ Diretiva recusada pela política unificada: {decision.refusal_reason or 'viola política de segurança'}"
+            await self.broadcast_chat("JARVIS", "Segurança", refuse_msg, correlation_id=correlation_id)
+            await self.broadcast_state("idle")
+            return {
+                "status": "REFUSED",
+                "intent": "REFUSED_POLICY",
+                "reason": decision.refusal_reason,
+                "correlation_id": correlation_id,
+            }
+        if decision.requires_human_approval:
+            req_gate = self.dependency_manager.gateway.create_request(
+                tool_name="mission.execute",
+                requested_operation=effective_prompt[:240],
+                reason="Operação potencialmente destrutiva requer autorização explícita.",
+                risk_level="LOW_RISK_MUTATION",
+                required_privileges="Userland",
+                affected_resources=[target_proj],
+                project_id=target_proj,
+            )
+            self._pending_action_confirmations[req_gate.request_id] = {
+                "request_id": req_gate.request_id,
+                "operation_id": f"op-chat-destructive-{req_gate.request_id}",
+                "action": "mission.execute",
+                "project_id": target_proj,
+                "original_prompt": effective_prompt,
+                "label": effective_prompt[:120],
+                "expires_at": req_gate.expires_at,
+            }
+            await self.broadcast_chat(
+                "JARVIS",
+                "Segurança",
+                f"⚠️ Operação requer autorização explícita (`{req_gate.request_id}`). Responda `aprovo {req_gate.request_id}` para continuar ou `recuso`.",
+                correlation_id=correlation_id,
+            )
+            await self.broadcast_state("idle")
+            return {
+                "status": "WAITING_FOR_APPROVAL",
+                "request_id": req_gate.request_id,
+                "requires_approval": True,
+                "correlation_id": correlation_id,
+            }
 
         understanding = PreExecutionUnderstandingEngine.analyze(
             prompt=effective_prompt,

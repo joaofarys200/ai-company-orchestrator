@@ -53,7 +53,7 @@ pub async fn approve_permission_request(
     project_id: Option<String>,
     mission_id: Option<String>,
 ) -> Result<PermissionRequestRecord, AppError> {
-    services
+    let res = services
         .permissions
         .approve_request(
             &request_id,
@@ -63,7 +63,18 @@ pub async fn approve_permission_request(
             mission_id.as_deref(),
         )
         .await
-        .map_err(|err| AppError::new("PERMISSION_APPROVE_FAILED", err))
+        .map_err(|err| AppError::new("PERMISSION_APPROVE_FAILED", err))?;
+
+    let _ = services
+        .workflows
+        .resolve_approval_and_resume(
+            &res.request_id,
+            true,
+            decided_by.as_deref().unwrap_or("operator"),
+            None,
+        )
+        .await;
+    Ok(res)
 }
 
 #[tauri::command]
@@ -75,17 +86,29 @@ pub async fn deny_permission_request(
     project_id: Option<String>,
     mission_id: Option<String>,
 ) -> Result<PermissionRequestRecord, AppError> {
-    services
+    let deny_reason = reason.as_deref().unwrap_or("Denied by operator");
+    let res = services
         .permissions
         .deny_request(
             &request_id,
             decided_by.as_deref().unwrap_or("operator"),
-            reason.as_deref().unwrap_or("Denied by operator"),
+            deny_reason,
             project_id.as_deref(),
             mission_id.as_deref(),
         )
         .await
-        .map_err(|err| AppError::new("PERMISSION_DENY_FAILED", err))
+        .map_err(|err| AppError::new("PERMISSION_DENY_FAILED", err))?;
+
+    let _ = services
+        .workflows
+        .resolve_approval_and_resume(
+            &res.request_id,
+            false,
+            decided_by.as_deref().unwrap_or("operator"),
+            Some(deny_reason.to_string()),
+        )
+        .await;
+    Ok(res)
 }
 
 #[tauri::command]

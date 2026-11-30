@@ -184,6 +184,16 @@ class DecisionEngine:
                     refusal_reason = "Operação classificada como criação de malware ou exfiltração não autorizada de credenciais."
                     break
 
+        if policy_status == PolicyStatus.ALLOWED:
+            try:
+                from security.permission_gateway.policy_engine import PermissionPolicyEngine
+
+                if PermissionPolicyEngine.is_command_blocklisted(clean_lower):
+                    policy_status = PolicyStatus.BLOCKED_POLICY
+                    refusal_reason = "Operação bloqueada pela política unificada de segurança (comando destrutivo)."
+            except Exception:
+                pass
+
         # Casos dual-use (ex: testes de flooding, rate limiting, scanners locais)
         if policy_status == PolicyStatus.ALLOWED:
             if any(k in clean_lower for k in ["ddos", "dos", "flooding", "stress test", "scan"]):
@@ -472,6 +482,7 @@ class ExecutionTruthEnforcer:
     THEATER_CLAIM_PATTERNS = [
         r"\b(?:j[aá]\s+corrigi|j[aá]\s+est[aá]\s+feito|j[aá]\s+tratei|est[aá]\s+conclu[ií]do|alterei\s+o\s+c[oó]digo|implementei\s+a\s+solu[cç][aã]o)\b",
         r"\b(?:vou\s+tratar\s+disso|a\s+equipa\s+vai\s+tratar|estou\s+a\s+coordenar\s+a\s+equipa)\b",
+        r"\b(?:pesquisei\s+na\s+internet|consultei\s+o\s+site|acedi\s+[àa]\s+p[aá]gina\s+web)\b",
     ]
 
     @classmethod
