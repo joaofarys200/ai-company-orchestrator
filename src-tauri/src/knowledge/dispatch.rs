@@ -1128,6 +1128,7 @@ mod tests {
                     upstream_outputs: StdHashMap::new(),
                     run_context: json!({}),
                     approval_override: None,
+                    action_bus: None,
                     cancel_rx: rx,
                 })
                 .await;

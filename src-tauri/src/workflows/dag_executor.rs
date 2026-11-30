@@ -3,13 +3,14 @@
 //! and incremental SQLite checkpointing.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
 
+use crate::workers::action_bus::ActionBus;
 use crate::workflows::approval_manager::WorkflowApprovalManager;
 use crate::workflows::event_bus::WorkflowEventBus;
 use crate::workflows::monitor::WorkflowMonitor;
@@ -29,6 +30,7 @@ pub struct DagExecutor {
     monitor: WorkflowMonitor,
     executor: Arc<dyn StepExecutor>,
     active_cancellations: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
+    action_bus_slot: Arc<OnceLock<Weak<ActionBus>>>,
 }
 
 impl DagExecutor {
@@ -46,7 +48,12 @@ impl DagExecutor {
             monitor,
             executor,
             active_cancellations: Arc::new(Mutex::new(HashMap::new())),
+            action_bus_slot: Arc::new(OnceLock::new()),
         }
+    }
+
+    pub fn set_action_bus(&self, bus: &Arc<ActionBus>) {
+        let _ = self.action_bus_slot.set(Arc::downgrade(bus));
     }
 
     pub async fn cancel_run(&self, run_id: &str) -> Result<(), String> {
@@ -381,6 +388,7 @@ impl DagExecutor {
                 let ver_id_s = version_id.to_string();
                 let mode_s = mode.to_string();
                 let cancel_rx_node = cancel_rx.clone();
+                let action_bus_opt = self.action_bus_slot.get().cloned();
 
                 join_set.spawn(async move {
                     let _permit = permit;
@@ -428,6 +436,7 @@ impl DagExecutor {
                             upstream_outputs: upstream_outputs.clone(),
                             run_context: run_ctx_snapshot.clone(),
                             approval_override: node_override.clone(),
+                            action_bus: action_bus_opt.clone(),
                             cancel_rx: cancel_rx_node.clone(),
                         };
 
@@ -628,6 +637,164 @@ fn is_mutating_workflow_node(node: &WorkflowNodeDef) -> bool {
                 .as_deref(),
             Some("POST" | "PUT" | "PATCH" | "DELETE")
         ),
+        "action.dispatch" => {
+            let act = node
+                .config
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if act == "mission.query" {
+                false
+            } else if act == "study.execute" {
+                let tool = node
+                    .config
+                    .get("params")
+                    .and_then(|p| p.get("tool_name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                !crate::permissions::policy::READ_ONLY_STUDY_TOOLS.contains(&tool)
+            } else {
+                true
+            }
+        }
+        _ => false,
+    }
+}
+
+fn edge_is_active(
+    edge: &WorkflowEdgeDef,
+    step_status: &HashMap<String, StepStatus>,
+    active_ports_map: &HashMap<String, Vec<String>>,
+) -> Option<bool> {
+    let src_status = step_status.get(&edge.source_node_key).copied().unwrap_or(StepStatus::Pending);
+    match src_status {
+        StepStatus::Completed => {
+            if let Some(active_ports) = active_ports_map.get(&edge.source_node_key) {
+                Some(active_ports.iter().any(|p| p == &edge.source_port))
+            } else {
+                Some(true)
+            }
+        }
+        StepStatus::Skipped | StepStatus::Cancelled | StepStatus::Failed => Some(false),
+        StepStatus::Pending | StepStatus::Running | StepStatus::WaitingApproval | StepStatus::Paused => None,
+    }
+}
+
+fn propagate_skips(
+    nodes_by_key: &HashMap<String, WorkflowNodeDef>,
+    incoming: &HashMap<String, Vec<WorkflowEdgeDef>>,
+    step_status: &mut HashMap<String, StepStatus>,
+    active_ports_map: &HashMap<String, Vec<String>>,
+) {
+    let mut keys: Vec<String> = nodes_by_key.keys().cloned().collect();
+    keys.sort();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for key in &keys {
+            if step_status.get(key) != Some(&StepStatus::Pending) {
+                continue;
+            }
+            let inc = incoming.get(key).map(|v| v.as_slice()).unwrap_or(&[]);
+            if inc.is_empty() {
+                continue;
+            }
+            let all_resolved = inc
+                .iter()
+                .all(|e| edge_is_active(e, step_status, active_ports_map).is_some());
+            if all_resolved {
+                let any_active = inc
+                    .iter()
+                    .any(|e| edge_is_active(e, step_status, active_ports_map) == Some(true));
+                if !any_active {
+                    step_status.insert(key.clone(), StepStatus::Skipped);
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
+fn is_node_ready(
+    _key: &str,
+    node: &WorkflowNodeDef,
+    incoming: &HashMap<String, Vec<WorkflowEdgeDef>>,
+    step_status: &HashMap<String, StepStatus>,
+    active_ports_map: &HashMap<String, Vec<String>>,
+) -> bool {
+    let inc = incoming
+        .get(&node.node_key)
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+    if inc.is_empty() {
+        return true;
+    }
+
+    let is_wait_first = node.node_type == "logic.merge"
+        && node
+            .config
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("wait_all")
+            == "wait_first";
+
+    if is_wait_first {
+        return inc
+            .iter()
+            .any(|e| edge_is_active(e, step_status, active_ports_map) == Some(true));
+    }
+
+    let mut has_at_least_one_active = false;
+    for e in inc {
+        match edge_is_active(e, step_status, active_ports_map) {
+            None => return false,
+            Some(true) => has_at_least_one_active = true,
+            Some(false) => {}
+        }
+    }
+    has_at_least_one_active
+}
+
+fn build_run_context_snapshot(initial: &Value, outputs: &HashMap<String, Value>) -> Value {
+    let mut m = initial.as_object().cloned().unwrap_or_default();
+    let steps_obj: serde_json::Map<String, Value> = outputs
+        .iter()
+        .map(|(k, v)| (k.clone(), json!({ "output": v })))
+        .collect();
+    m.insert("steps".to_string(), Value::Object(steps_obj));
+    Value::Object(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tempfile::tempdir;
+    use crate::permissions::gateway::{DEFAULT_PERMISSION_TTL, PermissionGateway};
+    use crate::storage::sqlite::SqliteDatabase;
+    use crate::workflows::approval_manager::PendingApprovalSpec;
+    use crate::workflows::registry::NodeRegistry;
+    use crate::workflows::step_adapters::StepFuture;
+    use crate::workflows::types::{WorkflowEdgeDef, WorkflowNodeDef};
+    use crate::workflows::validator::validate_definition;
+
+    struct MockStepExec {
+        counter: AtomicUsize,
+        fail_first_for_retry: AtomicUsize,
+    }
+
+    impl StepExecutor for MockStepExec {
+        fn execute<'a>(&'a self, ctx: StepExecutionContext) -> StepFuture<'a> {
+            Box::pin(async move {
+                self.counter.fetch_add(1, Ordering::SeqCst);
+                match ctx.node.node_key.as_str() {
+                    "trig" => StepOutcome::Completed {
+                        output: json!({"items": [1, 2], "count": 2}),
+                        active_ports: None,
+                        logs: vec!["triggered".into()],
+                    },
                     "branch" => {
                         let c = ctx
                             .upstream_outputs

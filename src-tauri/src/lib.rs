@@ -142,6 +142,8 @@ pub fn run() {
                 Some(Arc::clone(&worker_supervisor)),
                 Some(Arc::clone(&study_store)),
             );
+            action_bus_ref.set_workflow_engine(&workflow_engine);
+            workflow_engine.set_action_bus(&action_bus_ref);
             let app_handle_for_wf = app.handle().clone();
             workflow_engine.monitor.set_ui_emitter(Arc::new(move |payload| {
                 let _ = app_handle_for_wf.emit(commands::dispatch::JARVIS_EVENT_NAME, &payload);

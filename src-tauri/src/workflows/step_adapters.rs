@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use rusqlite::params;
@@ -44,6 +44,7 @@ pub struct StepExecutionContext {
     pub upstream_outputs: HashMap<String, Value>,
     pub run_context: Value,
     pub approval_override: Option<ApprovalDecisionInfo>,
+    pub action_bus: Option<Weak<crate::workers::action_bus::ActionBus>>,
     pub cancel_rx: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -167,6 +168,7 @@ impl DefaultStepExecutor {
                 "integration.test_runner" => self.exec_test_runner(&ctx, config, &eval_ctx).await,
                 "integration.github" => self.exec_github_rest(config, &eval_ctx).await,
                 "integration.http_request" => self.exec_http_request(&ctx, config, &eval_ctx).await,
+                "action.dispatch" => self.exec_action_dispatch(&ctx, config, &eval_ctx).await,
 
                 // ── AI & AGENTS ───────────────────────────────────────────────
                 "agent.alex" | "agent.clara" | "agent.devon" | "agent.quinn" | "agent.auto" => {
@@ -1689,6 +1691,206 @@ impl DefaultStepExecutor {
         }
     }
 
+    async fn exec_action_dispatch(
+        &self,
+        ctx: &StepExecutionContext,
+        config: &Value,
+        eval_ctx: &Value,
+    ) -> StepOutcome {
+        let action_name = config
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if action_name.is_empty() {
+            return StepOutcome::Failed {
+                error: "O nó `action.dispatch` exige o parâmetro `action`.".into(),
+                retryable: false,
+                logs: Vec::new(),
+            };
+        }
+        if matches!(action_name, "workflow.create" | "workflow.execute") {
+            return StepOutcome::Failed {
+                error: format!(
+                    "Execução recursiva de `{action_name}` dentro de um passo de workflow é bloqueada por segurança."
+                ),
+                retryable: false,
+                logs: Vec::new(),
+            };
+        }
+
+        if let Some(ref dec) = ctx.approval_override {
+            if !dec.approved {
+                return StepOutcome::Failed {
+                    error: format!("Ação `{action_name}` rejeitada por {}.", dec.decided_by),
+                    retryable: false,
+                    logs: vec![format!("Rejeitado por {}.", dec.decided_by)],
+                };
+            }
+        }
+
+        let Some(bus) = ctx.action_bus.as_ref().and_then(Weak::upgrade) else {
+            return StepOutcome::Failed {
+                error: "ActionBus indisponível para executar ação do workflow.".into(),
+                retryable: false,
+                logs: Vec::new(),
+            };
+        };
+
+        let raw_params = config.get("params").cloned().unwrap_or_else(|| json!({}));
+        let rendered_params = render_json_templates(&raw_params, eval_ctx);
+        if !rendered_params.is_object() {
+            return StepOutcome::Failed {
+                error: "O parâmetro `params` de `action.dispatch` tem de ser um objeto JSON.".into(),
+                retryable: false,
+                logs: Vec::new(),
+            };
+        }
+
+        let explicit_perm = ctx
+            .approval_override
+            .as_ref()
+            .and_then(|d| d.permission_request_id.clone())
+            .or_else(|| {
+                config
+                    .get("permission_request_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            });
+
+        let origin_request_id = ctx
+            .run_context
+            .get("trigger")
+            .and_then(|t| t.get("origin_request_id"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+
+        let timeout_ms = ctx.node.timeout_secs.map(|s| s.saturating_mul(1000));
+        let res = bus
+            .dispatch_from_workflow_step(
+                action_name,
+                rendered_params.clone(),
+                explicit_perm.as_deref(),
+                origin_request_id.as_deref(),
+                timeout_ms,
+            )
+            .await;
+
+        use crate::workers::action_bus::ActionState;
+        match res.state {
+            ActionState::Succeeded => StepOutcome::Completed {
+                output: res.result.unwrap_or_else(|| json!({ "ok": true })),
+                active_ports: None,
+                logs: vec![format!(
+                    "Ação `{action_name}` executada via ActionBus (op={}).",
+                    res.operation_id.as_deref().unwrap_or("n/a")
+                )],
+            },
+            ActionState::WaitingApproval => StepOutcome::WaitingApproval {
+                approval: PendingApprovalSpec {
+                    tool_name: action_name.to_string(),
+                    operation: format!(
+                        "Workflow `{}` passo `{}` -> `{action_name}`",
+                        ctx.workflow_id, ctx.node.node_key
+                    ),
+                    reason: res
+                        .error
+                        .as_ref()
+                        .map(|e| e.message.clone())
+                        .unwrap_or_else(|| format!("Ação `{action_name}` requer aprovação explícita.")),
+                    risk_level: crate::permissions::policy::authoritative_floor_risk(
+                        action_name,
+                        Some(&rendered_params),
+                    )
+                    .as_str()
+                    .to_string(),
+                    affected_resources: vec![
+                        ctx.workflow_id.clone(),
+                        ctx.node.node_key.clone(),
+                        action_name.to_string(),
+                    ],
+                    ttl_seconds: Some(300),
+                    scoped_caller_role: Some("workflow".to_string()),
+                    scoped_bound_action: Some(action_name.to_string()),
+                    scoped_action_params: Some(rendered_params),
+                },
+                logs: vec![format!(
+                    "Passo `{}` aguarda aprovação humana para `{action_name}`.",
+                    ctx.node.node_key
+                )],
+            },
+            ActionState::Rejected => {
+                let err_code = res
+                    .error
+                    .as_ref()
+                    .map(|e| e.code.as_str())
+                    .unwrap_or("REJECTED");
+                let err_msg = res
+                    .error
+                    .as_ref()
+                    .map(|e| e.message.clone())
+                    .unwrap_or_else(|| format!("Ação `{action_name}` rejeitada pelo ActionBus."));
+                if matches!(err_code, "PERMISSION_REQUIRED" | "PERMISSION_NOT_APPROVED")
+                    && explicit_perm.is_none()
+                    && ctx.approval_override.is_none()
+                {
+                    return StepOutcome::WaitingApproval {
+                        approval: PendingApprovalSpec {
+                            tool_name: action_name.to_string(),
+                            operation: format!(
+                                "Workflow `{}` passo `{}` -> `{action_name}`",
+                                ctx.workflow_id, ctx.node.node_key
+                            ),
+                            reason: err_msg,
+                            risk_level: crate::permissions::policy::authoritative_floor_risk(
+                                action_name,
+                                Some(&rendered_params),
+                            )
+                            .as_str()
+                            .to_string(),
+                            affected_resources: vec![
+                                ctx.workflow_id.clone(),
+                                ctx.node.node_key.clone(),
+                                action_name.to_string(),
+                            ],
+                            ttl_seconds: Some(300),
+                            scoped_caller_role: Some("workflow".to_string()),
+                            scoped_bound_action: Some(action_name.to_string()),
+                            scoped_action_params: Some(rendered_params),
+                        },
+                        logs: vec![format!(
+                            "PermissionGateway exige aprovação humana antes de executar `{action_name}`."
+                        )],
+                    };
+                }
+                StepOutcome::Failed {
+                    error: format!("[{err_code}] {err_msg}"),
+                    retryable: false,
+                    logs: Vec::new(),
+                }
+            }
+            other => {
+                let err_code = res
+                    .error
+                    .as_ref()
+                    .map(|e| e.code.as_str())
+                    .unwrap_or(other.as_str());
+                let err_msg = res
+                    .error
+                    .as_ref()
+                    .map(|e| e.message.clone())
+                    .unwrap_or_else(|| format!("Ação `{action_name}` terminou em estado `{}`.", other.as_str()));
+                StepOutcome::Failed {
+                    error: format!("[{err_code}] {err_msg}"),
+                    retryable: false,
+                    logs: Vec::new(),
+                }
+            }
+        }
+    }
+
     fn resolve_allowed_root_subpath(&self, root_subpath: &str) -> Result<PathBuf, String> {
         let cleaned = root_subpath.trim().replace('\\', "/");
         let chosen = match cleaned.as_str() {
@@ -1752,7 +1954,13 @@ fn check_write_gate(
             logs: Vec::new(),
         });
     }
-    if ctx.mode == "test" {
+    let is_action_bus_origin = ctx
+        .run_context
+        .get("trigger")
+        .and_then(|t| t.get("kind"))
+        .and_then(Value::as_str)
+        == Some("action_bus");
+    if ctx.mode == "test" || is_action_bus_origin {
         return Some(StepOutcome::WaitingApproval {
             approval: PendingApprovalSpec {
                 tool_name: tool_name.into(),
@@ -2077,6 +2285,7 @@ mod tests {
                 upstream_outputs: HashMap::new(),
                 run_context: json!({}),
                 approval_override: None,
+                action_bus: None,
                 cancel_rx: rx,
             })
             .await;
@@ -2368,6 +2577,7 @@ mod tests {
                 upstream_outputs: HashMap::new(),
                 run_context: json!({}),
                 approval_override: None,
+                action_bus: None,
                 cancel_rx: rx,
             })
             .await;

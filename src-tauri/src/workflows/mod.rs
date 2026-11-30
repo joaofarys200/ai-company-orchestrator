@@ -130,6 +130,10 @@ impl WorkflowEngine {
         Arc::clone(&self.interview_locks)
     }
 
+    pub fn set_action_bus(&self, bus: &Arc<crate::workers::action_bus::ActionBus>) {
+        self.dag.set_action_bus(bus);
+    }
+
     pub fn bg_enrich_requests_handle(&self) -> Arc<Mutex<HashMap<String, String>>> {
         Arc::clone(&self.bg_enrich_requests)
     }

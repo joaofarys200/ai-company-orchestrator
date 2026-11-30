@@ -597,6 +597,35 @@ pub fn build_builtin_contracts() -> Vec<NodeTypeContract> {
             &["network.http"],
             &["http", "api", "rest", "fetch", "webhook", "external"],
         ),
+        simple_contract(
+            "action.dispatch",
+            "Executar Ação JARVIS (ActionBus)",
+            NodeCategory::Integration,
+            "Encaminha uma operação tipada e controlada pelo ActionBus e PermissionGateway (missões, estudo, IA ou aplicações locais).",
+            default_out(),
+            vec![
+                param(
+                    "action",
+                    "Ação do ActionBus",
+                    "select",
+                    true,
+                    Some(json!("mission.query")),
+                    &["mission.query", "mission.execute", "study.execute", "ai.orchestrate", "app.open_local"],
+                    "Nome canónico da ação registada na allowlist do ActionBus.",
+                ),
+                param(
+                    "params",
+                    "Parâmetros JSON",
+                    "json",
+                    false,
+                    Some(json!({})),
+                    &[],
+                    "Parâmetros validados pelo ActionBus para a ação selecionada.",
+                ),
+            ],
+            &["action_bus.dispatch"],
+            &["action", "bus", "mission", "study", "ai", "app"],
+        ),
 
         // ── 6. DATA ───────────────────────────────────────────────────────────
         simple_contract(
