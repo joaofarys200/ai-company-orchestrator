@@ -156,4 +156,30 @@ Documentação formal publicada em [THIRD_PARTY_LICENSES.md](file:///c:/Users/jo
   - Suítes duplicadas da Fase 6 consolidadas em [`tests/test_phase6_orchestration_and_computer_agent.py`](../../tests/test_phase6_orchestration_and_computer_agent.py) e [`frontend/src/transport/__tests__/phase6OrchestrationSync.test.ts`](../../frontend/src/transport/__tests__/phase6OrchestrationSync.test.ts); rascunho órfão `services/computer_agent/models.py` removido.
   - Contrato de mensagens sincronizado para **`300` tipos de cliente / `352` tipos de servidor** (`websocket_schema.py`, `backend/websocket/contracts.py`, handlers Python `knowledge`/`permissions`/`system` e `frontend/src/protocol/websocket.ts`).
   - Workflow CI [`.github/workflows/tauri-windows-validation.yml`](../../.github/workflows/tauri-windows-validation.yml) atualizado com triggers para `fix/**` e `feat/**`, instalação de Chromium (`playwright install chromium`) e Pass 3 cobrindo Obsidian RAG, Web Intelligence, Local Voice Phase 4A, Study staged import, Vault read-only policy e Gemini Live Fases 1–6.
-  - Fase 7 (remoção de componentes Local Voice / `sounddevice` legados) **não iniciada**, aguardando validação verde na CI Windows do GitHub Actions.
+  - Concluída a remoção e consolidação da Fase 7 (ver Secção 9 abaixo).
+
+---
+
+## 9. Auditoria End-to-End Pós-Fase 7 — Limpeza Final & Validação Tauri 2
+
+Com a autorização e conclusão da **Fase 7 — Local Voice, Limpeza Final e Auditoria End-to-End** na branch `fix/workflow-interview-engine` (mantendo `main` em `3ec75390e0d439c3b3548b438527394d3b9b6019` intocada), foi efetuada auditoria por AST/referências em todo o código de produção, workers, Rust core, UI React, empacotamento e suítes de testes:
+
+### 9.1 Inventário Removido vs. Consolidado vs. Preservado
+
+| Categoria | Ficheiros / Dependências | Estado | Fundamento Técnico / Contrato Verificado |
+|---|---|---|---|
+| **Removido (Local Voice legado)** | `voice_service.py`, `services/voice_tts.py`, `backend/services/voice_service.py` | Removidos | Zero chamadores de produção; `domain_bridge.py` e `voice_runtime.py` usam exclusivamente `gemini_live.GeminiLiveService` (`tts_available=False`, `tts_backend="gemini_live_native"`). |
+| **Removido (Entrypoint WS / Workers mortos)** | `server.py`, `backend/websocket/registry.py`, `workers/knowledge_worker.py` | Removidos | Sem bootstrap em produção (`WorkerPoolRole::production_roles()` = `Ai`, `Study`, `Mission`, `Voice`; rotas `knowledge/*` em `src-tauri/src/knowledge/dispatch.rs` e `obsidian_rag_*` no worker `ai`). |
+| **Consolidado** | `backend/services/voice_runtime.py`, `backend/websocket/handlers/{chat,voice}.py`, `workers/voice_worker.py`, `workers/worker_boot.py`, `workers/common/domain_bridge.py`, `backend/websocket/gateway.py`, `backend/runtime_bridge.py`, `frontend/src/features/{workspace/voiceUi.ts,workspace/HologramCore.tsx,dashboard/UnifiedDashboardView.tsx}`, `src-tauri/src/{workers/supervisor.rs,workers/action_bus.rs,commands/dispatch.rs,permissions/path_jail.rs}` | Consolidados | `normalize_voice_prompt` movido para `voice_runtime.py`; removida rota duplicada `lecture` do worker `voice` (exclusiva do worker `study`); removidos `WebSocketGateway` / auth WS `:8001` mantendo `ConnectionManager`, `serialize_server_message` e `resolve_under_base` em `gateway.py`; `WorkerPoolRole::Knowledge` removido no Rust; strings UI atualizadas para Gemini Live. |
+| **Preservado (Transporte browser/E2E)** | `frontend/src/transport/WebSocketTransportAdapter.ts`, `createDefaultTransport.ts` | Preservado com âmbito explícito | Nunca instanciado no runtime desktop Tauri WebView2 (`isTauriRuntime()` seleciona `TauriTransportAdapter`); preservado apenas para dev browser não-Tauri e testes Playwright/Vitest. |
+| **Preservado (Áudio, Study, Lectures, Vídeo, RAG, Gemini Live)** | `sounddevice`, `webrtcvad`, `websockets`, `numpy`, `imageio-ffmpeg`, `faster-whisper`, `ctranslate2`, `onnxruntime`, `av`, `huggingface-hub`, `hf_xet`, `tokenizers`, `gemini_live.py`, `services/lecture_*.py`, `services/study_*.py`, `services/video_intelligence_service.py`, `services/obsidian_rag_service.py` | Preservados | Dependências ativas obrigatórias: `gemini_live.py` e `lecture_recorder.py` dependem de `sounddevice`/`numpy`; transcrição offline de aulas e vídeos em `lecture_synthesizer.py`, `study_ai_engine.py`, `video_intelligence_service.py` e `study_service.py` depende de `faster-whisper` + `imageio-ffmpeg`; embeddings de Obsidian RAG usam `numpy`. |
+
+### 9.2 Invariantes de Segurança, Persistência e Runtime Empacotado
+
+- **Fronteiras de segurança preservadas:** `ActionBus` Rust + Reverse-RPC tipado, `PermissionGateway` fail-closed, `path_jail` (raiz ancorada em `workers/worker_boot.py`), `command_guard`, `VAULT_READ_ONLY` e exclusividade single-writer SQLite em Rust (`Supervisor` + testes com `WorkerPoolRole::Ai`).
+- **Otimização de runtime Python embarcado ([`prepare_python_runtime.py`](../../scripts/prepare_python_runtime.py)):**
+  - Removido `voice_service.py` de `APP_ROOT_MODULES` (passou a `["THIRD_PARTY_LICENSES.md", "database.py", "gemini_live.py", "sandbox.py", "websocket_schema.py", "workspace_policy.py"]`) e podados `doc/`, `.pyc`, `.pyo`, `.pdb`, `.pyi`, `.pxi`, `.pyx` e `.lib` dentro de `site-packages/`.
+  - `manifest.json` (`schema_version: 1`): `bundle_size_bytes` passou de `190 771 323` para **`189 447 880` bytes** (**`-1 323 443` bytes**), `app_files_count: 804`, `python_files_count: 3529`, `site_packages_count: 127`, `bundle_sha256: d42eda2b0edca690cf226d4d217a166a51ba3865263f92eac223a8abd5210ba5`.
+- **Cobertura End-to-End adicionada:** [`tests/test_phase7_local_voice_cleanup_e2e.py`](../../tests/test_phase7_local_voice_cleanup_e2e.py) (remoção de símbolos/ficheiros legados, integridade AST de 0 imports partidos em todo o repositório, preservação de módulos Study/Lectures/Video/Obsidian/Gemini Live, boot subprocess live dos 4 workers + rejeição CLI do role `knowledge`, e validação UI WebView2/Chromium sobre `frontend/dist` com `TauriTransportAdapter`).
+- **Classificação Final (branch `fix/workflow-interview-engine`):** **`READY FOR PR`** (`fix/workflow-interview-engine -> main`, após validação verde no workflow CI Windows [`.github/workflows/tauri-windows-validation.yml`](../../.github/workflows/tauri-windows-validation.yml)).
+

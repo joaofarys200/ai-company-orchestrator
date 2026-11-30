@@ -38,7 +38,6 @@ APP_ROOT_MODULES: tuple[str, ...] = (
     "database.py",
     "gemini_live.py",
     "sandbox.py",
-    "voice_service.py",
     "websocket_schema.py",
     "workspace_policy.py",
 )
@@ -119,7 +118,7 @@ ALLOWED_SITE_PACKAGE_PREFIXES: tuple[str, ...] = (
     "six",
     "soupsieve",
     "youtube_transcript_api",
-    # Security / Crypto / TLS / Audio CFFI & Voice STT/VAD
+    # Security / Crypto / TLS / Gemini Live Audio & Study/Lectures Whisper/FFmpeg
     "av",
     "av.libs",
     "cffi",
@@ -315,9 +314,9 @@ def build_runtime_bundle() -> dict[str, object]:
                         python_files_count += 1
                 elif entry.is_dir():
                     for dp, dn, fns in os.walk(entry):
-                        dn[:] = [d for d in dn if d not in ("__pycache__", "tests", "test")]
+                        dn[:] = [d for d in dn if d not in ("__pycache__", "tests", "test", "doc")]
                         for fn in fns:
-                            if fn.endswith((".pyc", ".pyo", ".pdb")):
+                            if fn.endswith((".pyc", ".pyo", ".pdb", ".pyi", ".pxi", ".pyx", ".lib")):
                                 continue
                             src_f = Path(dp) / fn
                             rel_sp = src_f.relative_to(sp_dir).as_posix()

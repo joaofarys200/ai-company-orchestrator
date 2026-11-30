@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "bundle_filename": "runtime-bundle.zip",
-  "bundle_sha256": "bacbdd2284ea285634beedbf9074f4d1260100238d4dbeeeb03a33ea799c2c19",
-  "bundle_size_bytes": 190771323,
+  "bundle_sha256": "d42eda2b0edca690cf226d4d217a166a51ba3865263f92eac223a8abd5210ba5",
+  "bundle_size_bytes": 189447880,
   "python_version": "3.14.7",
   "python_rel_path": "python/python.exe",
   "app_rel_path": "app",
@@ -23,11 +23,10 @@
     "database.py",
     "gemini_live.py",
     "sandbox.py",
-    "voice_service.py",
     "websocket_schema.py",
     "workspace_policy.py"
   ],
-  "app_files_count": 809,
-  "python_files_count": 3896,
+  "app_files_count": 804,
+  "python_files_count": 3529,
   "site_packages_count": 127
 }
