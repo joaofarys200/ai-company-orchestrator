@@ -142,6 +142,16 @@ pub fn run() {
                     Ok(launched.len())
                 })
             }));
+            let study_imports = Arc::new(commands::study_import::StudyImportRegistry::new(
+                project_root.clone(),
+            ));
+            let _ = commands::study_import::cleanup_stale_staged_imports(
+                &project_root,
+                commands::study_import::STALE_IMPORT_FILE_MAX_AGE,
+            );
+            let ollama_manager = Arc::new(process::ollama_manager::OllamaManager::new(
+                process::ollama_manager::OllamaManagerConfig::from_env(&project_root),
+            ));
             app.manage(commands::media::RuntimeServices {
                 project_root,
                 resource_root,
@@ -154,6 +164,8 @@ pub fn run() {
                 sentinel: sentinel_scheduler,
                 sentinel_watchdog,
                 workflows: workflow_engine,
+                study_imports,
+                ollama: ollama_manager,
                 active_dispatches: Arc::new(Mutex::new(HashMap::new())),
             });
             if let Some(report_path) = std::env::var_os("JARVIS_VERIFY_BUNDLED_WORKERS_REPORT") {
@@ -221,6 +233,19 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
+                    event
+                {
+                    if let Some(services) =
+                        window.try_state::<commands::media::RuntimeServices>()
+                    {
+                        services.study_imports.record_native_drop(paths);
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::system::system_ping,
             commands::system::system_info,
@@ -261,11 +286,22 @@ pub fn run() {
             commands::study::study_store_get_document,
             commands::study::study_store_list_collections,
             commands::study::study_store_list_flashcards,
+            commands::study_import::study_pick_and_stage_document,
+            commands::study_import::study_stage_dropped_document,
+            commands::vault::obsidian_get_vault_status,
+            commands::vault::obsidian_pick_and_associate_vault,
+            commands::vault::obsidian_remove_vault,
             commands::projects::confined_read_file,
             commands::projects::confined_write_file,
             commands::dispatch::dispatch_client_message,
             commands::dispatch::cancel_client_request,
             commands::dispatch::trigger_initial_sync,
+            commands::system::ollama_diagnose_status,
+            commands::system::ollama_start_service,
+            commands::system::ollama_open_official_download,
+            commands::system::ollama_start_model_pull,
+            commands::system::ollama_cancel_model_pull,
+            commands::system::ollama_get_pull_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building JARVIS OS Tauri shell");

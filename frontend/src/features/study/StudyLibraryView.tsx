@@ -1,4 +1,5 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
+import { Modal } from '../../components/Modal';
 import {
   BookOpen,
   FileText,
@@ -13,7 +14,6 @@ import {
   FileUp,
   ArrowRight,
   RotateCw,
-  X,
   Video,
   Link as LinkIcon,
   Trash2,
@@ -36,7 +36,7 @@ import {
   Square,
 } from 'lucide-react';
 import type { StudyDocument, SourceType, StudyCollection, StudyFolderLink } from './types';
-import { useTransportSystem } from '../../transport';
+import { useTransportSystem, type StagedStudyImport } from '../../transport';
 import {
   basenameFromPath,
   getStudyDialogFilters,
@@ -51,6 +51,7 @@ interface StudyLibraryViewProps {
   onUpload: (payload: {
     filename: string;
     file_path?: string;
+    import_token?: string;
     content_base64?: string;
     content_text?: string;
     subject: string;
@@ -151,12 +152,26 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
 
   const handleCanvasDropUpload = async (files: FileList) => {
     if (!files?.length) return;
+    setLocalUploadError(null);
     for (const file of Array.from(files)) {
       const nativePath = transportSystem.getPathForFile(file);
       const inferredType = inferLibrarySourceType(file.name);
       const subject = activeCollection?.subject || activeCollection?.name || 'Estudos';
       const colId = activeCollection?.collection_id;
-      if (nativePath) {
+      if (nativePath && transportSystem.isNativeDesktop() && transportSystem.stageDroppedStudyDocument) {
+        try {
+          const staged = await transportSystem.stageDroppedStudyDocument(nativePath);
+          onUpload({
+            filename: staged.filename,
+            import_token: staged.import_token,
+            subject,
+            source_type: (staged.source_type as SourceType) || inferredType,
+            collection_id: colId,
+          });
+        } catch (err) {
+          setLocalUploadError(err instanceof Error ? err.message : String(err));
+        }
+      } else if (nativePath) {
         onUpload({
           filename: file.name,
           file_path: nativePath,
@@ -220,6 +235,8 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
   const [rawTextContent, setRawTextContent] = useState<string>('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedNativePath, setSelectedNativePath] = useState<string | null>(null);
+  const [selectedStagedImport, setSelectedStagedImport] = useState<StagedStudyImport | null>(null);
+  const [localUploadError, setLocalUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Active collection object
@@ -231,10 +248,28 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
     }
     return transportSystem.onFileDrop((paths) => {
       if (paths.length === 0) return;
+      setLocalUploadError(null);
       if (isUploadModalOpen) {
         const firstPath = paths[0];
+        if (transportSystem.isNativeDesktop() && transportSystem.stageDroppedStudyDocument) {
+          void transportSystem
+            .stageDroppedStudyDocument(firstPath)
+            .then((staged) => {
+              setSelectedFile(null);
+              setSelectedNativePath(null);
+              setSelectedStagedImport(staged);
+              if (!uploadTitle) {
+                setUploadTitle(titleFromFilename(staged.filename));
+              }
+            })
+            .catch((err) => {
+              setLocalUploadError(err instanceof Error ? err.message : String(err));
+            });
+          return;
+        }
         const filename = basenameFromPath(firstPath);
         setSelectedFile(null);
+        setSelectedStagedImport(null);
         setSelectedNativePath(firstPath);
         if (!uploadTitle) {
           setUploadTitle(titleFromFilename(filename));
@@ -243,16 +278,33 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
       }
       const subject = activeCollection?.subject || activeCollection?.name || 'Estudos';
       const colId = activeCollection?.collection_id;
-      for (const filePath of paths) {
-        const filename = basenameFromPath(filePath);
-        onUpload({
-          filename,
-          file_path: filePath,
-          subject,
-          source_type: inferLibrarySourceType(filename),
-          collection_id: colId,
-        });
-      }
+      void (async () => {
+        for (const filePath of paths) {
+          if (transportSystem.isNativeDesktop() && transportSystem.stageDroppedStudyDocument) {
+            try {
+              const staged = await transportSystem.stageDroppedStudyDocument(filePath);
+              onUpload({
+                filename: staged.filename,
+                import_token: staged.import_token,
+                subject,
+                source_type: (staged.source_type as SourceType) || inferLibrarySourceType(staged.filename),
+                collection_id: colId,
+              });
+            } catch (err) {
+              setLocalUploadError(err instanceof Error ? err.message : String(err));
+            }
+          } else {
+            const filename = basenameFromPath(filePath);
+            onUpload({
+              filename,
+              file_path: filePath,
+              subject,
+              source_type: inferLibrarySourceType(filename),
+              collection_id: colId,
+            });
+          }
+        }
+      })();
     });
   }, [activeCollection, isUploadModalOpen, onUpload, transportSystem, uploadTitle]);
 
@@ -343,6 +395,8 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setSelectedNativePath(null);
+      setSelectedStagedImport(null);
+      setLocalUploadError(null);
       setSelectedFile(file);
       if (!uploadTitle) {
         setUploadTitle(titleFromFilename(file.name));
@@ -355,6 +409,8 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0];
       setSelectedNativePath(null);
+      setSelectedStagedImport(null);
+      setLocalUploadError(null);
       setSelectedFile(file);
       if (!uploadTitle) {
         setUploadTitle(titleFromFilename(file.name));
@@ -363,6 +419,27 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
   };
 
   const handleOpenUploadPicker = async () => {
+    setLocalUploadError(null);
+    if (transportSystem.isNativeDesktop() && transportSystem.selectAndStageStudyDocument) {
+      try {
+        const staged = await transportSystem.selectAndStageStudyDocument({
+          title: uploadMode === 'video' ? 'Selecionar vídeo ou áudio' : 'Selecionar material de estudo',
+          multiple: false,
+          filters: getStudyDialogFilters(uploadMode === 'video' ? 'video' : 'file'),
+        });
+        if (staged) {
+          setSelectedFile(null);
+          setSelectedNativePath(null);
+          setSelectedStagedImport(staged);
+          if (!uploadTitle) {
+            setUploadTitle(titleFromFilename(staged.filename));
+          }
+        }
+      } catch (err) {
+        setLocalUploadError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
     if (transportSystem.isNativeDesktop() && transportSystem.selectFile) {
       try {
         const picked = await transportSystem.selectFile({
@@ -373,14 +450,16 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
         const chosen = Array.isArray(picked) ? picked[0] : picked;
         if (typeof chosen === 'string' && chosen.length > 0) {
           setSelectedFile(null);
+          setSelectedStagedImport(null);
           setSelectedNativePath(chosen);
           if (!uploadTitle) {
             setUploadTitle(titleFromFilename(basenameFromPath(chosen)));
           }
           return;
         }
-      } catch {
-        // Fallback cleanly to HTML file input if native dialog cancels/fails
+      } catch (err) {
+        setLocalUploadError(err instanceof Error ? err.message : String(err));
+        return;
       }
     }
     fileInputRef.current?.click();
@@ -604,6 +683,24 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
       return;
     }
 
+    if (selectedStagedImport) {
+      onUpload({
+        filename: selectedStagedImport.filename,
+        import_token: selectedStagedImport.import_token,
+        subject: finalSubject,
+        source_type: (selectedStagedImport.source_type as SourceType) || inferLibrarySourceType(selectedStagedImport.filename, { undefinedForCommonDocs: true }),
+        title: uploadTitle || selectedStagedImport.filename,
+        collection_id: finalCollectionId,
+      });
+      setIsUploadModalOpen(false);
+      setSelectedFile(null);
+      setSelectedNativePath(null);
+      setSelectedStagedImport(null);
+      setLocalUploadError(null);
+      setUploadTitle('');
+      return;
+    }
+
     if (selectedNativePath) {
       const filename = basenameFromPath(selectedNativePath);
       onUpload({
@@ -617,6 +714,8 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
       setIsUploadModalOpen(false);
       setSelectedFile(null);
       setSelectedNativePath(null);
+      setSelectedStagedImport(null);
+      setLocalUploadError(null);
       setUploadTitle('');
       return;
     }
@@ -700,10 +799,10 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
   };
 
   return (
-    <div data-testid="study-library-view" className="flex h-full flex-col bg-[#0b1015] text-zinc-200">
+    <div data-testid="study-library-view" className="flex h-full flex-col bg-[#080c12] text-slate-200">
       {/* 1. Header & Primary Actions */}
-      <div className="border-b border-white/[0.08] bg-[#0e161c]/90 px-6 py-4 backdrop-blur-md">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="border-b border-slate-800/80 bg-[#0b111a] px-6 py-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-400/30 bg-cyan-400/10 text-cyan-300">
@@ -738,6 +837,8 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
             )}
             <button
               onClick={() => {
+                setLocalUploadError(null);
+                setSelectedStagedImport(null);
                 if (activeCollection) {
                   setUploadSubject(activeCollection.subject || activeCollection.name);
                 }
@@ -1069,10 +1170,21 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
           <span>A processar documento: {uploadStatus || 'A extrair páginas e secções...'}</span>
         </div>
       )}
-      {!isUploading && uploadStatus.startsWith('Erro:') && (
-        <div className="border-b border-rose-500/30 bg-rose-950/40 px-6 py-2.5 flex items-center gap-3 text-xs text-rose-200">
-          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-          <span>{uploadStatus}</span>
+      {!isUploading && (uploadStatus.startsWith('Erro:') || localUploadError) && (
+        <div className="border-b border-rose-500/30 bg-rose-950/40 px-6 py-2.5 flex items-center justify-between gap-3 text-xs text-rose-200">
+          <div className="flex items-center gap-3">
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{localUploadError || uploadStatus}</span>
+          </div>
+          {localUploadError && (
+            <button
+              type="button"
+              onClick={() => setLocalUploadError(null)}
+              className="rounded px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-500/20"
+            >
+              Fechar
+            </button>
+          )}
         </div>
       )}
 
@@ -1571,560 +1683,565 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
       {/* ============================================================ */}
       {/* 6. Create Course Modal                                       */}
       {/* ============================================================ */}
-      {isCreateCourseModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-md rounded-xl border border-white/[0.12] bg-[#0e161c] p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-              <div className="flex items-center gap-2">
-                <FolderPlus className="h-4 w-4 text-cyan-400" />
-                <h3 className="text-sm font-semibold text-white">Criar Nova Disciplina</h3>
-              </div>
-              <button
-                onClick={() => setIsCreateCourseModalOpen(false)}
-                className="rounded p-1 text-zinc-400 hover:bg-white/[0.06] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateCourseSubmit} className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1">
-                  Nome da Disciplina / Cadeira *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ex: Engenharia de Software, Álgebra Linear, IA..."
-                  value={newCourseName}
-                  onChange={(e) => setNewCourseName(e.target.value)}
-                  className="w-full rounded-lg border border-white/[0.08] bg-black/40 px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-cyan-400/40"
-                  autoFocus
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1">
-                  Área Científica / Assunto
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ex: Ciência da Computação, Matemática..."
-                  value={newCourseSubject}
-                  onChange={(e) => setNewCourseSubject(e.target.value)}
-                  className="w-full rounded-lg border border-white/[0.08] bg-black/40 px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-cyan-400/40"
-                />
-              </div>
-
-              <div className="rounded-lg border border-cyan-500/20 bg-cyan-950/20 p-3 text-[11px] text-zinc-300">
-                <p>
-                  Após criar a disciplina, poderás vincular qualquer pasta local do teu computador para que todos os PDFs, slides e gravações sejam importados automaticamente.
-                </p>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsCreateCourseModalOpen(false)}
-                  className="rounded-lg border border-white/[0.08] px-3.5 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05]"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={!newCourseName.trim() || isCreatingCourse}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-4 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/30 transition disabled:opacity-50"
-                >
-                  <span>{isCreatingCourse ? 'A criar...' : 'Criar Disciplina'}</span>
-                </button>
-              </div>
-            </form>
+      <Modal
+        isOpen={isCreateCourseModalOpen}
+        onClose={() => setIsCreateCourseModalOpen(false)}
+        title={(
+          <span className="inline-flex items-center gap-2">
+            <FolderPlus className="h-4 w-4 text-sky-400" />
+            <span>Criar Nova Disciplina</span>
+          </span>
+        )}
+        size="md"
+      >
+        <form onSubmit={handleCreateCourseSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              Nome da Disciplina / Cadeira *
+            </label>
+            <input
+              type="text"
+              required
+              placeholder="Ex: Engenharia de Software, Álgebra Linear, IA..."
+              value={newCourseName}
+              onChange={(e) => setNewCourseName(e.target.value)}
+              className="w-full rounded-lg border border-slate-800 bg-[#080c12] px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-sky-400/50"
+              autoFocus
+            />
           </div>
-        </div>
-      )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              Área Científica / Assunto
+            </label>
+            <input
+              type="text"
+              placeholder="Ex: Ciência da Computação, Matemática..."
+              value={newCourseSubject}
+              onChange={(e) => setNewCourseSubject(e.target.value)}
+              className="w-full rounded-lg border border-slate-800 bg-[#080c12] px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-sky-400/50"
+            />
+          </div>
+
+          <div className="rounded-lg border border-sky-500/20 bg-sky-950/20 p-3 text-[11px] text-slate-300">
+            <p>
+              Após criar a disciplina, poderás vincular qualquer pasta local do teu computador para que todos os PDFs, slides e gravações sejam importados automaticamente.
+            </p>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setIsCreateCourseModalOpen(false)}
+              className="rounded-lg border border-slate-700 bg-[#0f1722] px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={!newCourseName.trim() || isCreatingCourse}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/20 px-4 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/30 transition disabled:opacity-50 cursor-pointer"
+            >
+              <span>{isCreatingCourse ? 'A criar...' : 'Criar Disciplina'}</span>
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* ============================================================ */}
       {/* 7. Link Folder Manual Fallback Modal                         */}
       {/* ============================================================ */}
-      {isLinkFolderModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-lg rounded-xl border border-cyan-500/30 bg-[#0e161c] p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-              <div className="flex items-center gap-2">
-                <FolderPlus className="h-4 w-4 text-cyan-400" />
-                <h3 className="text-sm font-semibold text-white">
-                  Vincular Pasta Local a {activeCollection?.name}
-                </h3>
-              </div>
-              <button
-                onClick={() => setIsLinkFolderModalOpen(false)}
-                className="rounded p-1 text-zinc-400 hover:bg-white/[0.06] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleManualLinkFolderSubmit} className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1">
-                  Caminho da Pasta no Computador *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ex: C:\Universidade\Engenharia_Software ou /home/user/materiais"
-                  value={linkFolderPathInput}
-                  onChange={(e) => setLinkFolderPathInput(e.target.value)}
-                  className="w-full rounded-lg border border-white/[0.08] bg-black/40 px-3 py-2 font-mono text-xs text-white placeholder-zinc-500 outline-none focus:border-cyan-400/40"
-                  autoFocus
-                />
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  id="recursive-sync-chk"
-                  checked={linkFolderRecursive}
-                  onChange={(e) => setLinkFolderRecursive(e.target.checked)}
-                  className="rounded border-white/20 bg-black/40 text-cyan-500 focus:ring-0"
-                />
-                <label htmlFor="recursive-sync-chk" className="text-xs text-zinc-300 cursor-pointer">
-                  Sincronizar subpastas recursivamente
-                </label>
-              </div>
-
-              <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-3 text-[11px] text-emerald-200 flex items-start gap-2">
-                <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
-                <p>
-                  <strong>Garantia de Não-Destruição:</strong> O JARVIS OS apenas lê os teus ficheiros locais. Nunca modificará nem apagará qualquer ficheiro original no teu disco rígido.
-                </p>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsLinkFolderModalOpen(false)}
-                  className="rounded-lg border border-white/[0.08] px-3.5 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05]"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={!linkFolderPathInput.trim() || isLinkingFolder}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-4 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/30 transition disabled:opacity-50"
-                >
-                  <span>{isLinkingFolder ? 'A vincular...' : 'Vincular e Sincronizar'}</span>
-                </button>
-              </div>
-            </form>
+      <Modal
+        isOpen={isLinkFolderModalOpen}
+        onClose={() => setIsLinkFolderModalOpen(false)}
+        title={(
+          <span className="inline-flex items-center gap-2">
+            <FolderPlus className="h-4 w-4 text-sky-400" />
+            <span>Vincular Pasta Local a {activeCollection?.name}</span>
+          </span>
+        )}
+        size="lg"
+      >
+        <form onSubmit={handleManualLinkFolderSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              Caminho da Pasta no Computador *
+            </label>
+            <input
+              type="text"
+              required
+              placeholder="Ex: C:\Universidade\Engenharia_Software ou /home/user/materiais"
+              value={linkFolderPathInput}
+              onChange={(e) => setLinkFolderPathInput(e.target.value)}
+              className="w-full rounded-lg border border-slate-800 bg-[#080c12] px-3 py-2 font-mono text-xs text-white placeholder-slate-500 outline-none focus:border-sky-400/50"
+              autoFocus
+            />
           </div>
-        </div>
-      )}
+
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="recursive-sync-chk"
+              checked={linkFolderRecursive}
+              onChange={(e) => setLinkFolderRecursive(e.target.checked)}
+              className="rounded border-slate-700 bg-[#080c12] text-sky-500 focus:ring-0"
+            />
+            <label htmlFor="recursive-sync-chk" className="text-xs text-slate-300 cursor-pointer">
+              Sincronizar subpastas recursivamente
+            </label>
+          </div>
+
+          <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-3 text-[11px] text-emerald-200 flex items-start gap-2">
+            <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
+            <p>
+              <strong>Garantia de Não-Destruição:</strong> O JARVIS OS apenas lê os teus ficheiros locais. Nunca modificará nem apagará qualquer ficheiro original no teu disco rígido.
+            </p>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setIsLinkFolderModalOpen(false)}
+              className="rounded-lg border border-slate-700 bg-[#0f1722] px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={!linkFolderPathInput.trim() || isLinkingFolder}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/20 px-4 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/30 transition disabled:opacity-50 cursor-pointer"
+            >
+              <span>{isLinkingFolder ? 'A vincular...' : 'Vincular e Sincronizar'}</span>
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* ============================================================ */}
       {/* 8. Unlink Folder Confirmation Modal                          */}
       {/* ============================================================ */}
-      {folderToUnlink && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-md rounded-xl border border-red-500/30 bg-[#0e161c] p-6 shadow-2xl">
-            <div className="flex items-center gap-3 pb-3 border-b border-white/[0.08]">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-500/15 text-red-400 border border-red-500/20">
-                <FolderX className="h-5 w-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-white">Desvincular Pasta Local</h3>
-                <p className="text-xs text-zinc-400">{activeCollection?.name}</p>
-              </div>
-            </div>
-
-            <div className="my-4 rounded-lg border border-white/[0.06] bg-black/30 p-3">
-              <span className="text-[11px] text-zinc-500 block mb-1">Caminho da Pasta:</span>
+      <Modal
+        isOpen={Boolean(folderToUnlink)}
+        onClose={() => {
+          if (!isUnlinking) setFolderToUnlink(null);
+        }}
+        title={(
+          <span className="inline-flex items-center gap-2 text-rose-300">
+            <FolderX className="h-4 w-4" />
+            <span className="text-slate-100">Desvincular Pasta Local</span>
+          </span>
+        )}
+        size="md"
+        footer={(
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={isUnlinking}
+              onClick={() => setFolderToUnlink(null)}
+              className="rounded-lg border border-slate-700 bg-[#0f1722] px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 transition cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={isUnlinking}
+              onClick={handleUnlinkFolderConfirm}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/20 px-4 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 transition disabled:opacity-50 cursor-pointer"
+            >
+              <FolderX className="h-3.5 w-3.5" />
+              <span>{isUnlinking ? 'A desvincular...' : 'Confirmar Desvinculação'}</span>
+            </button>
+          </div>
+        )}
+      >
+        {folderToUnlink && (
+          <div className="space-y-3">
+            <p className="text-xs text-slate-400">{activeCollection?.name}</p>
+            <div className="rounded-lg border border-slate-800 bg-[#080c12] p-3">
+              <span className="text-[11px] text-slate-500 block mb-1">Caminho da Pasta:</span>
               <p className="font-mono text-xs text-white break-all">{folderToUnlink.folder_path}</p>
             </div>
-
-            <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-3 text-[11px] text-emerald-200 flex items-start gap-2 mb-4">
+            <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-3 text-[11px] text-emerald-200 flex items-start gap-2">
               <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
               <p>
                 <strong>Proteção Total de Ficheiros:</strong> Desvincular esta pasta interrompe a monitorização automática. Os teus ficheiros no computador <u>permanecem 100% intactos</u>.
               </p>
             </div>
-
-            <div className="flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                disabled={isUnlinking}
-                onClick={() => setFolderToUnlink(null)}
-                className="rounded-lg border border-white/[0.08] px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.05] transition"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={isUnlinking}
-                onClick={handleUnlinkFolderConfirm}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/20 px-4 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/30 transition disabled:opacity-50 cursor-pointer"
-              >
-                <FolderX className="h-3.5 w-3.5" />
-                <span>{isUnlinking ? 'A desvincular...' : 'Confirmar Desvinculação'}</span>
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* ============================================================ */}
       {/* 9. Course Q&A ("Perguntar à Disciplina") Modal                */}
       {/* ============================================================ */}
-      {isCourseQaModalOpen && activeCollection && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md animate-in fade-in">
-          <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl border border-purple-500/30 bg-[#0e161c] shadow-2xl">
-            {/* Header */}
-            <div className="flex items-center justify-between p-5 border-b border-white/[0.08]">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-purple-500/20 text-purple-300">
-                  <Sparkles className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-white">
-                    Perguntar à Disciplina: {activeCollection.name}
-                  </h3>
-                  <p className="text-xs text-zinc-400">
-                    Respostas fundamentadas em todos os documentos, aulas gravadas e apontamentos com citações exatas.
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setIsCourseQaModalOpen(false)}
-                className="rounded p-1 text-zinc-400 hover:bg-white/[0.06] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <Modal
+        isOpen={Boolean(isCourseQaModalOpen && activeCollection)}
+        onClose={() => setIsCourseQaModalOpen(false)}
+        title={(
+          <span className="inline-flex items-center gap-2 text-sky-300">
+            <Sparkles className="h-4 w-4" />
+            <span className="text-slate-100">Perguntar à Disciplina: {activeCollection?.name}</span>
+          </span>
+        )}
+        size="2xl"
+      >
+        {activeCollection && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-400">
+              Respostas fundamentadas em todos os documentos, aulas gravadas e apontamentos com citações exatas.
+            </p>
+            <form onSubmit={handleCourseQaSubmit} className="space-y-2.5">
+              <textarea
+                rows={3}
+                value={courseQaQuery}
+                onChange={(e) => setCourseQaQuery(e.target.value)}
+                placeholder="O que pretendes saber sobre esta cadeira? (ex: Quais os princípios da arquitetura de software abordados nas aulas?)"
+                className="w-full rounded-lg border border-slate-800 bg-[#080c12] p-3 text-xs text-white placeholder-slate-500 outline-none focus:border-sky-400/50"
+              />
 
-            {/* Body */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {/* Question Input */}
-              <form onSubmit={handleCourseQaSubmit} className="space-y-2">
-                <div className="relative">
-                  <textarea
-                    rows={3}
-                    value={courseQaQuery}
-                    onChange={(e) => setCourseQaQuery(e.target.value)}
-                    placeholder="O que pretendes saber sobre esta cadeira? (ex: Quais os princípios da arquitetura de software abordados nas aulas?)"
-                    className="w-full rounded-lg border border-white/[0.1] bg-black/40 p-3 text-xs text-white placeholder-zinc-500 outline-none focus:border-purple-400/50"
-                  />
-                </div>
-
-                {/* Quick suggestions */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="text-zinc-500">Sugestões rápidas:</span>
-                  {[
-                    'Quais são os conceitos centrais desta disciplina?',
-                    'Resume os tópicos principais de todas as aulas',
-                    'Que fórmulas ou metodologias são essenciais para o exame?',
-                  ].map((sug, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => {
-                        setCourseQaQuery(sug);
-                      }}
-                      className="rounded bg-white/[0.04] px-2 py-0.5 text-zinc-300 hover:bg-white/[0.08] hover:text-purple-300 border border-white/5 transition"
-                    >
-                      {sug}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex justify-end pt-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-slate-500">Sugestões rápidas:</span>
+                {[
+                  'Quais são os conceitos centrais desta disciplina?',
+                  'Resume os tópicos principais de todas as aulas',
+                  'Que fórmulas ou metodologias são essenciais para o exame?',
+                ].map((sug, i) => (
                   <button
-                    type="submit"
-                    disabled={!courseQaQuery.trim() || isCourseQaLoading}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-purple-400/40 bg-purple-500/20 px-4 py-2 text-xs font-semibold text-purple-200 hover:bg-purple-500/30 transition disabled:opacity-50"
+                    key={i}
+                    type="button"
+                    onClick={() => {
+                      setCourseQaQuery(sug);
+                    }}
+                    className="rounded bg-[#0f1722] px-2 py-0.5 text-slate-300 hover:bg-slate-800 hover:text-sky-200 border border-slate-800 transition cursor-pointer"
                   >
-                    {isCourseQaLoading ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-purple-300" />
-                        <span>A sintetizar resposta com citações...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="h-3.5 w-3.5 text-purple-300" />
-                        <span>Perguntar</span>
-                      </>
-                    )}
+                    {sug}
                   </button>
-                </div>
-              </form>
+                ))}
+              </div>
 
-              {/* Result Area */}
-              {courseQaResult && (
-                <div className="mt-4 rounded-xl border border-white/[0.08] bg-black/30 p-4 space-y-3">
-                  <div className="flex items-center justify-between border-b border-white/[0.06] pb-2 text-xs">
-                    <span className="font-semibold text-purple-300 flex items-center gap-1.5">
-                      <BookOpen className="h-3.5 w-3.5" />
-                      <span>Resposta da Disciplina</span>
-                    </span>
-                    <span className="text-zinc-500 text-[10px]">
-                      {courseQaResult.sources?.length || 0} fontes consultadas
-                    </span>
-                  </div>
-
-                  {/* Insufficient Evidence Warning if detected */}
-                  {courseQaResult.answer.includes('INSUFFICIENT_EVIDENCE') ||
-                  courseQaResult.answer.toLowerCase().includes('não foram encontradas evidências') ? (
-                    <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200 flex items-start gap-2">
-                      <HelpCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
-                      <div>
-                        <p className="font-semibold">Evidência Insuficiente nos Materiais</p>
-                        <p className="text-[11px] text-zinc-300 mt-0.5">
-                          Os materiais indexados nesta disciplina não contêm referências conclusivas sobre esta pergunta. Vincula mais documentos ou gravações de aulas para expandir o conhecimento da cadeira.
-                        </p>
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {/* Markdown / Text Answer */}
-                  <div className="text-xs text-zinc-200 leading-relaxed whitespace-pre-wrap">
-                    {courseQaResult.answer}
-                  </div>
-
-                  {/* Citations List */}
-                  {courseQaResult.citations && courseQaResult.citations.length > 0 && (
-                    <div className="mt-4 border-t border-white/[0.06] pt-3">
-                      <span className="text-[11px] font-semibold text-zinc-400 block mb-1.5">
-                        Citações e Fontes Confiáveis:
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {courseQaResult.citations.map((cite, idx) => (
-                          <span
-                            key={idx}
-                            className="inline-flex items-center gap-1 rounded bg-purple-500/10 px-2 py-0.5 font-mono text-[10px] text-purple-300 border border-purple-500/20"
-                          >
-                            <span>📎</span>
-                            <span>{cite}</span>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={!courseQaQuery.trim() || isCourseQaLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/20 px-4 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/30 transition disabled:opacity-50 cursor-pointer"
+                >
+                  {isCourseQaLoading ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
+                      <span>A sintetizar resposta com citações...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-3.5 w-3.5 text-sky-300" />
+                      <span>Perguntar</span>
+                    </>
                   )}
+                </button>
+              </div>
+            </form>
+
+            {courseQaResult && (
+              <div className="rounded-xl border border-slate-800 bg-[#080c12] p-4 space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2 text-xs">
+                  <span className="font-semibold text-sky-300 flex items-center gap-1.5">
+                    <BookOpen className="h-3.5 w-3.5" />
+                    <span>Resposta da Disciplina</span>
+                  </span>
+                  <span className="text-slate-500 text-[10px]">
+                    {courseQaResult.sources?.length || 0} fontes consultadas
+                  </span>
                 </div>
-              )}
-            </div>
+
+                {courseQaResult.answer.includes('INSUFFICIENT_EVIDENCE') ||
+                courseQaResult.answer.toLowerCase().includes('não foram encontradas evidências') ? (
+                  <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200 flex items-start gap-2">
+                    <HelpCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
+                    <div>
+                      <p className="font-semibold">Evidência Insuficiente nos Materiais</p>
+                      <p className="text-[11px] text-slate-300 mt-0.5">
+                        Os materiais indexados nesta disciplina não contêm referências conclusivas sobre esta pergunta. Vincula mais documentos ou gravações de aulas para expandir o conhecimento da cadeira.
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
+                  {courseQaResult.answer}
+                </div>
+
+                {courseQaResult.citations && courseQaResult.citations.length > 0 && (
+                  <div className="border-t border-slate-800 pt-3">
+                    <span className="text-[11px] font-semibold text-slate-400 block mb-1.5">
+                      Citações e Fontes Confiáveis:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {courseQaResult.citations.map((cite, idx) => (
+                        <span
+                          key={idx}
+                          className="inline-flex items-center gap-1 rounded bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300 border border-sky-500/20"
+                        >
+                          <span>📎</span>
+                          <span>{cite}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* ============================================================ */}
       {/* 10. Upload Modal with Drag & Drop                            */}
       {/* ============================================================ */}
-      {isUploadModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-lg rounded-xl border border-white/[0.12] bg-[#0e161c] p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-              <div className="flex items-center gap-2">
-                <FileUp className="h-4 w-4 text-cyan-400" />
-                <h3 className="text-sm font-semibold text-white">Adicionar Conteúdo de Estudo</h3>
-              </div>
-              <button
-                onClick={() => setIsUploadModalOpen(false)}
-                className="rounded p-1 text-zinc-400 hover:bg-white/[0.06] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
+      <Modal
+        isOpen={isUploadModalOpen}
+        onClose={() => {
+          setLocalUploadError(null);
+          setIsUploadModalOpen(false);
+        }}
+        title={(
+          <span className="inline-flex items-center gap-2">
+            <FileUp className="h-4 w-4 text-sky-400" />
+            <span>Adicionar Conteúdo de Estudo</span>
+          </span>
+        )}
+        size="lg"
+        footer={(
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setLocalUploadError(null);
+                setIsUploadModalOpen(false);
+              }}
+              className="rounded-lg border border-slate-700 bg-[#0f1722] px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleSubmitUpload}
+              data-testid="study-upload-submit-btn"
+              disabled={(uploadMode === 'file' || uploadMode === 'video') && !selectedFile && !selectedStagedImport && !selectedNativePath && !uploadTitle}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/20 px-4 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/30 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+            >
+              <span>{uploadMode === 'lecture' ? 'Iniciar Gravação' : 'Processar Material'}</span>
+              <ArrowRight className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+      >
+        <div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-4">
+            {[
+              { id: 'file', label: 'Documento', icon: FileText },
+              { id: 'video', label: 'Vídeo Local', icon: Video },
+              { id: 'video_url', label: 'Vídeo Online', icon: LinkIcon },
+              { id: 'text', label: 'Texto', icon: FileCode },
+              { id: 'lecture', label: 'Gravar Aula', icon: Headphones },
+            ].map((m) => {
+              const Icon = m.icon;
+              const isSel = uploadMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setUploadMode(m.id as any)}
+                  className={`flex flex-col items-center gap-1.5 p-2.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                    isSel
+                      ? 'border-sky-400/40 bg-sky-500/15 text-sky-200'
+                      : 'border-slate-800 bg-[#080c12] text-slate-400 hover:bg-[#0f1722]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-3 mb-4">
+            <div>
+              <label className="block text-slate-400 text-xs mb-1">Título do Material</label>
+              <input
+                type="text"
+                value={uploadTitle}
+                onChange={(e) => setUploadTitle(e.target.value)}
+                placeholder="Nome do artigo, aula ou apresentação..."
+                className="w-full rounded-lg border border-slate-800 bg-[#080c12] px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-sky-400/50"
+              />
             </div>
 
-            {/* Mode selection */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 my-4">
-              {[
-                { id: 'file', label: 'Documento', icon: FileText },
-                { id: 'video', label: 'Vídeo Local', icon: Video },
-                { id: 'video_url', label: 'Vídeo Online', icon: LinkIcon },
-                { id: 'text', label: 'Texto', icon: FileCode },
-                { id: 'lecture', label: 'Gravar Aula', icon: Headphones },
-              ].map((m) => {
-                const Icon = m.icon;
-                const isSel = uploadMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    onClick={() => setUploadMode(m.id as any)}
-                    className={`flex flex-col items-center gap-1.5 p-2.5 rounded-lg border text-xs font-medium transition ${
-                      isSel
-                        ? 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200'
-                        : 'border-white/[0.06] bg-white/[0.02] text-zinc-400 hover:bg-white/[0.05]'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                    <span>{m.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Inputs: Title & Subject */}
-            <div className="space-y-3 mb-4">
-              <div>
-                <label className="block text-zinc-400 text-xs mb-1">Título do Material</label>
-                <input
-                  type="text"
-                  value={uploadTitle}
-                  onChange={(e) => setUploadTitle(e.target.value)}
-                  placeholder="Nome do artigo, aula ou apresentação..."
-                  className="w-full rounded-lg border border-white/[0.08] bg-black/40 px-3 py-1.5 text-xs text-zinc-200 outline-none focus:border-cyan-400/40"
-                />
-              </div>
-
-              <div>
-                <label className="block text-zinc-400 text-xs mb-1">Disciplina / Cadeira</label>
-                <input
-                  type="text"
-                  value={uploadSubject}
-                  onChange={(e) => setUploadSubject(e.target.value)}
-                  placeholder="Ex: Engenharia de Software..."
-                  className="w-full rounded-lg border border-white/[0.08] bg-black/40 px-3 py-1.5 text-xs text-zinc-200 outline-none focus:border-cyan-400/40"
-                />
-              </div>
-            </div>
-
-            {/* Mode-specific content */}
-            {uploadMode === 'file' && (
-              <div
-                onDrop={handleDrop}
-                onDragOver={handleDragOver}
-                onClick={() => void handleOpenUploadPicker()}
-                className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/20 bg-white/[0.02] p-6 text-center hover:border-cyan-400/50 hover:bg-cyan-500/[0.02] transition cursor-pointer"
-              >
-                <UploadCloud className="h-8 w-8 text-zinc-400 mb-2" />
-                <p className="text-xs font-medium text-zinc-200">
-                  {selectedFile
-                    ? selectedFile.name
-                    : selectedNativePath
-                    ? basenameFromPath(selectedNativePath)
-                    : 'Arrasta o documento ou áudio para aqui ou clica para procurar'}
-                </p>
-                <p className="mt-1 text-[11px] text-zinc-500">
-                  PDF, DOCX, PPTX, TXT, Markdown, PNG, JPG, MP3, WAV, M4A (máx. 100 MB)
-                </p>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  onChange={handleFileChange}
-                  accept=".pdf,.docx,.pptx,.txt,.md,.markdown,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mkv,.mov,.avi,.wmv,.m4v,.mp3,.wav,.m4a,.ogg,.flac,.aac,.wma"
-                  className="hidden"
-                />
-              </div>
-            )}
-
-            {uploadMode === 'video' && (
-              <div
-                onDrop={handleDrop}
-                onDragOver={handleDragOver}
-                onClick={() => void handleOpenUploadPicker()}
-                className="flex flex-col items-center justify-center rounded-xl border border-dashed border-purple-400/30 bg-purple-500/[0.02] p-6 text-center hover:border-purple-400/60 transition cursor-pointer"
-              >
-                <Video className="h-8 w-8 text-purple-400 mb-2" />
-                <p className="text-xs font-medium text-zinc-200">
-                  {selectedFile
-                    ? selectedFile.name
-                    : selectedNativePath
-                    ? basenameFromPath(selectedNativePath)
-                    : 'Arrasta o ficheiro de vídeo ou áudio para aqui ou clica para procurar'}
-                </p>
-                <p className="mt-1 text-[11px] text-zinc-400">
-                  Formatos suportados: .mp4, .webm, .mkv, .mov, .avi, .wmv, .mp3, .wav, .m4a
-                </p>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  onChange={handleFileChange}
-                  accept=".mp4,.webm,.mkv,.mov,.avi,.wmv,.m4v,.mp3,.wav,.m4a,.ogg,.flac,.aac,.wma"
-                  className="hidden"
-                />
-              </div>
-            )}
-
-            {uploadMode === 'video_url' && (
-              <div>
-                <label className="block text-zinc-400 text-xs mb-1">URL do Vídeo</label>
-                <input
-                  type="url"
-                  value={videoUrlInput}
-                  onChange={(e) => setVideoUrlInput(e.target.value)}
-                  placeholder="https://www.youtube.com/watch?v=... ou https://.../aula.mp4"
-                  className="w-full rounded-lg border border-white/[0.08] bg-black/40 p-2.5 text-xs text-zinc-200 outline-none focus:border-cyan-400/40"
-                />
-                <p className="mt-1.5 text-[11px] text-zinc-500">
-                  O Jarvis extrairá os fluxos de áudio e visual para indexação multimodal.
-                </p>
-              </div>
-            )}
-
-            {uploadMode === 'text' && (
-              <div>
-                <label className="block text-zinc-400 text-xs mb-1">Texto ou Artigo</label>
-                <textarea
-                  data-testid="study-upload-textarea"
-                  value={rawTextContent}
-                  onChange={(e) => setRawTextContent(e.target.value)}
-                  rows={6}
-                  placeholder="Cole aqui o texto do artigo científico ou apontamentos..."
-                  className="w-full rounded-lg border border-white/[0.08] bg-black/40 p-3 text-xs text-zinc-200 outline-none focus:border-cyan-400/40"
-                />
-              </div>
-            )}
-
-            {uploadMode === 'lecture' && (
-              <div className="rounded-xl border border-purple-500/20 bg-purple-500/5 p-4 text-xs text-purple-200">
-                <p className="font-semibold mb-1">Gravação de Aula Expositiva</p>
-                <p className="text-zinc-400">
-                  Ao confirmar, o Jarvis ativará a captura contínua via microfone e sintetizará transcrição Whisper + Cornell Notes diretamente para a tua Biblioteca.
-                </p>
-              </div>
-            )}
-
-            {/* Bottom Modal Actions */}
-            <div className="mt-6 flex justify-end gap-2">
-              <button
-                onClick={() => setIsUploadModalOpen(false)}
-                className="rounded-lg border border-white/[0.08] px-3.5 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.05]"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={handleSubmitUpload}
-                data-testid="study-upload-submit-btn"
-                disabled={(uploadMode === 'file' || uploadMode === 'video') && !selectedFile && !selectedNativePath && !uploadTitle}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-4 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 disabled:cursor-not-allowed transition"
-              >
-                <span>{uploadMode === 'lecture' ? 'Iniciar Gravação' : 'Processar Material'}</span>
-                <ArrowRight className="h-3 w-3" />
-              </button>
+            <div>
+              <label className="block text-slate-400 text-xs mb-1">Disciplina / Cadeira</label>
+              <input
+                type="text"
+                value={uploadSubject}
+                onChange={(e) => setUploadSubject(e.target.value)}
+                placeholder="Ex: Engenharia de Software..."
+                className="w-full rounded-lg border border-slate-800 bg-[#080c12] px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-sky-400/50"
+              />
             </div>
           </div>
+
+          {uploadMode === 'file' && (
+            <div
+              onDrop={handleDrop}
+              onDragOver={handleDragOver}
+              onClick={() => void handleOpenUploadPicker()}
+              className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-700 bg-[#080c12] p-6 text-center hover:border-sky-400/50 transition cursor-pointer"
+            >
+              <UploadCloud className="h-8 w-8 text-slate-400 mb-2" />
+              <p className="text-xs font-medium text-slate-200">
+                {selectedFile
+                  ? selectedFile.name
+                  : selectedStagedImport
+                  ? selectedStagedImport.filename
+                  : selectedNativePath
+                  ? basenameFromPath(selectedNativePath)
+                  : 'Arrasta o documento ou áudio para aqui ou clica para procurar'}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                PDF, DOCX, PPTX, TXT, Markdown, PNG, JPG, MP3, WAV, M4A (máx. 100 MB)
+              </p>
+              <input
+                ref={fileInputRef}
+                type="file"
+                onChange={handleFileChange}
+                accept=".pdf,.docx,.pptx,.txt,.md,.markdown,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mkv,.mov,.avi,.wmv,.m4v,.mp3,.wav,.m4a,.ogg,.flac,.aac,.wma"
+                className="hidden"
+              />
+            </div>
+          )}
+
+          {uploadMode === 'video' && (
+            <div
+              onDrop={handleDrop}
+              onDragOver={handleDragOver}
+              onClick={() => void handleOpenUploadPicker()}
+              className="flex flex-col items-center justify-center rounded-xl border border-dashed border-sky-400/35 bg-[#080c12] p-6 text-center hover:border-sky-400/60 transition cursor-pointer"
+            >
+              <Video className="h-8 w-8 text-sky-400 mb-2" />
+              <p className="text-xs font-medium text-slate-200">
+                {selectedFile
+                  ? selectedFile.name
+                  : selectedStagedImport
+                  ? selectedStagedImport.filename
+                  : selectedNativePath
+                  ? basenameFromPath(selectedNativePath)
+                  : 'Arrasta o ficheiro de vídeo ou áudio para aqui ou clica para procurar'}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Formatos suportados: .mp4, .webm, .mkv, .mov, .avi, .wmv, .mp3, .wav, .m4a
+              </p>
+              <input
+                ref={fileInputRef}
+                type="file"
+                onChange={handleFileChange}
+                accept=".mp4,.webm,.mkv,.mov,.avi,.wmv,.m4v,.mp3,.wav,.m4a,.ogg,.flac,.aac,.wma"
+                className="hidden"
+              />
+            </div>
+          )}
+
+          {uploadMode === 'video_url' && (
+            <div>
+              <label className="block text-slate-400 text-xs mb-1">URL do Vídeo</label>
+              <input
+                type="url"
+                value={videoUrlInput}
+                onChange={(e) => setVideoUrlInput(e.target.value)}
+                placeholder="https://www.youtube.com/watch?v=... ou https://.../aula.mp4"
+                className="w-full rounded-lg border border-slate-800 bg-[#080c12] p-2.5 text-xs text-slate-200 outline-none focus:border-sky-400/50"
+              />
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                O Jarvis extrairá os fluxos de áudio e visual para indexação multimodal.
+              </p>
+            </div>
+          )}
+
+          {uploadMode === 'text' && (
+            <div>
+              <label className="block text-slate-400 text-xs mb-1">Texto ou Artigo</label>
+              <textarea
+                data-testid="study-upload-textarea"
+                value={rawTextContent}
+                onChange={(e) => setRawTextContent(e.target.value)}
+                rows={6}
+                placeholder="Cole aqui o texto do artigo científico ou apontamentos..."
+                className="w-full rounded-lg border border-slate-800 bg-[#080c12] p-3 text-xs text-slate-200 outline-none focus:border-sky-400/50"
+              />
+            </div>
+          )}
+
+          {uploadMode === 'lecture' && (
+            <div className="rounded-xl border border-sky-500/20 bg-sky-500/5 p-4 text-xs text-sky-200">
+              <p className="font-semibold mb-1">Gravação de Aula Expositiva</p>
+              <p className="text-slate-400">
+                Ao confirmar, o Jarvis ativará a captura contínua via microfone e sintetizará transcrição Whisper + Cornell Notes diretamente para a tua Biblioteca.
+              </p>
+            </div>
+          )}
+
+          {localUploadError && (
+            <div
+              data-testid="study-upload-error-banner"
+              className="mt-4 flex items-start gap-2 rounded-lg border border-rose-500/35 bg-rose-950/40 px-3 py-2 text-xs text-rose-200"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+              <span>{localUploadError}</span>
+            </div>
+          )}
         </div>
-      )}
+      </Modal>
 
       {/* ============================================================ */}
       {/* 11. Delete Document Confirmation Modal                       */}
       {/* ============================================================ */}
-      {documentToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-md rounded-xl border border-red-500/20 bg-[#0e161c] p-6 shadow-2xl">
-            <div className="flex items-center gap-3 pb-3 border-b border-white/[0.08]">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-500/15 text-red-400 border border-red-500/20">
-                <Trash2 className="h-5 w-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-white">Eliminar Material de Estudo</h3>
-                <p className="text-xs text-zinc-400">Esta ação não pode ser desfeita.</p>
-              </div>
-            </div>
-
-            <div className="my-4 rounded-lg border border-white/[0.06] bg-black/30 p-3">
+      <Modal
+        isOpen={Boolean(documentToDelete)}
+        onClose={() => {
+          if (!isDeleting) setDocumentToDelete(null);
+        }}
+        title={(
+          <span className="inline-flex items-center gap-2 text-rose-300">
+            <Trash2 className="h-4 w-4" />
+            <span className="text-slate-100">Eliminar Material de Estudo</span>
+          </span>
+        )}
+        size="md"
+        footer={(
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={() => setDocumentToDelete(null)}
+              className="rounded-lg border border-slate-700 bg-[#0f1722] px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 transition cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={handleConfirmDelete}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/20 px-4 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 transition disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{isDeleting ? 'A eliminar...' : 'Remover da Biblioteca'}</span>
+            </button>
+          </div>
+        )}
+      >
+        {documentToDelete && (
+          <div className="space-y-3">
+            <p className="text-xs text-slate-400">Esta ação não pode ser desfeita.</p>
+            <div className="rounded-lg border border-slate-800 bg-[#080c12] p-3">
               <p className="text-xs font-medium text-white line-clamp-2">{documentToDelete.title}</p>
-              <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-400">
-                <span className="rounded bg-white/[0.05] px-1.5 py-0.5 text-cyan-300 font-mono text-[10px]">
+              <div className="mt-2 flex items-center gap-2 text-[11px] text-slate-400">
+                <span className="rounded bg-[#0f1722] px-1.5 py-0.5 text-sky-300 font-mono text-[10px]">
                   {documentToDelete.source_type}
                 </span>
                 <span>Disciplina: {documentToDelete.subject}</span>
@@ -2132,43 +2249,22 @@ export const StudyLibraryView: React.FC<StudyLibraryViewProps> = ({
               </div>
             </div>
 
-            {/* Non-destructive notice if from linked folder */}
             {(documentToDelete as any).source_origin === 'linked_folder' ||
             documentToDelete.provenance?.source_origin === 'linked_folder' ? (
-              <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-2.5 text-[11px] text-emerald-200 flex items-start gap-2 mb-3">
+              <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-2.5 text-[11px] text-emerald-200 flex items-start gap-2">
                 <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
                 <p>
                   <strong>Ficheiro no disco protegido:</strong> Este material provém de uma pasta local vinculada. O ficheiro original em disco <u>NÃO será apagado</u>; apenas a indexação na área de estudo será removida.
                 </p>
               </div>
             ) : (
-              <p className="text-xs text-zinc-400 mb-3">
+              <p className="text-xs text-slate-400">
                 O ficheiro e todos os apontamentos, destaques e quizzes associados serão removidos da biblioteca.
               </p>
             )}
-
-            <div className="mt-5 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setDocumentToDelete(null)}
-                className="rounded-lg border border-white/[0.08] px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.05] transition"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={handleConfirmDelete}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/20 px-4 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/30 transition disabled:opacity-50 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>{isDeleting ? 'A eliminar...' : 'Remover da Biblioteca'}</span>
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 };

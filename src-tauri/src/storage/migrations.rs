@@ -5,7 +5,7 @@
 
 use rusqlite::{Connection, TransactionBehavior};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 /// Applies WAL durability and concurrency pragmas on the single exclusive writer connection.
 pub fn configure_writer_connection(conn: &Connection) -> Result<(), String> {
@@ -428,6 +428,31 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<i64, String> {
             .map_err(|e| format!("Failed to commit v3 workflow migration: {e}"))?;
     }
 
+    let post_v3_version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| format!("Failed to read SQLite user_version after v3: {e}"))?;
+
+    if post_v3_version < 4 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Failed to begin v4 settings migration transaction: {e}"))?;
+
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            PRAGMA user_version = 4;
+            ",
+        )
+        .map_err(|e| format!("Failed to apply v4 app_settings migration: {e}"))?;
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit v4 app_settings migration: {e}"))?;
+    }
 
     let final_version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))

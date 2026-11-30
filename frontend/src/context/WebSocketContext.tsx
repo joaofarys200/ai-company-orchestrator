@@ -34,6 +34,8 @@ import {
   type RuleMemory,
   type SystemStatus,
   type TemplateChangedMessage,
+  type VoiceCaptureMode,
+  type VoiceLanguage,
   type UiAction,
   type LectureLessonData,
   type LectureQuizResult,
@@ -55,8 +57,13 @@ import {
   type StudyUiContextPayload,
   type NoteQualityAuditMessage,
   type NoteEnrichmentResultMessage,
+  type ObsidianVaultStatus,
+  type VaultRagSource,
+  type VaultRagStatusData,
+  type WebResearchStatusPayload,
   type SafetyRefusalData,
 } from '../protocol/websocket';
+import type { ObsidianVaultSnapshot } from '../transport';
 import type {
   StudyDocument,
   StudyQuiz,
@@ -71,6 +78,8 @@ import type {
   StudyModesBridge,
 } from '../features/study/types';
 import {
+  buildDashboardSpatialBoard,
+  buildMissionsSpatialBoard,
   buildStudySpatialBoard,
   buildProjectSpatialBoard,
   buildObsidianSpatialBoard,
@@ -177,13 +186,38 @@ interface WebSocketContextType {
   setChatPanelOpen: (open: boolean) => void;
   devPanelOpen: boolean;
   setDevPanelOpen: (open: boolean) => void;
-  sendDirective: (text: string, attachments?: ChatAttachment[]) => void;
+  sendDirective: (text: string, attachments?: ChatAttachment[]) => boolean;
   selectTemplate: (templateName: string) => void;
-  toggleVoice: (active: boolean) => void;
+  toggleVoice: (active: boolean, options?: { mode?: VoiceCaptureMode; language?: VoiceLanguage }) => void;
+  setVoiceMode: (mode: VoiceCaptureMode) => void;
+  setVoiceLanguage: (language: VoiceLanguage) => void;
+  setVoiceTtsEnabled: (enabled: boolean) => void;
+  cancelVoiceOperation: () => void;
+  stopVoiceSpeaking: () => void;
   runProject: (projectId?: string) => void;
   stopProject: () => void;
   clearChat: () => void;
   notes: string[];
+  obsidianVaultStatus: ObsidianVaultStatus;
+  isObsidianVaultLoading: boolean;
+  obsidianVaultError: string | null;
+  clearObsidianVaultError: () => void;
+  refreshObsidianVaultStatus: () => Promise<void>;
+  associateObsidianVault: () => Promise<void>;
+  removeObsidianVault: () => Promise<void>;
+  obsidianRagStatus: VaultRagStatusData | null;
+  obsidianRagSearchResults: VaultRagSource[];
+  isObsidianRagIndexing: boolean;
+  isObsidianRagSearching: boolean;
+  obsidianRagError: string | null;
+  clearObsidianRagError: () => void;
+  pendingVaultNoteRelPath: string | null;
+  consumePendingVaultNote: () => void;
+  getObsidianRagStatus: () => void;
+  reindexObsidianVault: (force?: boolean) => void;
+  cancelObsidianVaultReindex: () => void;
+  searchObsidianRag: (query: string, limit?: number) => void;
+  openVaultNoteFromChat: (relPath: string) => void;
   rules: RuleMemory[];
   architecture: ArchitectureMemory[];
   decisions: EngineeringDecision[];
@@ -298,7 +332,8 @@ interface WebSocketContextType {
     contentBase64?: string,
     contentText?: string,
     sourceType?: string,
-    filePath?: string
+    filePath?: string,
+    importToken?: string
   ) => void;
   ingestStudyVideoUrl: (
     url: string,
@@ -394,6 +429,9 @@ interface WebSocketContextType {
   studyModesApi: StudyModesBridge;
   studyPipelineStage: string;
   studyOperations: Record<string, StudyOperationStatusPayload>;
+  webResearchOperations: Record<string, WebResearchStatusPayload>;
+  cancelWebResearch: (operationId?: string) => void;
+  dismissWebResearchStatus: (operationId: string) => void;
   studyNavigationTarget: (StudyNavigatePayload & { nonce: number }) | null;
   studyReadingNotes: Record<string, StudyReadingNote[]>;
   studyHighlights: Record<string, StudyDocumentHighlight[]>;
@@ -470,6 +508,27 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [sentinelActions, setSentinelActions] = useState<SentinelActionData[]>([]);
   const [isSentinelAuditing, setIsSentinelAuditing] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
+  const [obsidianVaultStatus, setObsidianVaultStatus] = useState<ObsidianVaultStatus>({
+    state: 'unconfigured',
+    configured: false,
+    source: 'none',
+    vault_name: null,
+    display_location: null,
+    notes_count: 0,
+    error_code: null,
+    error_message: null,
+  });
+  const [isObsidianVaultLoading, setIsObsidianVaultLoading] = useState(false);
+  const [obsidianVaultError, setObsidianVaultError] = useState<string | null>(null);
+  const clearObsidianVaultError = useCallback(() => setObsidianVaultError(null), []);
+  const [obsidianRagStatus, setObsidianRagStatus] = useState<VaultRagStatusData | null>(null);
+  const [obsidianRagSearchResults, setObsidianRagSearchResults] = useState<VaultRagSource[]>([]);
+  const [isObsidianRagIndexing, setIsObsidianRagIndexing] = useState(false);
+  const [isObsidianRagSearching, setIsObsidianRagSearching] = useState(false);
+  const [obsidianRagError, setObsidianRagError] = useState<string | null>(null);
+  const clearObsidianRagError = useCallback(() => setObsidianRagError(null), []);
+  const [pendingVaultNoteRelPath, setPendingVaultNoteRelPath] = useState<string | null>(null);
+  const consumePendingVaultNote = useCallback(() => setPendingVaultNoteRelPath(null), []);
   const [rules, setRules] = useState<RuleMemory[]>([]);
   const [architecture, setArchitecture] = useState<ArchitectureMemory[]>([]);
   const [decisions, setDecisions] = useState<EngineeringDecision[]>([]);
@@ -518,6 +577,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [studyPipelineStage, setStudyPipelineStage] = useState<string>('');
   const [lastStudyDocumentError, setLastStudyDocumentError] = useState<{ filename: string; error: string; ts: number } | null>(null);
   const [studyOperations, setStudyOperations] = useState<Record<string, StudyOperationStatusPayload>>({});
+  const [webResearchOperations, setWebResearchOperations] = useState<Record<string, WebResearchStatusPayload>>({});
   const [studyNavigationTarget, setStudyNavigationTarget] = useState<(StudyNavigatePayload & { nonce: number }) | null>(null);
   const [studyReadingNotes, setStudyReadingNotes] = useState<Record<string, StudyReadingNote[]>>({});
   const [studyHighlights, setStudyHighlights] = useState<Record<string, StudyDocumentHighlight[]>>({});
@@ -552,8 +612,8 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const activeProjectIdRef = useRef<string | null>(null);
   const requestedProjectIdRef = useRef<string | null>(null);
 
-  const sendClientMessage = useCallback((message: ClientMessage) => {
-    transport.send(message);
+  const sendClientMessage = useCallback((message: ClientMessage): boolean => {
+    return transport.send(message);
   }, [transport]);
 
   // Keep active chat session synced in localStorage
@@ -737,6 +797,8 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       audio: msg.audio,
       timestamp,
       study_card: msg.study_card,
+      rag_sources: msg.rag_sources,
+      web_sources: msg.web_sources,
     };
 
     // Add genuine conversational messages to chatMessages
@@ -915,7 +977,6 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       'chat',
       'kanban',
       'project_output',
-      'voice_status',
       'ui_theme',
       'complete',
       'mission_event',
@@ -968,6 +1029,39 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         break;
       case 'chat':
         addChatMessage(msg);
+        if (
+          pendingVoiceReplyRef.current.active &&
+          voiceTtsEnabledRef.current &&
+          typeof msg.content === 'string' &&
+          msg.content.trim().length > 0 &&
+          !msg.audio
+        ) {
+          const upperSender = String(msg.sender || '').toUpperCase();
+          const lowerRole = String(msg.role || '').toLowerCase();
+          const isSpeakableAssistant =
+            !['CLIENTE', 'USER', 'SISTEMA', 'SYSTEM', 'TOOL'].includes(upperSender) &&
+            lowerRole !== 'logs' &&
+            lowerRole !== 'system';
+          if (isSpeakableAssistant && isReady()) {
+            pendingVoiceReplyRef.current.spoke = true;
+            if (voiceIdleResumeTimerRef.current !== null) {
+              window.clearTimeout(voiceIdleResumeTimerRef.current);
+              voiceIdleResumeTimerRef.current = null;
+            }
+            const shouldResume =
+              pendingVoiceReplyRef.current.handsFree && voiceStatusRef.current !== 'offline';
+            const speakLang = pendingVoiceReplyRef.current.language || voiceLanguageRef.current;
+            sendClientMessage({
+              type: 'voice_speak',
+              text: msg.content,
+              language: speakLang,
+              resume_listening: shouldResume,
+            });
+            if (upperSender === 'JARVIS' || upperSender === 'ASSISTANT' || upperSender === 'OPENCLAW') {
+              pendingVoiceReplyRef.current.active = false;
+            }
+          }
+        }
         break;
       case 'file':
         setProjectFiles((prev) => ({
@@ -1026,8 +1120,43 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       case 'complete':
         addSystemMessage(`Orquestração concluída: ${msg.result || 'Sucesso'}`);
         break;
+      case 'obsidian_vault_status':
+        setObsidianVaultStatus(msg.status);
+        setIsObsidianVaultLoading(false);
+        if (msg.status.state === 'connected') {
+          setNotes(msg.notes);
+          setObsidianVaultError(null);
+          if (isReady()) {
+            sendClientMessage({ type: 'obsidian_rag_status', scan_disk: true });
+          }
+        } else {
+          setNotes([]);
+          setCurrentNote(null);
+          setVaultDiagnostics(null);
+          setVaultImprovementQueue([]);
+          setObsidianRagStatus(null);
+          setObsidianRagSearchResults([]);
+          setIsObsidianRagIndexing(false);
+          setIsObsidianRagSearching(false);
+        }
+        break;
+      case 'obsidian_rag_status_result':
+        setObsidianRagStatus(msg.status);
+        setIsObsidianRagIndexing(false);
+        setObsidianRagError(msg.error || msg.status.error_message || null);
+        break;
+      case 'obsidian_rag_search_result':
+        setObsidianRagSearchResults(msg.hits);
+        setObsidianRagStatus(msg.status);
+        setIsObsidianRagSearching(false);
+        setObsidianRagError(null);
+        break;
       case 'notes_list':
-        setNotes(msg.notes);
+        if (msg.vault_state && msg.vault_state !== 'connected') {
+          setNotes([]);
+        } else {
+          setNotes(msg.notes);
+        }
         break;
       case 'note_content': {
         setCurrentNote({ filename: msg.filename, content: msg.content });
@@ -1377,6 +1506,25 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             sendClientMessage({ type: 'study_list_documents' });
           }
         }
+        break;
+      }
+      case 'web_research_status': {
+        const opId = msg.operation_id || 'active_web';
+        setWebResearchOperations((prev) => ({
+          ...prev,
+          [opId]: {
+            operation_id: opId,
+            status: msg.status,
+            stage: msg.stage,
+            query: msg.query,
+            message: msg.message,
+            pages_consulted: msg.pages_consulted || [],
+            sources_count: msg.sources_count || 0,
+            error: msg.error ?? null,
+            correlation_id: msg.correlation_id,
+            updated_at: msg.updated_at,
+          },
+        }));
         break;
       }
       case 'study_navigate': {
@@ -1752,13 +1900,14 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         window.setTimeout(() => {
           if (transport.system.isReady()) {
             transport.send({ type: 'list_projects' });
-            transport.send({ type: 'get_notes' });
+            transport.send({ type: 'obsidian_get_vault_status' });
             transport.send({ type: 'get_rules' });
             transport.send({ type: 'get_planner_state' });
             transport.send({ type: 'mission_list', project_id: 'ALL' });
             transport.send({ type: 'study_list_documents' });
             transport.send({ type: 'study_list_collections' });
             transport.send({ type: 'permission_get_pending' });
+            transport.send({ type: 'action_get_operations' });
           }
         }, 50)
       );
@@ -1816,13 +1965,13 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const handleSpatialBoardIntentRef = useRef<(rawText: string) => void>(() => {});
 
   // Action senders
-  const sendDirective = (text: string, attachments?: ChatAttachment[]) => {
+  const sendDirective = (text: string, attachments?: ChatAttachment[]): boolean => {
     const cleanText = text.trim();
-    if (!cleanText && (!attachments || attachments.length === 0)) return;
-    if (cleanText) {
-      handleSpatialBoardIntentRef.current(cleanText);
+    if (!cleanText && (!attachments || attachments.length === 0)) return false;
+    if (!isReady()) {
+      addSystemMessage('[Ligação indisponível] Não foi possível enviar a mensagem sem ligação ativa ao servidor.');
+      return false;
     }
-    if (!isReady()) return;
 
     const scopedStudyContext =
       activeDomainRef.current === 'study'
@@ -1834,12 +1983,19 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             chat_session_id: activeSessionId,
           };
 
-    sendClientMessage({
+    const sent = sendClientMessage({
       type: 'directive',
       text: cleanText,
       attachments: attachments && attachments.length > 0 ? attachments : undefined,
       study_context: scopedStudyContext,
     });
+    if (!sent) {
+      addSystemMessage('[Envio falhado] Transporte recusou o envio da diretiva.');
+      return false;
+    }
+    if (cleanText) {
+      handleSpatialBoardIntentRef.current(cleanText);
+    }
     const timestamp = new Date().toLocaleTimeString('pt-PT', { hour12: false });
     const userMsg: ChatMessage = {
       id: Math.random().toString(),
@@ -1871,6 +2027,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return next;
       });
     }
+    return true;
   };
 
   const selectTemplate = (templateName: string) => {
@@ -1879,9 +2036,95 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   };
 
-  const toggleVoice = (active: boolean) => {
+  const toggleVoice = (
+    active: boolean,
+    options?: { mode?: VoiceCaptureMode; language?: VoiceLanguage },
+  ) => {
+    const modeToUse = options?.mode ?? voiceModeRef.current;
+    const langToUse = options?.language ?? voiceLanguageRef.current;
+    if (options?.mode) {
+      setVoiceModeState(options.mode);
+      voiceModeRef.current = options.mode;
+      try {
+        localStorage.setItem('jarvis_voice_mode', options.mode);
+      } catch {}
+    }
+    if (options?.language) {
+      setVoiceLanguageState(options.language);
+      voiceLanguageRef.current = options.language;
+      try {
+        localStorage.setItem('jarvis_voice_language', options.language);
+      } catch {}
+    }
+    if (!active) {
+      pendingVoiceReplyRef.current.active = false;
+    } else {
+      setVoiceError(null);
+    }
     if (isReady()) {
-      sendClientMessage({ type: 'toggle_voice', active });
+      sendClientMessage({
+        type: 'toggle_voice',
+        active,
+        ...(active ? { mode: modeToUse, language: langToUse } : {}),
+      });
+    }
+  };
+
+  const setVoiceMode = (mode: VoiceCaptureMode) => {
+    setVoiceModeState(mode);
+    voiceModeRef.current = mode;
+    try {
+      localStorage.setItem('jarvis_voice_mode', mode);
+    } catch {}
+    if (isReady() && (voiceStatusRef.current !== 'offline' || mode !== 'off')) {
+      sendClientMessage({ type: 'voice_set_mode', mode, language: voiceLanguageRef.current });
+    }
+  };
+
+  const setVoiceLanguage = (language: VoiceLanguage) => {
+    setVoiceLanguageState(language);
+    voiceLanguageRef.current = language;
+    try {
+      localStorage.setItem('jarvis_voice_language', language);
+    } catch {}
+    if (isReady()) {
+      sendClientMessage({ type: 'voice_set_language', language });
+    }
+  };
+
+  const setVoiceTtsEnabled = (enabled: boolean) => {
+    setVoiceTtsEnabledState(enabled);
+    voiceTtsEnabledRef.current = enabled;
+    try {
+      localStorage.setItem('jarvis_voice_tts_enabled', String(enabled));
+    } catch {}
+    if (!enabled && isReady()) {
+      sendClientMessage({ type: 'voice_stop_speaking' });
+    }
+  };
+
+  const cancelVoiceOperation = () => {
+    pendingVoiceReplyRef.current.active = false;
+    if (voiceIdleResumeTimerRef.current !== null) {
+      window.clearTimeout(voiceIdleResumeTimerRef.current);
+      voiceIdleResumeTimerRef.current = null;
+    }
+    if (isReady()) {
+      sendClientMessage({ type: 'voice_cancel', reason: 'user_cancelled' });
+    }
+  };
+
+  const stopVoiceSpeaking = () => {
+    if (isReady()) {
+      sendClientMessage({ type: 'voice_stop_speaking' });
+    }
+  };
+
+  const clearVoiceError = () => {
+    setVoiceError(null);
+    if (voiceStatusRef.current === 'error') {
+      setVoiceStatus('offline');
+      voiceStatusRef.current = 'offline';
     }
   };
 
@@ -1905,11 +2148,92 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setDebateMessages([]);
   };
 
-  const getNotes = useCallback(() => {
-    if (isReady()) {
-      sendClientMessage({ type: 'get_notes' });
+  const applyVaultSnapshot = useCallback((snapshot: ObsidianVaultSnapshot) => {
+    setObsidianVaultStatus(snapshot.status);
+    setObsidianVaultError(null);
+    if (snapshot.status.state === 'connected') {
+      setNotes(snapshot.notes);
+      setObsidianRagSearchResults([]);
+      setObsidianRagError(null);
+      if (isReady()) {
+        sendClientMessage({ type: 'obsidian_rag_status', scan_disk: true });
+      }
+    } else {
+      setNotes([]);
+      setCurrentNote(null);
+      setVaultDiagnostics(null);
+      setVaultImprovementQueue([]);
+      setObsidianRagStatus(null);
+      setObsidianRagSearchResults([]);
+      setIsObsidianRagIndexing(false);
+      setIsObsidianRagSearching(false);
     }
   }, [isReady, sendClientMessage]);
+
+  const refreshObsidianVaultStatus = useCallback(async () => {
+    if (transport.system.isNativeDesktop() && transport.system.getObsidianVaultStatus) {
+      setIsObsidianVaultLoading(true);
+      try {
+        const snapshot = await transport.system.getObsidianVaultStatus();
+        if (snapshot) {
+          applyVaultSnapshot(snapshot);
+        }
+      } catch (err) {
+        setObsidianVaultError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIsObsidianVaultLoading(false);
+      }
+      return;
+    }
+    if (isReady()) {
+      setIsObsidianVaultLoading(true);
+      sendClientMessage({ type: 'obsidian_get_vault_status' });
+    }
+  }, [applyVaultSnapshot, isReady, sendClientMessage, transport]);
+
+  const associateObsidianVault = useCallback(async () => {
+    setObsidianVaultError(null);
+    if (!transport.system.isNativeDesktop() || !transport.system.pickAndAssociateObsidianVault) {
+      setObsidianVaultError('A seleção nativa do Vault do Obsidian está disponível apenas na aplicação desktop.');
+      return;
+    }
+    setIsObsidianVaultLoading(true);
+    try {
+      const snapshot = await transport.system.pickAndAssociateObsidianVault();
+      if (snapshot) {
+        applyVaultSnapshot(snapshot);
+      }
+    } catch (err) {
+      setObsidianVaultError(err instanceof Error ? err.message : 'Não foi possível associar a pasta selecionada.');
+    } finally {
+      setIsObsidianVaultLoading(false);
+    }
+  }, [applyVaultSnapshot, transport]);
+
+  const removeObsidianVault = useCallback(async () => {
+    setObsidianVaultError(null);
+    if (transport.system.isNativeDesktop() && transport.system.removeObsidianVault) {
+      setIsObsidianVaultLoading(true);
+      try {
+        const snapshot = await transport.system.removeObsidianVault();
+        if (snapshot) {
+          applyVaultSnapshot(snapshot);
+        }
+      } catch (err) {
+        setObsidianVaultError(err instanceof Error ? err.message : 'Falha ao remover associação do Vault.');
+      } finally {
+        setIsObsidianVaultLoading(false);
+      }
+      return;
+    }
+    if (isReady()) {
+      sendClientMessage({ type: 'obsidian_remove_vault' });
+    }
+  }, [applyVaultSnapshot, isReady, sendClientMessage, transport]);
+
+  const getNotes = useCallback(() => {
+    void refreshObsidianVaultStatus();
+  }, [refreshObsidianVaultStatus]);
 
   const readNote = useCallback((filename: string): Promise<string> => {
     return transport
@@ -1935,6 +2259,36 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       )
       .catch(() => '');
   }, [transport]);
+
+  const getObsidianRagStatus = useCallback(() => {
+    if (isReady()) {
+      sendClientMessage({ type: 'obsidian_rag_status', scan_disk: true });
+    }
+  }, [isReady, sendClientMessage]);
+
+  const reindexObsidianVault = useCallback((force: boolean = true) => {
+    if (!isReady()) return;
+    setObsidianRagError(null);
+    setIsObsidianRagIndexing(true);
+    sendClientMessage({ type: 'obsidian_rag_reindex', force });
+  }, [isReady, sendClientMessage]);
+
+  const cancelObsidianVaultReindex = useCallback(() => {
+    if (!isReady()) return;
+    sendClientMessage({ type: 'obsidian_rag_cancel' });
+  }, [isReady, sendClientMessage]);
+
+  const searchObsidianRag = useCallback((query: string, limit: number = 8) => {
+    const clean = query.trim();
+    if (!clean) {
+      setObsidianRagSearchResults([]);
+      return;
+    }
+    if (!isReady()) return;
+    setObsidianRagError(null);
+    setIsObsidianRagSearching(true);
+    sendClientMessage({ type: 'obsidian_rag_search', query: clean, limit });
+  }, [isReady, sendClientMessage]);
 
   const getVaultDiagnostics = useCallback(() => {
     if (isReady()) {
@@ -2432,7 +2786,8 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       contentBase64?: string,
       contentText?: string,
       sourceType?: string,
-      filePath?: string
+      filePath?: string,
+      importToken?: string
     ) => {
       setLastStudyDocumentError(null);
       sendClientMessage({
@@ -2444,6 +2799,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         content_text: contentText,
         source_type: sourceType,
         file_path: filePath,
+        ...(importToken ? { import_token: importToken } : {}),
       });
     },
     [sendClientMessage]
@@ -3540,14 +3896,32 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeDomainRef.current = domain;
       setActiveDomainState(domain);
 
+      if (domain === 'dashboard') {
+        setActiveBoard(buildDashboardSpatialBoard());
+        return;
+      }
+
+      if (domain === 'missions') {
+        if (missions.length === 0) getMissions();
+        setActiveBoard(buildMissionsSpatialBoard(missions.length));
+        return;
+      }
+
       if (domain === 'sentinel') {
         sendClientMessage({ type: 'sentinel_get_status' });
         setActiveBoard(buildSentinelSpatialBoard(sentinelStatus, sentinelEvents));
         return;
       }
 
+      if (domain === 'workflow') {
+        setActiveBoard(buildWorkflowSpatialBoard());
+        return;
+      }
+
       if (domain === 'obsidian') {
-        if (notes.length === 0) getNotes();
+        if (obsidianVaultStatus.state !== 'connected' && !isObsidianVaultLoading) {
+          void refreshObsidianVaultStatus();
+        }
         setActiveBoard(buildObsidianSpatialBoard(notes, studyDocuments));
         return;
       }
@@ -3582,15 +3956,20 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setActiveBoard(buildStudySpatialBoard(matchedDoc, studyDocuments.length));
     },
     [
+      getMissions,
       getNotes,
+      isObsidianVaultLoading,
       listProjects,
       listStudyDocuments,
+      missions.length,
       notes,
+      obsidianVaultStatus.state,
       openProject,
       previewUrl,
       projectContext,
       projectFiles,
       projects,
+      refreshObsidianVaultStatus,
       sendClientMessage,
       sentinelEvents,
       sentinelStatus,
@@ -3602,6 +3981,32 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setFocusedCardId(null);
     setActiveBoard(null);
   }, []);
+
+  const cancelWebResearch = useCallback((operationId?: string) => {
+    if (isReady()) {
+      sendClientMessage({ type: 'web_research_cancel', operation_id: operationId });
+    }
+  }, [isReady, sendClientMessage]);
+
+  const dismissWebResearchStatus = useCallback((operationId: string) => {
+    setWebResearchOperations((prev) => {
+      const next = { ...prev };
+      delete next[operationId];
+      return next;
+    });
+  }, []);
+
+  const openVaultNoteFromChat = useCallback((relPath: string) => {
+    const clean = (relPath || '').trim();
+    if (!clean) return;
+    setPendingVaultNoteRelPath(clean);
+    openSpatialBoard('obsidian', clean);
+    void readNote(clean).then((content) => {
+      if (content) {
+        setCurrentNote({ filename: clean, content });
+      }
+    });
+  }, [openSpatialBoard, readNote]);
 
   const focusSpatialCard = useCallback(
     (cardIdOrQuery: string | null) => {
@@ -3904,10 +4309,35 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sendDirective,
         selectTemplate,
         toggleVoice,
+        setVoiceMode,
+        setVoiceLanguage,
+        setVoiceTtsEnabled,
+        cancelVoiceOperation,
+        stopVoiceSpeaking,
         runProject,
         stopProject,
         clearChat,
         notes,
+        obsidianVaultStatus,
+        isObsidianVaultLoading,
+        obsidianVaultError,
+        clearObsidianVaultError,
+        refreshObsidianVaultStatus,
+        associateObsidianVault,
+        removeObsidianVault,
+        obsidianRagStatus,
+        obsidianRagSearchResults,
+        isObsidianRagIndexing,
+        isObsidianRagSearching,
+        obsidianRagError,
+        clearObsidianRagError,
+        pendingVaultNoteRelPath,
+        consumePendingVaultNote,
+        getObsidianRagStatus,
+        reindexObsidianVault,
+        cancelObsidianVaultReindex,
+        searchObsidianRag,
+        openVaultNoteFromChat,
         rules,
         architecture,
         decisions,
@@ -4052,6 +4482,9 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         studyModesApi,
         studyPipelineStage,
         studyOperations,
+        webResearchOperations,
+        cancelWebResearch,
+        dismissWebResearchStatus,
         studyNavigationTarget,
         studyReadingNotes,
         studyHighlights,

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Activity,
@@ -9,7 +9,6 @@ import {
   ChevronRight,
   CircleAlert,
   Code2,
-  Compass,
   Cpu,
   FileCode,
   FolderOpen,
@@ -28,7 +27,6 @@ import {
   RefreshCw,
   Rocket,
   Search,
-  Send,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -40,28 +38,43 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Globe,
-  X,
+  Workflow,
   type LucideIcon,
 } from 'lucide-react';
 import { useAppSession } from '../../context/AppSessionContext';
 import { MissionPlanner } from '../planner';
 import { MissionControlCenter, MissionListView } from '../missions';
-import { StudyContainer, type StudyTab } from '../study';
+import { StudyContainer } from '../study';
 import { SentinelDashboard } from '../sentinel/SentinelDashboard';
+import { WorkflowStudioView } from '../workflows';
+import { OllamaOnboardingPanel, OllamaStatusBadge, useOllamaOnboarding } from '../ollama';
 import { Modal } from '../../components/Modal';
 import { ResizableHandle, usePersistedPaneSize } from '../../components/ui';
+import { UnifiedDashboardView } from '../dashboard/UnifiedDashboardView';
+import { UnifiedAssistantPanel } from '../assistant/UnifiedAssistantPanel';
+import { SidebarOrbIndicator } from './SidebarOrbIndicator';
+import {
+  RAIL_DOMAINS,
+  buildCanonicalAgentDirective,
+  buildDomainContextSummary,
+  getDomainLabel,
+  humanizeCodingErrorMessage,
+  resolveDomainFromTab,
+  type CanonicalAgentId,
+  type UnifiedDomain,
+  type UnifiedTabType,
+} from './unifiedNavigation.ts';
 import { ProjectArchitectureView } from './ProjectArchitectureView';
 import { ObsidianVaultView } from './ObsidianVaultView';
 import { ProjectsLandingView } from './ProjectsLandingView';
 import { recordRecentProject } from './projectStorage';
-import { SpatialOverviewPanel } from '../board/SpatialOverviewPanel';
-import type { SpatialBoardDomain } from '../board/boardBuilders';
+import { useWorkspaceNavStore, workspaceNavStore } from './workspaceNavStore';
 
 interface WorkspaceViewerProps {
   onClose?: () => void;
 }
 
-type TabType = 'kanban' | 'debates' | 'files' | 'architecture' | 'preview' | 'terminal' | 'coding' | 'knowledge' | 'rules' | 'planner' | 'mission_control' | 'lectures' | 'study' | 'sentinel';
+type TabType = UnifiedTabType;
 
 const PANEL = 'bg-[#0b111a]/95 border border-slate-800/90 rounded-lg shadow-[0_12px_36px_rgba(0,0,0,0.35)]';
 const SUBTLE_PANEL = 'bg-[#0f1722] border border-slate-800/80 rounded-lg';
@@ -116,10 +129,10 @@ function ViewFrame({
 }) {
   return (
     <motion.div
-      initial={{ opacity: 0, x: 14, filter: 'blur(4px)' }}
-      animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
-      exit={{ opacity: 0, x: -10, filter: 'blur(4px)' }}
-      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+      initial={{ opacity: 0, x: 8 }}
+      animate={{ opacity: 1, x: 0 }}
+      exit={{ opacity: 0, x: -6 }}
+      transition={{ duration: 0.16, ease: 'easeOut' }}
       className={`workspace-view h-full overflow-hidden ${className}`}
     >
       {children}
@@ -144,6 +157,25 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     runProject,
     stopProject,
     notes,
+    obsidianVaultStatus,
+    isObsidianVaultLoading,
+    obsidianVaultError,
+    clearObsidianVaultError,
+    refreshObsidianVaultStatus,
+    associateObsidianVault,
+    removeObsidianVault,
+    obsidianRagStatus,
+    obsidianRagSearchResults,
+    isObsidianRagIndexing,
+    isObsidianRagSearching,
+    obsidianRagError,
+    clearObsidianRagError,
+    pendingVaultNoteRelPath,
+    consumePendingVaultNote,
+    getObsidianRagStatus,
+    reindexObsidianVault,
+    cancelObsidianVaultReindex,
+    searchObsidianRag,
     rules,
     architecture,
     decisions,
@@ -231,13 +263,24 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     sendDirective,
     chatPanelOpen,
     setChatPanelOpen,
-    chatMessages,
     activeBoard,
     openSpatialBoard,
     closeSpatialBoard,
     setActiveDomain: syncGlobalDomain,
-    spatialOverviewOpen,
-    setSpatialOverviewOpen,
+    missions,
+    isConnected,
+    systemStatus,
+    voiceStatus,
+    voiceMode,
+    voiceLanguage,
+    voiceError,
+    voiceTtsEnabled,
+    toggleVoice,
+    setVoiceLanguage,
+    setVoiceTtsEnabled,
+    cancelVoiceOperation,
+    stopVoiceSpeaking,
+    clearVoiceError,
     vaultDiagnostics,
     vaultImprovementQueue,
     noteQualityAudit,
@@ -253,27 +296,24 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     startImprovementBatch,
     getQueueStatus,
     sentinelStatus,
-    sentinelEvents,
-    sentinelActions,
     isSentinelAuditing,
     runSentinelAudit,
   } = useAppSession();
 
-  const [activeTab, setActiveTab] = useState<TabType>(() => {
-    if (activeBoard?.domain === 'study') return 'study';
-    if (activeBoard?.domain === 'obsidian') return 'knowledge';
-    if (activeBoard?.domain === 'sentinel') return 'sentinel';
-    return 'files';
-  });
-  const [contextAssistantOpen, setContextAssistantOpen] = useState<boolean>(false);
-  const [assistantInput, setAssistantInput] = useState<string>('');
-  const [assistantWidth, setAssistantWidth] = usePersistedPaneSize('jarvis.assistant.width', 340, 260, 520);
+  const { activeTab } = useWorkspaceNavStore();
+  const setActiveTab = useCallback((tab: TabType) => {
+    workspaceNavStore.setActiveTab(tab);
+  }, []);
+  const lastSyncedBoardDomainRef = useRef<string | undefined>(activeBoard?.domain);
+  const [selectedAgentId, setSelectedAgentId] = useState<CanonicalAgentId | null>(null);
+  const [assistantExpanded, setAssistantExpanded] = useState<boolean>(false);
+  const [ollamaModalOpen, setOllamaModalOpen] = useState<boolean>(false);
+  const ollamaOnboarding = useOllamaOnboarding();
+  const [assistantWidth, setAssistantWidth] = usePersistedPaneSize('jarvis.assistant.width', 380, 300, 640);
   const [ideDockOpen, setIdeDockOpen] = useState<boolean>(false);
   const [ideDockTab, setIdeDockTab] = useState<'console' | 'preview' | 'problems'>('console');
   const [ideDockHeight, setIdeDockHeight] = usePersistedPaneSize('jarvis.ide.dock.height', 230, 140, 440);
   const [showProjectsLanding, setShowProjectsLanding] = useState<boolean>(false);
-  const [obsidianSubTabOverride, setObsidianSubTabOverride] = useState<'vault' | 'graph' | 'rules' | undefined>(undefined);
-  const [studyInternalTab, setStudyInternalTab] = useState<StudyTab>('reader');
   const [selectedFile, setSelectedFile] = useState('');
   const [selectedLine, setSelectedLine] = useState<number | undefined>(undefined);
   const [previewKey, setPreviewKey] = useState(0);
@@ -330,84 +370,85 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     setActiveTab('study');
   }, [studyNavigationTarget]);
 
-  const activeDomain: SpatialBoardDomain = useMemo(() => {
-    if (activeTab === 'study' || activeTab === 'lectures') return 'study';
-    if (activeTab === 'knowledge' || activeTab === 'rules') return 'obsidian';
-    if (activeTab === 'sentinel') return 'sentinel';
-    return 'project';
-  }, [activeTab]);
+  const activeDomain: UnifiedDomain = useMemo(() => resolveDomainFromTab(activeTab), [activeTab]);
 
   useEffect(() => {
     syncGlobalDomain(activeDomain);
   }, [activeDomain, syncGlobalDomain]);
 
   useEffect(() => {
-    if (!activeBoard) return;
-    if (activeBoard.domain === 'study' && activeTab !== 'study' && activeTab !== 'lectures') {
-      setActiveTab('study');
-    } else if (activeBoard.domain === 'obsidian' && activeTab !== 'knowledge' && activeTab !== 'rules') {
-      setActiveTab('knowledge');
-      getNotes();
-      getVaultDiagnostics();
-      getQueueStatus();
-    } else if (activeBoard.domain === 'sentinel' && activeTab !== 'sentinel') {
-      setActiveTab('sentinel');
-    } else if (
-      activeBoard.domain === 'project' &&
-      ['study', 'lectures', 'knowledge', 'rules', 'sentinel'].includes(activeTab)
-    ) {
-      setActiveTab('files');
+    const nextDomain = activeBoard?.domain as UnifiedDomain | undefined;
+    if (!nextDomain || nextDomain === lastSyncedBoardDomainRef.current) return;
+    lastSyncedBoardDomainRef.current = nextDomain;
+    workspaceNavStore.switchDomain(nextDomain);
+    if (nextDomain === 'obsidian') {
+      void refreshObsidianVaultStatus();
+      if (obsidianVaultStatus.state === 'connected') {
+        getVaultDiagnostics();
+      }
+    } else if (nextDomain === 'project') {
       getAstState();
     }
-  }, [activeBoard?.domain, getAstState, getNotes, getQueueStatus, getVaultDiagnostics]);
+  }, [activeBoard?.domain, getAstState, getVaultDiagnostics, obsidianVaultStatus.state, refreshObsidianVaultStatus]);
 
   const handleSwitchUnifiedDomain = useCallback(
-    (domain: SpatialBoardDomain) => {
+    (domain: UnifiedDomain) => {
       setProjectPickerOpen(false);
+      lastSyncedBoardDomainRef.current = domain;
       openSpatialBoard(domain);
-      if (domain === 'study') {
-        setActiveTab('study');
-      } else if (domain === 'obsidian') {
-        setActiveTab('knowledge');
-        getNotes();
-        getVaultDiagnostics();
-        getQueueStatus();
-      } else if (domain === 'sentinel') {
-        setActiveTab('sentinel');
-      } else {
-        if (['study', 'lectures', 'knowledge', 'rules', 'sentinel'].includes(activeTab)) {
-          setActiveTab('files');
+      workspaceNavStore.switchDomain(domain);
+      if (domain === 'obsidian') {
+        void refreshObsidianVaultStatus();
+        if (obsidianVaultStatus.state === 'connected') {
+          getVaultDiagnostics();
         }
+      } else if (domain === 'project') {
         getAstState();
       }
     },
-    [activeTab, getAstState, getNotes, getQueueStatus, getVaultDiagnostics, openSpatialBoard]
+    [getAstState, getVaultDiagnostics, obsidianVaultStatus.state, openSpatialBoard, refreshObsidianVaultStatus]
+  );
+
+  const activeStudyDoc = useMemo(
+    () =>
+      studyDocuments.find((d) => d.document_id === activeBoard?.documentId) ||
+      studyDocuments[0] ||
+      null,
+    [activeBoard?.documentId, studyDocuments]
+  );
+
+  const assistantContextSummary = useMemo(
+    () =>
+      buildDomainContextSummary({
+        domain: activeDomain,
+        studyDocTitle: activeStudyDoc?.title,
+        activeProjectName: projectContext?.project_name,
+        activeFile: selectedFile,
+        activeNote: selectedNoteName,
+        sentinelPosture: sentinelStatus?.posture,
+      }),
+    [
+      activeDomain,
+      activeStudyDoc?.title,
+      projectContext?.project_name,
+      selectedFile,
+      selectedNoteName,
+      sentinelStatus?.posture,
+    ]
   );
 
   const handleSendContextualPrompt = useCallback(
-    (rawPrompt?: string) => {
-      const prompt = (rawPrompt ?? assistantInput).trim();
+    (rawPrompt?: string, preferredAgent?: CanonicalAgentId) => {
+      const prompt = (rawPrompt ?? '').trim();
       if (!prompt) return;
-      const prefix =
-        activeDomain === 'project'
-          ? `[Contexto Código: Projeto=${projectContext?.project_id || 'default'}${selectedFile ? `, Ficheiro=${selectedFile}` : ''}] `
-          : activeDomain === 'obsidian'
-          ? `[Contexto Obsidian${selectedNoteName ? `: Nota=${selectedNoteName}` : ''}] `
-          : activeDomain === 'sentinel'
-          ? `[Contexto Sentinel: Postura=${sentinelStatus?.posture || 'GOOD'}] `
-          : `[Contexto Estudo] `;
-      sendDirective(`${prefix}${prompt}`);
-      if (!rawPrompt) setAssistantInput('');
+      const agentTarget = preferredAgent ?? selectedAgentId;
+      if (preferredAgent) {
+        setSelectedAgentId(preferredAgent);
+      }
+      sendDirective(buildCanonicalAgentDirective(agentTarget, prompt, assistantContextSummary));
+      setChatPanelOpen(true);
     },
-    [
-      activeDomain,
-      assistantInput,
-      projectContext?.project_id,
-      selectedFile,
-      selectedNoteName,
-      sendDirective,
-      sentinelStatus?.posture,
-    ]
+    [assistantContextSummary, selectedAgentId, sendDirective, setChatPanelOpen]
   );
 
   const filenames = useMemo(() => Object.keys(projectFiles), [projectFiles]);
@@ -444,10 +485,8 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
   const codingStatus = codingSession ? codingStatusMeta(codingSession.status) : null;
 
   useEffect(() => {
-    if (notes.length === 0) {
-      getNotes();
-    }
-  }, [notes.length, getNotes]);
+    void refreshObsidianVaultStatus();
+  }, [refreshObsidianVaultStatus]);
 
   useEffect(() => {
     listProjects();
@@ -651,25 +690,19 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     </aside>
   );
 
-  const domainTitle =
-    activeDomain === 'study'
-      ? 'Estudos'
-      : activeDomain === 'obsidian'
-        ? 'Obsidian & Conhecimento'
-        : activeDomain === 'sentinel'
-          ? 'Sentinel'
-          : 'Código & Projetos';
+  const domainTitle = getDomainLabel(activeDomain);
 
   const projectModeTabs: Array<{ id: TabType; label: string; icon: LucideIcon }> = [
     { id: 'files', label: 'Código', icon: FileCode },
-    { id: 'preview', label: 'Preview', icon: Play },
-    { id: 'terminal', label: 'Consola', icon: Terminal },
     { id: 'coding', label: 'Alteração IA', icon: GitPullRequest },
     { id: 'architecture', label: 'Arquitetura', icon: Network },
     { id: 'kanban', label: 'Kanban', icon: KanbanSquare },
-    { id: 'debates', label: 'Debates', icon: MessageSquare },
+  ];
+
+  const missionModeTabs: Array<{ id: TabType; label: string; icon: LucideIcon }> = [
     { id: 'mission_control', label: 'Missões', icon: Activity },
     { id: 'planner', label: 'Plano & DAG', icon: Sparkles },
+    { id: 'debates', label: 'Debates', icon: MessageSquare },
   ];
 
   const renderHeader = () => {
@@ -867,7 +900,9 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                     <button
                       onClick={() => {
                         runProject(projectContext.project_id);
-                        activateTab('preview');
+                        setActiveTab('files');
+                        setIdeDockTab('preview');
+                        setIdeDockOpen(true);
                       }}
                       className="inline-flex h-7.5 items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
                     >
@@ -879,11 +914,17 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
               </div>
             )}
 
-            {activeDomain === 'obsidian' && vaultDiagnostics && (
+            {activeDomain === 'obsidian' && obsidianVaultStatus.state === 'connected' && (
               <span className="hidden sm:inline-flex items-center gap-1.5 rounded border border-cyan-500/25 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-200">
-                <span>Qualidade média: {vaultDiagnostics.quality_average.toFixed(1)}%</span>
+                <span>{obsidianVaultStatus.vault_name || 'Vault'}</span>
                 <span>•</span>
-                <span>{vaultDiagnostics.total_notes} notas</span>
+                <span>{notes.length} notas</span>
+                {vaultDiagnostics && (
+                  <>
+                    <span>•</span>
+                    <span>Qualidade média: {vaultDiagnostics.quality_average.toFixed(1)}%</span>
+                  </>
+                )}
               </span>
             )}
 
@@ -904,11 +945,11 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
             )}
           </div>
 
-          {/* Right: Spatial Overview Toggle, Contextual Assistant Toggle, Chat & Sandbox Badge */}
+          {/* Right: Ollama Status, Sandbox Badge, Unified JARVIS Assistant Toggle */}
           <div className="flex items-center gap-1.5 shrink-0">
             {sandboxStatus && !sandboxStatus.is_docker && (
               <span
-                className="hidden xl:inline-flex items-center gap-1 rounded border border-amber-400/25 bg-amber-400/10 px-2 py-0.5 text-[10px] font-medium text-amber-200"
+                className="hidden xl:inline-flex items-center gap-1 rounded border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[11px] font-medium text-amber-200"
                 title="Preview em servidor local de fallback"
               >
                 <Shield className="h-3 w-3 text-amber-400" />
@@ -916,57 +957,34 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
               </span>
             )}
 
-            <button
-              type="button"
-              data-testid="toggle-spatial-overview"
-              onClick={() => setSpatialOverviewOpen(!spatialOverviewOpen)}
-              className={`inline-flex h-7.5 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-semibold transition cursor-pointer ${
-                spatialOverviewOpen
-                  ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
-                  : 'border-slate-800 bg-[#0f1722] text-slate-300 hover:border-slate-700 hover:text-white'
-              }`}
-              title="Alternar Vista Espacial (Resumo dos módulos)"
-            >
-              <Compass className="h-3.5 w-3.5 text-sky-400" />
-              <span className="hidden lg:inline">Vista Espacial</span>
-            </button>
-
-            {!(activeDomain === 'study' && studyInternalTab === 'reader') && (
-              <button
-                type="button"
-                data-testid="toggle-context-assistant"
-                onClick={() => setContextAssistantOpen((v) => !v)}
-                className={`inline-flex h-7.5 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-semibold transition cursor-pointer ${
-                  contextAssistantOpen
-                    ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
-                    : 'border-slate-800 bg-[#0f1722] text-slate-300 hover:border-slate-700 hover:text-white'
-                }`}
-                title="Alternar Painel Assistente Contextual Jarvis"
-              >
-                {contextAssistantOpen ? <PanelRightClose className="h-3.5 w-3.5" /> : <PanelRightOpen className="h-3.5 w-3.5" />}
-                <span className="hidden md:inline">Assistente Jarvis</span>
-              </button>
+            {ollamaOnboarding.supported && (
+              <OllamaStatusBadge
+                diagnostic={ollamaOnboarding.diagnostic}
+                pullStatus={ollamaOnboarding.pullStatus}
+                loading={ollamaOnboarding.loading}
+                onClick={() => setOllamaModalOpen(true)}
+              />
             )}
 
             <button
               type="button"
-              data-testid="open-global-chat-btn"
+              data-testid="toggle-context-assistant"
               onClick={() => setChatPanelOpen(!chatPanelOpen)}
-              className={`inline-flex h-7.5 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition cursor-pointer ${
+              className={`inline-flex h-7.5 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition cursor-pointer ${
                 chatPanelOpen
-                  ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
-                  : 'border-slate-800 bg-[#0f1722] text-slate-300 hover:border-slate-700 hover:text-white'
+                  ? 'border-sky-400/40 bg-sky-500/15 text-sky-100'
+                  : 'border-slate-700/80 bg-[#0f1722] text-slate-200 hover:border-slate-600 hover:text-white'
               }`}
-              title="Abrir Histórico Completo de Chat IA (Ctrl+J)"
+              title="Alternar Assistente & Consola JARVIS (Ctrl+J)"
             >
-              <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
-              <span className="hidden md:inline">Chat</span>
+              {chatPanelOpen ? <PanelRightClose className="h-3.5 w-3.5 text-sky-400" /> : <PanelRightOpen className="h-3.5 w-3.5 text-sky-400" />}
+              <span className="hidden md:inline">Assistente JARVIS</span>
             </button>
           </div>
         </div>
 
-        {/* Contextual Sub-navigation Row for Projects */}
-        {activeDomain === 'project' && !showProjectsLanding && projectContext && (
+        {/* Contextual Sub-navigation Row for Projects & Missions */}
+        {(activeDomain === 'project' && !showProjectsLanding && projectContext) && (
           <nav className="workspace-secondary-nav flex h-9.5 items-center gap-1 overflow-x-auto border-t border-slate-800/70 bg-[#080c12] px-4">
             {projectModeTabs.map((tab) => {
               const Icon = tab.icon;
@@ -975,22 +993,55 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                 <button
                   key={tab.id}
                   onClick={() => activateTab(tab.id)}
-                  className={`workspace-secondary-tab flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition cursor-pointer ${
+                  className={`workspace-secondary-tab flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition cursor-pointer ${
                     active
                       ? 'bg-[#0f1722] text-slate-100 border border-slate-700/80 font-semibold'
-                      : 'text-slate-400 hover:bg-slate-900/70 hover:text-slate-200 border border-transparent'
+                      : 'text-slate-300 hover:bg-slate-900/70 hover:text-white border border-transparent'
                   }`}
                 >
                   <Icon className={`h-3.5 w-3.5 ${active ? 'text-sky-400' : 'text-slate-400'}`} />
                   <span>{tab.label}</span>
                   {tab.id === 'files' && projectFiles && Object.keys(projectFiles).length > 0 && (
-                    <span className="ml-0.5 rounded bg-slate-800 px-1 text-[10px] font-mono text-slate-300">
+                    <span className="ml-0.5 rounded bg-slate-800 px-1.5 text-[11px] font-mono text-slate-200">
                       {Object.keys(projectFiles).length}
                     </span>
                   )}
                   {tab.id === 'architecture' && totalAstSymbols > 0 && (
-                    <span className="ml-0.5 rounded bg-sky-500/15 px-1 text-[10px] font-mono text-sky-300">
+                    <span className="ml-0.5 rounded bg-sky-500/15 px-1.5 text-[11px] font-mono text-sky-200">
                       {totalAstSymbols}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
+
+        {activeDomain === 'missions' && (
+          <nav className="workspace-secondary-nav flex h-9.5 items-center gap-1 overflow-x-auto border-t border-slate-800/70 bg-[#080c12] px-4">
+            {missionModeTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => activateTab(tab.id)}
+                  className={`workspace-secondary-tab flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition cursor-pointer ${
+                    active
+                      ? 'bg-[#0f1722] text-slate-100 border border-slate-700/80 font-semibold'
+                      : 'text-slate-300 hover:bg-slate-900/70 hover:text-white border border-transparent'
+                  }`}
+                >
+                  <Icon className={`h-3.5 w-3.5 ${active ? 'text-sky-400' : 'text-slate-400'}`} />
+                  <span>{tab.label}</span>
+                  {tab.id === 'mission_control' && missions.length > 0 && (
+                    <span className="ml-0.5 rounded bg-slate-800 px-1.5 text-[11px] font-mono text-slate-200">
+                      {missions.length}
+                    </span>
+                  )}
+                  {tab.id === 'debates' && debateMessages.length > 0 && (
+                    <span className="ml-0.5 rounded bg-sky-500/15 px-1.5 text-[11px] font-mono text-sky-200">
+                      {debateMessages.length}
                     </span>
                   )}
                 </button>
@@ -1002,49 +1053,49 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     );
   };
 
-  const fullBleedCanvas = activeDomain === 'study' || activeTab === 'knowledge' || activeTab === 'rules';
-  const showOuterAssistant = contextAssistantOpen && !(activeDomain === 'study' && studyInternalTab === 'reader');
+  const fullBleedCanvas =
+    activeDomain === 'dashboard' ||
+    activeDomain === 'study' ||
+    activeDomain === 'workflow' ||
+    activeTab === 'knowledge' ||
+    activeTab === 'rules';
+  const showOuterAssistant = chatPanelOpen;
+
+  const domainIconMap: Record<Exclude<UnifiedDomain, 'dashboard'>, LucideIcon> = {
+    study: GraduationCap,
+    project: Code2,
+    obsidian: Database,
+    workflow: Workflow,
+    missions: Activity,
+    sentinel: Shield,
+  };
 
   return (
     <div data-testid="unified-workspace-shell" className="workspace-shell flex h-full w-full overflow-hidden bg-[#080c12] text-slate-200">
-      {/* Left Compact Vertical Navigation Rail (Single Standby & Domain Rail) */}
+      {/* Left Compact Vertical Navigation Rail */}
       <aside className="flex w-14 shrink-0 flex-col items-center justify-between border-r border-slate-800/80 bg-[#0b111a] py-3">
         <div className="flex flex-col items-center gap-2">
-          <button
-            type="button"
-            data-testid="workspace-close-standby"
-            onClick={() => {
-              closeSpatialBoard();
-              onClose?.();
-            }}
-            className="mb-2 flex h-9 w-9 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 cursor-pointer"
-            title="Descansar e voltar ao Orbe Jarvis"
-          >
-            <Globe className="h-4 w-4" />
-          </button>
+          <SidebarOrbIndicator
+            active={activeDomain === 'dashboard'}
+            systemStatus={systemStatus}
+            voiceStatus={voiceStatus}
+            onClick={() => handleSwitchUnifiedDomain('dashboard')}
+          />
 
-          {[
-            { id: 'study' as SpatialBoardDomain, label: 'Estudos', icon: GraduationCap },
-            { id: 'project' as SpatialBoardDomain, label: 'Código & Projetos', icon: Code2 },
-            { id: 'obsidian' as SpatialBoardDomain, label: 'Obsidian Vault', icon: Database },
-            { id: 'sentinel' as SpatialBoardDomain, label: 'Sentinel', icon: Shield },
-          ].map((item) => {
-            const Icon = item.icon;
+          {RAIL_DOMAINS.filter((item) => item.id !== 'dashboard').map((item) => {
+            const Icon = domainIconMap[item.id as Exclude<UnifiedDomain, 'dashboard'>];
             const active = activeDomain === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 data-testid={`rail-domain-${item.id}`}
-                onClick={() => {
-                  setSpatialOverviewOpen(false);
-                  handleSwitchUnifiedDomain(item.id);
-                }}
-                title={item.label}
+                onClick={() => handleSwitchUnifiedDomain(item.id)}
+                title={item.title}
                 className={`group relative flex h-10 w-10 items-center justify-center rounded-xl border transition cursor-pointer ${
                   active
                     ? 'border-sky-400/35 bg-sky-500/15 text-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.12)]'
-                    : 'border-transparent text-slate-500 hover:bg-slate-800/60 hover:text-slate-200'
+                    : 'border-transparent text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
                 }`}
               >
                 {active && <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-sky-400" />}
@@ -1054,65 +1105,81 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
           })}
         </div>
 
-        <div className="flex flex-col items-center gap-2 text-[9px] font-mono text-slate-600 select-none">
+        <div className="flex flex-col items-center gap-2 text-[10px] font-mono text-slate-400 select-none">
+          <button
+            type="button"
+            data-testid="workspace-close-standby"
+            onClick={() => {
+              closeSpatialBoard();
+              onClose?.();
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/80 bg-[#0f1722] text-slate-300 hover:border-sky-400/40 hover:text-sky-300 cursor-pointer"
+            title="Modo Standby (Ecrã Inicial do Orbe)"
+          >
+            <Globe className="h-3.5 w-3.5" />
+          </button>
           <span>J-OS</span>
         </div>
       </aside>
 
-      {/* Main Column: Clean Header + Center Canvas + Collapsible Contextual Assistant */}
+      {/* Main Column: Single Header + Center Canvas + Unified Right JARVIS Panel */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {renderHeader()}
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div className={`min-w-0 flex-1 overflow-hidden ${fullBleedCanvas || spatialOverviewOpen ? 'p-0' : 'p-3'}`}>
-            {spatialOverviewOpen ? (
-              <div className="h-full overflow-y-auto bg-[#080c12] p-5">
-                <SpatialOverviewPanel
-                  domain={activeDomain}
-                  studyDocuments={studyDocuments}
-                  activeStudyDoc={
-                    studyDocuments.find((d) => d.document_id === activeBoard?.documentId) ||
-                    studyDocuments[0] ||
-                    null
-                  }
-                  projectContext={projectContext}
-                  projectFilesCount={filenames.length}
-                  isProjectRunning={isProjectRunning}
-                  previewUrl={previewUrl}
-                  notesCount={notes.length}
-                  vaultDiagnostics={vaultDiagnostics}
-                  sentinelStatus={sentinelStatus}
-                  sentinelEvents={sentinelEvents}
-                  sentinelActions={sentinelActions}
-                  onCloseOverview={() => setSpatialOverviewOpen(false)}
-                  onJumpToTarget={(target) => {
-                    setSpatialOverviewOpen(false);
-                    handleSwitchUnifiedDomain(target.domain);
-                    if (target.domain === 'study') {
-                      const tabMap = {
-                        landing: 'overview',
-                        library: 'library',
-                        reader: 'reader',
-                        generated_doc: 'generated_document',
-                        summary: 'summary',
-                        practice: 'flashcards',
-                      } as const;
-                      navigateToStudyTarget({
-                        tab: target.studyTab ? tabMap[target.studyTab] : 'reader',
-                        document_id: target.documentId,
-                      });
-                    } else if (target.domain === 'project' && target.projectTab) {
-                      setShowProjectsLanding(false);
-                      setActiveTab(target.projectTab);
-                    } else if (target.domain === 'obsidian') {
-                      setObsidianSubTabOverride(target.obsidianTab || 'vault');
-                      setActiveTab('knowledge');
-                    }
-                  }}
-                />
+          <div className={`min-w-0 flex-1 flex flex-col overflow-hidden ${fullBleedCanvas ? 'p-0' : 'p-3'}`}>
+            {!isConnected && (
+              <div
+                data-testid="workspace-offline-banner"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-950/35 px-4 py-1.5 text-xs text-amber-200"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span>
+                    Sem ligação ao runtime JARVIS ({systemStatus}). As operações remotas aguardam reconexão e o estado apresentado reflete o último snapshot recebido.
+                  </span>
+                </div>
               </div>
-            ) : (
+            )}
+            <div className="min-h-0 flex-1 overflow-hidden">
             <AnimatePresence mode="wait">
+          {activeTab === 'dashboard' && (
+            <ViewFrame key="dashboard" className="h-full">
+              <UnifiedDashboardView
+                isConnected={isConnected}
+                studyDocuments={studyDocuments}
+                projectContext={projectContext}
+                projectFilesCount={filenames.length}
+                notesCount={notes.length}
+                obsidianVaultStatus={obsidianVaultStatus}
+                vaultDiagnostics={vaultDiagnostics}
+                missionsCount={missions.length}
+                activeMissionsCount={missions.filter((m) => String(m.status).toUpperCase() === 'RUNNING').length}
+                sentinelStatus={sentinelStatus}
+                voiceStatus={voiceStatus}
+                voiceMode={voiceMode}
+                voiceLanguage={voiceLanguage}
+                voiceError={voiceError}
+                voiceTtsEnabled={voiceTtsEnabled}
+                onToggleVoice={() =>
+                  toggleVoice(voiceStatus === 'offline' || voiceStatus === 'error', { mode: 'hands_free' })
+                }
+                onStartSingleVoice={() => toggleVoice(true, { mode: 'single' })}
+                onSetVoiceLanguage={setVoiceLanguage}
+                onToggleTts={setVoiceTtsEnabled}
+                onCancelVoice={cancelVoiceOperation}
+                onStopSpeaking={stopVoiceSpeaking}
+                onClearVoiceError={clearVoiceError}
+                onSelectDomain={(domain) => handleSwitchUnifiedDomain(domain)}
+                onOpenAssistant={(prompt, agentId) => {
+                  if (agentId) setSelectedAgentId(agentId);
+                  if (prompt) handleSendContextualPrompt(prompt, agentId);
+                  else setChatPanelOpen(true);
+                }}
+                onOpenOllamaModal={() => setOllamaModalOpen(true)}
+              />
+            </ViewFrame>
+          )}
           {activeTab === 'kanban' && (
             <ViewFrame key="kanban" className="overflow-y-auto">
               <div className="mx-auto grid w-full max-w-[1500px] gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
@@ -1630,22 +1697,22 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                   )}
 
                   {showObjectiveHistory && (
-                    <div className="rounded-md border border-cyan-400/25 bg-[#070b12]/95 p-2.5 text-xs space-y-1.5 max-h-52 overflow-y-auto backdrop-blur-xl shadow-xl">
-                      <div className="flex items-center justify-between pb-1 mb-1 border-b border-white/8 text-[10px] text-gray-400 font-mono">
-                        <span className="font-semibold text-gray-300">Pedidos Anteriores</span>
+                    <div className="rounded-md border border-cyan-400/35 bg-[#0b111a] p-2.5 text-xs space-y-1.5 max-h-52 overflow-y-auto shadow-xl">
+                      <div className="flex items-center justify-between pb-1 mb-1 border-b border-slate-800 text-[11px] text-slate-300 font-mono">
+                        <span className="font-semibold text-slate-100">Pedidos Anteriores</span>
                         <button
                           type="button"
                           onClick={() => {
                             setCodingObjectiveHistory([]);
                             try { localStorage.removeItem('jarvis_coding_objectives_history'); } catch {}
                           }}
-                          className="hover:text-rose-300 cursor-pointer text-gray-500"
+                          className="hover:text-rose-300 cursor-pointer text-slate-400"
                         >
                           Limpar tudo
                         </button>
                       </div>
                       {codingObjectiveHistory.length === 0 ? (
-                        <div className="text-gray-500 text-xs py-2 text-center">Nenhum pedido anterior guardado.</div>
+                        <div className="text-slate-400 text-xs py-2 text-center">Nenhum pedido anterior guardado.</div>
                       ) : (
                         codingObjectiveHistory.map((prevObj, idx) => (
                           <div
@@ -1654,11 +1721,11 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                               setCodingObjective(prevObj);
                               setShowObjectiveHistory(false);
                             }}
-                            className="p-1.5 rounded hover:bg-cyan-300/10 cursor-pointer text-gray-300 hover:text-cyan-100 font-mono text-[11px] transition-colors flex items-center justify-between group"
+                            className="p-1.5 rounded hover:bg-cyan-400/10 cursor-pointer text-slate-200 hover:text-cyan-100 font-mono text-xs transition-colors flex items-center justify-between group"
                             title={prevObj}
                           >
                             <span className="truncate flex-1">{prevObj}</span>
-                            <span className="text-[10px] text-cyan-400/60 opacity-0 group-hover:opacity-100 transition-opacity ml-2 shrink-0">Usar ↵</span>
+                            <span className="text-[11px] text-cyan-300/80 opacity-0 group-hover:opacity-100 transition-opacity ml-2 shrink-0">Usar ↵</span>
                           </div>
                         ))
                       )}
@@ -1716,44 +1783,6 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                       <span className="hidden sm:inline">Discutir no Chat</span>
                     </button>
                   </div>
-
-                  {safetyRefusal && (
-                    <div className="rounded-md border border-rose-500/30 bg-rose-950/40 p-3 text-xs text-rose-200">
-                      <div className="flex items-start gap-2">
-                        <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
-                        <div className="flex-1 space-y-1">
-                          <div className="flex items-center justify-between font-semibold text-rose-300">
-                            <span>{safetyRefusal.status}</span>
-                            <button onClick={clearSafetyRefusal} className="text-gray-400 hover:text-white">
-                              <X className="h-3 w-3" />
-                            </button>
-                          </div>
-                          <p className="text-rose-100/90 leading-relaxed">{safetyRefusal.reason}</p>
-                          <div className="text-[10px] text-rose-300/75 pt-1 border-t border-rose-500/20">
-                            <div><span className="font-semibold">Regra:</span> {safetyRefusal.policy_rule}</div>
-                            <div><span className="font-semibold">Ref ID:</span> {safetyRefusal.request_id}</div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {codingSessionError && (
-                    <div className="rounded-md border border-amber-500/30 bg-amber-950/40 p-3 text-xs text-amber-200">
-                      <div className="flex items-start gap-2">
-                        <CircleAlert className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
-                        <div className="flex-1 space-y-1">
-                          <div className="flex items-center justify-between font-semibold text-amber-300">
-                            <span>Erro no Planeamento</span>
-                            <button onClick={clearCodingSessionError} className="text-gray-400 hover:text-white">
-                              <X className="h-3 w-3" />
-                            </button>
-                          </div>
-                          <p className="text-amber-100/90 leading-relaxed">{codingSessionError}</p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
 
                   {codingSession && (
                     <div className="space-y-3 border-t border-white/8 pt-3 text-xs">
@@ -1864,28 +1893,59 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                       <div className="flex h-12 w-12 items-center justify-center rounded-full border border-rose-500/30 bg-rose-950/30 text-rose-400">
                         <ShieldAlert className="h-6 w-6" />
                       </div>
-                      <h4 className="text-sm font-semibold text-rose-200">{safetyRefusal.status}</h4>
-                      <p className="max-w-md text-xs text-gray-400 leading-relaxed">{safetyRefusal.reason}</p>
-                      <div className="rounded border border-white/8 bg-black/30 px-3 py-2 text-[11px] font-mono text-gray-400">
-                        Política: {safetyRefusal.policy_rule} | Execuções Bloqueadas: 0 ferramentas / 0 ficheiros alterados
-                      </div>
+                      <h4 className="text-sm font-semibold text-rose-200">Alteração bloqueada por política de segurança</h4>
+                      <p className="max-w-md text-xs text-slate-300 leading-relaxed">{safetyRefusal.reason}</p>
+                      <details className="text-[11px] text-slate-400">
+                        <summary className="cursor-pointer hover:text-slate-200">Detalhes técnicos</summary>
+                        <div className="mt-1.5 rounded border border-slate-800 bg-[#080c12] px-3 py-2 font-mono">
+                          {safetyRefusal.status} · Política: {safetyRefusal.policy_rule} · Ref: {safetyRefusal.request_id}
+                        </div>
+                      </details>
+                      <button
+                        type="button"
+                        onClick={clearSafetyRefusal}
+                        className="rounded-md border border-slate-700 bg-[#0f1722] px-3 py-1 text-xs text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        Dispensar aviso
+                      </button>
                     </div>
-                  ) : codingSessionError ? (
+                  ) : codingSessionError ? (() => {
+                    const humanizedErr = humanizeCodingErrorMessage(codingSessionError);
+                    return (
                     <div className="flex h-full min-h-64 flex-col items-center justify-center gap-3 text-center p-6">
                       <div className="flex h-12 w-12 items-center justify-center rounded-full border border-amber-500/30 bg-amber-950/30 text-amber-400">
                         <CircleAlert className="h-6 w-6" />
                       </div>
                       <h4 className="text-sm font-semibold text-amber-200">Não foi possível criar o plano</h4>
-                      <p className="max-w-md text-xs text-gray-300 leading-relaxed">{codingSessionError}</p>
-                      <button
-                        onClick={() => createCodingSession(codingObjective)}
-                        className="mt-2 inline-flex items-center gap-2 rounded-md border border-cyan-400/30 bg-cyan-400/10 px-3 py-1.5 text-xs text-cyan-200 hover:bg-cyan-400/20"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        <span>Tentar novamente</span>
-                      </button>
+                      <p className="max-w-md text-xs text-slate-300 leading-relaxed">{humanizedErr.summary}</p>
+                      {humanizedErr.detail && (
+                        <details className="text-[11px] text-slate-400">
+                          <summary className="cursor-pointer hover:text-slate-200">Detalhes técnicos</summary>
+                          <div className="mt-1.5 rounded border border-slate-800 bg-[#080c12] px-3 py-1.5 font-mono">
+                            {humanizedErr.detail}
+                          </div>
+                        </details>
+                      )}
+                      <div className="mt-1 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={clearCodingSessionError}
+                          className="rounded-md border border-slate-700 bg-[#0f1722] px-3 py-1.5 text-xs text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          Limpar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => createCodingSession(codingObjective)}
+                          className="inline-flex items-center gap-2 rounded-md border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>Tentar novamente</span>
+                        </button>
+                      </div>
                     </div>
-                  ) : (
+                    );
+                  })() : (
                     <EmptyState icon={GitPullRequest} title="Nenhuma alteracao preparada." />
                   )
                 ) : (
@@ -1950,6 +2010,24 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
               <ObsidianVaultView
                 notes={notes}
                 currentNote={currentNote}
+                vaultStatus={obsidianVaultStatus}
+                isVaultLoading={isObsidianVaultLoading}
+                vaultActionError={obsidianVaultError}
+                onClearVaultError={clearObsidianVaultError}
+                onAssociateVault={associateObsidianVault}
+                onRemoveVault={removeObsidianVault}
+                ragStatus={obsidianRagStatus}
+                ragSearchResults={obsidianRagSearchResults}
+                isRagIndexing={isObsidianRagIndexing}
+                isRagSearching={isObsidianRagSearching}
+                ragError={obsidianRagError}
+                onClearRagError={clearObsidianRagError}
+                onRefreshRagStatus={getObsidianRagStatus}
+                onReindexVault={reindexObsidianVault}
+                onCancelRagReindex={cancelObsidianVaultReindex}
+                onSearchRag={searchObsidianRag}
+                pendingNoteToOpen={pendingVaultNoteRelPath}
+                onConsumePendingNote={consumePendingVaultNote}
                 vaultDiagnostics={vaultDiagnostics}
                 vaultImprovementQueue={vaultImprovementQueue}
                 noteQualityAudit={noteQualityAudit}
@@ -1976,14 +2054,14 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                 onDeleteRule={deleteRule}
                 onDeleteArchitecture={deleteArchitecture}
                 onDeleteDecision={deleteDecision}
-                initialSubTab={activeTab === 'rules' ? 'rules' : obsidianSubTabOverride}
+                initialSubTab={activeTab === 'rules' ? 'rules' : undefined}
                 studyDocuments={studyDocuments}
                 onOpenStudyDocument={(docId) => {
                   handleSwitchUnifiedDomain('study');
                   navigateToStudyTarget({ tab: 'reader', document_id: docId });
                 }}
                 onAskAssistant={(prompt) => {
-                  setContextAssistantOpen(true);
+                  setChatPanelOpen(true);
                   handleSendContextualPrompt(prompt);
                 }}
               />
@@ -2039,7 +2117,6 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                     openSpatialBoard('study', docId);
                   }
                 }}
-                onActiveTabChange={setStudyInternalTab}
                 notes={notes.map((n) => ({ filename: n }))}
                 isRecording={isRecordingLecture}
                 onStartRecording={startLectureRecording}
@@ -2069,7 +2146,8 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                     payload.content_base64,
                     payload.content_text,
                     payload.source_type,
-                    payload.file_path
+                    payload.file_path,
+                    payload.import_token
                   );
                 }}
                 onTranslate={async (text, docId) => {
@@ -2152,8 +2230,14 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
               <SentinelDashboard />
             </ViewFrame>
           )}
+
+          {activeTab === 'workflows' && (
+            <ViewFrame key="workflows" className="h-full">
+              <WorkflowStudioView />
+            </ViewFrame>
+          )}
             </AnimatePresence>
-            )}
+            </div>
           </div>
 
           {showOuterAssistant && (
@@ -2162,134 +2246,42 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                 direction="horizontal"
                 reverse
                 value={assistantWidth}
-                min={260}
-                max={520}
+                min={300}
+                max={640}
                 onChange={setAssistantWidth}
-                ariaLabel="Redimensionar assistente contextual"
+                ariaLabel="Redimensionar assistente JARVIS"
               />
               <aside
                 data-testid="contextual-jarvis-panel"
-                style={{ width: assistantWidth }}
-                className="flex shrink-0 flex-col border-l border-slate-800/80 bg-[#0b111a]"
+                style={{ width: assistantExpanded ? 680 : assistantWidth }}
+                className="flex shrink-0 flex-col border-l border-slate-800/80 bg-[#080c12] transition-[width] duration-150"
               >
-              <div className="flex h-10 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#0b1016] px-3">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Assistente Jarvis</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setContextAssistantOpen(false)}
-                  className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-white cursor-pointer"
-                  title="Fechar assistente"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <div className="border-b border-white/[0.06] px-3 py-2 text-[11px] text-zinc-400">
-                <div className="font-semibold text-zinc-200 truncate">
-                  {activeDomain === 'project'
-                    ? `Projeto: ${projectContext?.project_name || 'Workspace'}${selectedFile ? ` • ${selectedFile}` : ''}`
-                    : activeDomain === 'obsidian'
-                      ? `Obsidian${selectedNoteName ? ` • ${selectedNoteName}` : ` (${notes.length} notas)`}`
-                      : activeDomain === 'sentinel'
-                        ? `Sentinel • ${sentinelStatus?.posture || 'GOOD'}`
-                        : `Estudos • ${studyDocuments.length} materiais`}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {activeDomain === 'project' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleSendContextualPrompt('Explica a arquitetura e dependências principais deste projeto.')}
-                        className="rounded border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-300 hover:border-cyan-400/35 hover:text-cyan-200 cursor-pointer"
-                      >
-                        Explicar Arquitetura
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSendContextualPrompt('Revê o ficheiro atual e sugere melhorias de qualidade.')}
-                        className="rounded border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-300 hover:border-cyan-400/35 hover:text-cyan-200 cursor-pointer"
-                      >
-                        Rever Ficheiro
-                      </button>
-                    </>
-                  )}
-                  {activeDomain === 'obsidian' && (
-                    <button
-                      type="button"
-                      onClick={() => handleSendContextualPrompt('Analisa ligações conceptuais em falta no meu Obsidian Vault.')}
-                      className="rounded border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-300 hover:border-cyan-400/35 hover:text-cyan-200 cursor-pointer"
-                    >
-                      Mapear Ligações
-                    </button>
-                  )}
-                  {activeDomain === 'sentinel' && (
-                    <button
-                      type="button"
-                      onClick={() => handleSendContextualPrompt('Resume os eventos Sentinel mais recentes e riscos detetados.')}
-                      className="rounded border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-300 hover:border-cyan-400/35 hover:text-cyan-200 cursor-pointer"
-                    >
-                      Analisar Riscos
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
-                {chatMessages.slice(-8).map((msg, idx) => (
-                  <div
-                    key={msg.id || idx}
-                    className={`rounded-lg border p-2.5 leading-relaxed ${
-                      msg.sender === 'USER'
-                        ? 'ml-4 border-cyan-500/25 bg-cyan-950/20 text-cyan-100'
-                        : 'mr-2 border-white/[0.07] bg-[#0e141b] text-zinc-300'
-                    }`}
-                  >
-                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
-                      {msg.sender === 'USER' ? 'Tu' : 'Jarvis'}
-                    </div>
-                    <p className="whitespace-pre-wrap break-words">{msg.content}</p>
-                  </div>
-                ))}
-                {chatMessages.length === 0 && (
-                  <p className="py-6 text-center text-[11px] text-zinc-500">
-                    Faz uma pergunta contextual sobre o domínio ativo.
-                  </p>
-                )}
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleSendContextualPrompt();
-                }}
-                className="border-t border-white/[0.07] p-2.5"
-              >
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={assistantInput}
-                    onChange={(e) => setAssistantInput(e.target.value)}
-                    placeholder="Perguntar ao Jarvis neste contexto..."
-                    className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-cyan-400/40 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!assistantInput.trim()}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 cursor-pointer"
-                    title="Enviar"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </form>
-            </aside>
+                <UnifiedAssistantPanel
+                  contextSummary={assistantContextSummary}
+                  selectedAgentId={selectedAgentId}
+                  onSelectAgent={setSelectedAgentId}
+                  onQuickPrompt={(prompt, preferredAgent) => handleSendContextualPrompt(prompt, preferredAgent)}
+                  onClose={() => setChatPanelOpen(false)}
+                  onExpandChange={setAssistantExpanded}
+                />
+              </aside>
             </>
           )}
         </div>
       </div>
+
+      {/* Ollama Local AI Diagnostics Modal */}
+      <Modal
+        isOpen={ollamaModalOpen}
+        onClose={() => setOllamaModalOpen(false)}
+        title="Assistente IA Local (Ollama)"
+        maxWidth="max-w-lg"
+      >
+        <OllamaOnboardingPanel
+          onboarding={ollamaOnboarding}
+          onClose={() => setOllamaModalOpen(false)}
+        />
+      </Modal>
 
       {/* Create Project Modal */}
       <Modal

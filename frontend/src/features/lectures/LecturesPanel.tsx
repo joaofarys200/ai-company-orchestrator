@@ -67,7 +67,7 @@ export const LecturesPanel: React.FC = () => {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[#0a0f14] text-gray-200">
       {/* Top Configuration & Action Bar */}
-      <div className="border-b border-[#a1bebf]/15 bg-[#0f171d]/90 p-4 shadow-sm backdrop-blur">
+      <div className="border-b border-[#a1bebf]/15 bg-[#0f171d] p-4 shadow-sm">
         <form onSubmit={handleGenerate} className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <div className="flex h-9 w-9 items-center justify-center rounded-md bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">

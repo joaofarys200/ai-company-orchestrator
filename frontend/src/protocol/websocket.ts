@@ -126,6 +126,80 @@ export interface StudyUiContextPayload {
   session_id?: string | null;
 }
 
+export interface VaultRagSource {
+  note_title: string;
+  rel_path: string;
+  section_heading?: string;
+  excerpt: string;
+  score: number;
+  match_kind: string;
+  source_origin: string;
+  tags?: string[];
+  line_start?: number;
+  line_end?: number;
+}
+
+export interface WebSourceCitation {
+  title: string;
+  url: string;
+  domain: string;
+  excerpt: string;
+  published_at?: string | null;
+  provider: string;
+  fetched: boolean;
+}
+
+export interface WebPageConsultedItem {
+  url: string;
+  domain: string;
+  title: string;
+  status: 'fetching' | 'fetched' | 'failed' | 'cancelled' | string;
+  published_at?: string | null;
+  error?: string | null;
+}
+
+export interface WebResearchStatusPayload {
+  operation_id: string;
+  status: 'SEARCHING' | 'FETCHING_PAGES' | 'SYNTHESIZING' | 'COMPLETED' | 'CANCELLED' | 'FAILED' | 'IDLE' | string;
+  stage: string;
+  query?: string;
+  message?: string;
+  pages_consulted: WebPageConsultedItem[];
+  sources_count: number;
+  error?: string | null;
+  correlation_id?: string;
+  updated_at?: string;
+}
+
+export interface VaultRagStatusData {
+  vault_state: ObsidianVaultConnectionState;
+  vault_name: string | null;
+  display_location: string | null;
+  vault_key: string | null;
+  index_status: 'unconfigured' | 'not_indexed' | 'indexed' | 'stale' | 'error' | 'cancelled';
+  indexed_notes: number;
+  total_vault_notes: number;
+  indexed_chunks: number;
+  embedding_mode: string;
+  embedding_model?: string | null;
+  last_sync_ts?: number | null;
+  last_duration_ms?: number | null;
+  needs_reindex: boolean;
+  read_only: boolean;
+  error_message?: string | null;
+}
+
+export interface VaultRagSyncSummary {
+  ok: boolean;
+  cancelled: boolean;
+  added: number;
+  updated: number;
+  unchanged: number;
+  deleted: number;
+  skipped_invalid: number;
+  duration_ms: number;
+}
+
 export interface ChatMessage {
   id: string;
   sender: string;
@@ -135,6 +209,8 @@ export interface ChatMessage {
   timestamp: string;
   attachments?: ChatAttachment[];
   study_card?: StudyChatCard;
+  rag_sources?: VaultRagSource[];
+  web_sources?: WebSourceCitation[];
 }
 
 export interface KanbanCard {
@@ -742,6 +818,47 @@ export interface ChatProtocolMessage {
   content: string;
   audio?: string;
   study_card?: StudyChatCard;
+  rag_sources?: VaultRagSource[];
+  web_sources?: WebSourceCitation[];
+}
+
+export interface WebResearchStatusMessage {
+  type: 'web_research_status';
+  operation_id: string;
+  status: WebResearchStatusPayload['status'];
+  stage: string;
+  query?: string;
+  message?: string;
+  pages_consulted: WebPageConsultedItem[];
+  sources_count: number;
+  error?: string | null;
+  correlation_id?: string;
+  updated_at?: string;
+}
+
+export interface WebSearchResultMessage {
+  type: 'web_search_result';
+  operation_id: string;
+  query: string;
+  hits: WebSourceCitation[];
+  cancelled?: boolean;
+  error?: string;
+}
+
+export interface WebFetchPageResultMessage {
+  type: 'web_fetch_page_result';
+  ok: boolean;
+  url?: string;
+  error?: string;
+  page?: {
+    title: string;
+    url: string;
+    domain: string;
+    published_at?: string | null;
+    excerpt: string;
+    content_text: string;
+    injection_filtered?: boolean;
+  };
 }
 
 export interface StateMessage {
@@ -804,9 +921,29 @@ export interface CompleteMessage {
   result?: string;
 }
 
+export type ObsidianVaultConnectionState = 'unconfigured' | 'connected' | 'error';
+
+export interface ObsidianVaultStatus {
+  state: ObsidianVaultConnectionState;
+  configured: boolean;
+  source: string;
+  vault_name: string | null;
+  display_location: string | null;
+  notes_count: number;
+  error_code?: string | null;
+  error_message?: string | null;
+}
+
+export interface ObsidianVaultStatusMessage {
+  type: 'obsidian_vault_status';
+  status: ObsidianVaultStatus;
+  notes: string[];
+}
+
 export interface NotesListMessage {
   type: 'notes_list';
   notes: string[];
+  vault_state?: ObsidianVaultConnectionState;
 }
 
 export interface NoteContentMessage {
@@ -819,6 +956,22 @@ export interface NoteSavedMessage {
   type: 'note_saved';
   filename: string;
   result: string;
+}
+
+export interface ObsidianRagStatusResultMessage {
+  type: 'obsidian_rag_status_result';
+  status: VaultRagStatusData;
+  sync_summary?: VaultRagSyncSummary;
+  cancel_requested?: boolean;
+  error?: string;
+}
+
+export interface ObsidianRagSearchResultMessage {
+  type: 'obsidian_rag_search_result';
+  query: string;
+  hits: VaultRagSource[];
+  status: VaultRagStatusData;
+  latency_ms: number;
 }
 
 
@@ -1685,6 +1838,12 @@ export type NormalizedServerMessage =
   | ProjectStatusMessage
   | CompleteMessage
   | NotesListMessage
+  | ObsidianVaultStatusMessage
+  | ObsidianRagStatusResultMessage
+  | ObsidianRagSearchResultMessage
+  | WebResearchStatusMessage
+  | WebSearchResultMessage
+  | WebFetchPageResultMessage
   | NoteContentMessage
   | NoteSavedMessage
   | VaultDiagnosticsMessage
@@ -1730,7 +1889,7 @@ export type NormalizedServerMessage =
   | LectureStatusResponseMessage
   | LectureRecordingStartedMessage
   | LectureSynthesisCompletedMessage
-  | { type: 'lecture_status' | 'lecture_history' | 'lecture_started' | 'lecture_transcribing_started' | 'lecture_session_update' | 'lecture_audio_level'; [key: string]: unknown }
+  | { type: 'lecture_status' | 'lecture_history' | 'lecture_started' | 'lecture_transcribing_started' | 'lecture_session_update' | 'lecture_audio_level';[key: string]: unknown }
   | SentinelStatusMessage
   | SentinelAuditCompletedMessage
   | SentinelEventMessage
@@ -1758,8 +1917,8 @@ export type NormalizedServerMessage =
   | MissionUnderstandingMessage
   | MissionUnderstandingReviewAckMessage
   | MissionTimelineMessage
-  | { type: 'mission_predict_impact_result' | 'mission_predictions_result' | 'mission_checkpoint_created' | 'mission_checkpoint_restored' | 'mission_plan_status' | 'mission_collaboration_status_response' | 'mission_collaboration_arbitrate_response' | 'mission_swarm_status_response' | 'mission_swarm_reassign_response' | 'mission_federation_status_response' | 'mission_federation_scale_response' | 'mission_federation_rebalance_response' | 'mission_federation_switch_mode_response' | 'mission_architecture_evolution_status_result' | 'mission_architecture_evolution_observe_result' | 'mission_architecture_evolution_evaluate_result' | 'mission_self_modification_status_result' | 'mission_self_modification_execute_result' | 'mission_self_modification_rollback_result' | 'mission_multi_agent_coordination_status_result' | 'mission_multi_agent_intent_submit_result' | 'mission_multi_agent_arbitrate_result' | 'mission_multi_agent_schedule_result'; [key: string]: unknown }
-  | { type: 'IMPACT_APPLIED' | 'IMPACT_OUTCOME_RECORDED' | 'IMPACT_PREDICTION_REJECTED' | 'IMPACT_PREDICTION_STARTED' | 'IMPACT_PREDICTION_COMPLETED' | 'IMPACT_PREDICTION_STALE' | 'IMPACT_REVIEW_REQUIRED'; [key: string]: unknown }
+  | { type: 'mission_predict_impact_result' | 'mission_predictions_result' | 'mission_checkpoint_created' | 'mission_checkpoint_restored' | 'mission_plan_status' | 'mission_collaboration_status_response' | 'mission_collaboration_arbitrate_response' | 'mission_swarm_status_response' | 'mission_swarm_reassign_response' | 'mission_federation_status_response' | 'mission_federation_scale_response' | 'mission_federation_rebalance_response' | 'mission_federation_switch_mode_response' | 'mission_architecture_evolution_status_result' | 'mission_architecture_evolution_observe_result' | 'mission_architecture_evolution_evaluate_result' | 'mission_self_modification_status_result' | 'mission_self_modification_execute_result' | 'mission_self_modification_rollback_result' | 'mission_multi_agent_coordination_status_result' | 'mission_multi_agent_intent_submit_result' | 'mission_multi_agent_arbitrate_result' | 'mission_multi_agent_schedule_result';[key: string]: unknown }
+  | { type: 'IMPACT_APPLIED' | 'IMPACT_OUTCOME_RECORDED' | 'IMPACT_PREDICTION_REJECTED' | 'IMPACT_PREDICTION_STARTED' | 'IMPACT_PREDICTION_COMPLETED' | 'IMPACT_PREDICTION_STALE' | 'IMPACT_REVIEW_REQUIRED';[key: string]: unknown }
   | { type: 'study_documents_list'; documents: any[]; event?: string }
   | { type: 'study_document_ready'; document: any; event?: string }
   | { type: 'study_document_uploaded'; document: any; event?: string }
@@ -1769,13 +1928,13 @@ export type NormalizedServerMessage =
   | { type: 'study_note_added'; note: any; request_id?: string }
   | { type: 'study_highlight_added'; highlight: any; request_id?: string }
   | { type: 'study_quiz_ready'; quiz: any; document_id?: string; request_id?: string }
-  | { type: 'study_quiz_evaluated'; score: number; quiz_id?: string; request_id?: string; results?: any; evaluation?: any; [key: string]: any }
+  | { type: 'study_quiz_evaluated'; score: number; quiz_id?: string; request_id?: string; results?: any; evaluation?: any;[key: string]: any }
 
   | { type: 'study_flashcards_list'; flashcards: any[] }
   | { type: 'study_flashcard_updated'; flashcard: any }
   | { type: 'study_document_failed'; filename: string; error: string; request_id?: string }
   | { type: 'study_video_url_ingested'; document: any; request_id?: string }
-  | { type: 'study_contextual_assist_result'; document_id: string; request_id?: string; [key: string]: any }
+  | { type: 'study_contextual_assist_result'; document_id: string; request_id?: string;[key: string]: any }
   | { type: 'study_ask_paper_result'; document_id: string; answer: string; sources?: string[]; request_id?: string }
   | { type: 'study_document_file_result'; document_id: string; content_base64?: string; filename?: string; error?: string; request_id?: string }
   | { type: 'study_summary_ready'; document_id: string; mode?: string; summary: any; summaries?: any; request_id?: string }
@@ -1842,9 +2001,25 @@ export type ServerMessage = NormalizedServerMessage & { request_id?: string };
 export type ClientMessage =
   | { type: 'directive'; text: string; attachments?: ChatAttachment[]; study_context?: StudyUiContextPayload }
   | { type: 'select_template'; template: string }
-  | { type: 'toggle_voice'; active: boolean }
+  | { type: 'toggle_voice'; active: boolean; mode?: VoiceCaptureMode; language?: VoiceLanguage }
+  | { type: 'voice_set_mode'; mode: VoiceCaptureMode; language?: VoiceLanguage }
+  | { type: 'voice_set_language'; language: VoiceLanguage }
+  | { type: 'voice_cancel'; reason?: string }
+  | { type: 'voice_speak'; text: string; language?: VoiceLanguage; resume_listening?: boolean }
+  | { type: 'voice_stop_speaking' }
+  | { type: 'voice_resume_listening' }
+  | { type: 'voice_get_status' }
   | { type: 'run_project'; project_id?: string }
   | { type: 'stop_project' }
+  | { type: 'obsidian_get_vault_status' }
+  | { type: 'obsidian_remove_vault' }
+  | { type: 'obsidian_rag_status'; scan_disk?: boolean; request_id?: string }
+  | { type: 'obsidian_rag_reindex'; force?: boolean; request_id?: string }
+  | { type: 'obsidian_rag_cancel'; request_id?: string }
+  | { type: 'obsidian_rag_search'; query: string; limit?: number; request_id?: string }
+  | { type: 'web_search_query'; query: string; max_results?: number; operation_id?: string; request_id?: string }
+  | { type: 'web_fetch_page'; url: string; request_id?: string }
+  | { type: 'web_research_cancel'; operation_id?: string; request_id?: string }
   | { type: 'get_notes' }
   | { type: 'read_note'; filename: string }
   | { type: 'save_note'; filename: string; content: string }
@@ -1893,7 +2068,7 @@ export type ClientMessage =
   | { type: 'sentinel_rollback_action'; action_id: string; user?: string; session_id?: string }
   | { type: 'sentinel_get_shadow_telemetry' }
   | { type: 'sentinel_submit_review'; event_id: string; final_classification: string; reason?: string; operator?: string }
-  | { type: 'study_upload_document'; filename: string; title?: string; subject?: string; content_base64?: string; content_text?: string; source_type?: string; file_path?: string }
+  | { type: 'study_upload_document'; filename: string; title?: string; subject?: string; content_base64?: string; content_text?: string; source_type?: string; file_path?: string; import_token?: string }
   | { type: 'study_ingest_video_url'; url: string; title?: string; subject?: string; collection_id?: string; request_id?: string }
   | { type: 'study_list_documents' }
   | { type: 'study_get_document'; document_id: string }
@@ -2408,7 +2583,36 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
   switch (type) {
     case 'system':
       return { type, content: asString(raw.content) };
-    case 'chat':
+    case 'chat': {
+      const normalizedRagSources: VaultRagSource[] | undefined = Array.isArray(raw.rag_sources)
+        ? raw.rag_sources
+          .filter((item): item is Record<string, unknown> => isRecord(item) && Boolean(asString(item.rel_path)))
+          .map((item) => ({
+            note_title: asString(item.note_title, asString(item.rel_path)),
+            rel_path: asString(item.rel_path),
+            section_heading: item.section_heading ? asString(item.section_heading) : undefined,
+            excerpt: asString(item.excerpt),
+            score: asNumber(item.score, 0),
+            match_kind: asString(item.match_kind, 'hybrid'),
+            source_origin: asString(item.source_origin, 'vault_associado'),
+            tags: Array.isArray(item.tags) ? item.tags.map((t) => asString(t)).filter(Boolean) : undefined,
+            line_start: typeof item.line_start === 'number' ? item.line_start : undefined,
+            line_end: typeof item.line_end === 'number' ? item.line_end : undefined,
+          }))
+        : undefined;
+      const normalizedWebSources: WebSourceCitation[] | undefined = Array.isArray(raw.web_sources)
+        ? raw.web_sources
+          .filter((item): item is Record<string, unknown> => isRecord(item) && Boolean(asString(item.url)))
+          .map((item) => ({
+            title: asString(item.title, asString(item.url)),
+            url: asString(item.url),
+            domain: asString(item.domain),
+            excerpt: asString(item.excerpt),
+            published_at: item.published_at ? asString(item.published_at) : null,
+            provider: asString(item.provider, 'web'),
+            fetched: asBoolean(item.fetched),
+          }))
+        : undefined;
       return {
         type,
         sender: asString(raw.sender, 'SISTEMA'),
@@ -2460,7 +2664,138 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
     case 'complete':
       return { type, result: raw.result ? asString(raw.result) : undefined };
     case 'notes_list':
-      return { type, notes: asStringArray(raw.notes) };
+      return {
+        type,
+        notes: asStringArray(raw.notes),
+        vault_state:
+          raw.vault_state === 'unconfigured' ||
+            raw.vault_state === 'connected' ||
+            raw.vault_state === 'error'
+            ? raw.vault_state
+            : undefined,
+      };
+    case 'obsidian_rag_status_result': {
+      const s = isRecord(raw.status) ? raw.status : {};
+      const stateVal = s.vault_state;
+      const idxVal = s.index_status;
+      return {
+        type: 'obsidian_rag_status_result',
+        status: {
+          vault_state:
+            stateVal === 'connected' || stateVal === 'error' ? stateVal : 'unconfigured',
+          vault_name: s.vault_name ? asString(s.vault_name) : null,
+          display_location: s.display_location ? asString(s.display_location) : null,
+          vault_key: s.vault_key ? asString(s.vault_key) : null,
+          index_status:
+            idxVal === 'indexed' ||
+              idxVal === 'stale' ||
+              idxVal === 'not_indexed' ||
+              idxVal === 'error' ||
+              idxVal === 'cancelled'
+              ? idxVal
+              : 'unconfigured',
+          indexed_notes: asNumber(s.indexed_notes, 0),
+          total_vault_notes: asNumber(s.total_vault_notes, 0),
+          indexed_chunks: asNumber(s.indexed_chunks, 0),
+          embedding_mode: asString(s.embedding_mode, 'local_ngram_v1'),
+          embedding_model: s.embedding_model ? asString(s.embedding_model) : null,
+          last_sync_ts: typeof s.last_sync_ts === 'number' ? s.last_sync_ts : null,
+          last_duration_ms: typeof s.last_duration_ms === 'number' ? s.last_duration_ms : null,
+          needs_reindex: asBoolean(s.needs_reindex),
+          read_only: s.read_only !== false,
+          error_message: s.error_message ? asString(s.error_message) : null,
+        },
+        sync_summary: isRecord(raw.sync_summary)
+          ? {
+            ok: asBoolean(raw.sync_summary.ok),
+            cancelled: asBoolean(raw.sync_summary.cancelled),
+            added: asNumber(raw.sync_summary.added, 0),
+            updated: asNumber(raw.sync_summary.updated, 0),
+            unchanged: asNumber(raw.sync_summary.unchanged, 0),
+            deleted: asNumber(raw.sync_summary.deleted, 0),
+            skipped_invalid: asNumber(raw.sync_summary.skipped_invalid, 0),
+            duration_ms: asNumber(raw.sync_summary.duration_ms, 0),
+          }
+          : undefined,
+        cancel_requested: typeof raw.cancel_requested === 'boolean' ? raw.cancel_requested : undefined,
+        error: raw.error ? asString(raw.error) : undefined,
+      };
+    }
+    case 'obsidian_rag_search_result': {
+      const s = isRecord(raw.status) ? raw.status : {};
+      const hits: VaultRagSource[] = Array.isArray(raw.hits)
+        ? raw.hits
+          .filter((item): item is Record<string, unknown> => isRecord(item) && Boolean(asString(item.rel_path)))
+          .map((item) => ({
+            note_title: asString(item.note_title, asString(item.rel_path)),
+            rel_path: asString(item.rel_path),
+            section_heading: item.section_heading ? asString(item.section_heading) : undefined,
+            excerpt: asString(item.excerpt),
+            score: asNumber(item.score, 0),
+            match_kind: asString(item.match_kind, 'hybrid'),
+            source_origin: asString(item.source_origin, 'vault_associado'),
+            tags: Array.isArray(item.tags) ? item.tags.map((t) => asString(t)).filter(Boolean) : undefined,
+            line_start: typeof item.line_start === 'number' ? item.line_start : undefined,
+            line_end: typeof item.line_end === 'number' ? item.line_end : undefined,
+          }))
+        : [];
+      const stateVal = s.vault_state;
+      const idxVal = s.index_status;
+      return {
+        type: 'obsidian_rag_search_result',
+        query: asString(raw.query),
+        hits,
+        status: {
+          vault_state:
+            stateVal === 'connected' || stateVal === 'error' ? stateVal : 'unconfigured',
+          vault_name: s.vault_name ? asString(s.vault_name) : null,
+          display_location: s.display_location ? asString(s.display_location) : null,
+          vault_key: s.vault_key ? asString(s.vault_key) : null,
+          index_status:
+            idxVal === 'indexed' ||
+              idxVal === 'stale' ||
+              idxVal === 'not_indexed' ||
+              idxVal === 'error' ||
+              idxVal === 'cancelled'
+              ? idxVal
+              : 'unconfigured',
+          indexed_notes: asNumber(s.indexed_notes, 0),
+          total_vault_notes: asNumber(s.total_vault_notes, 0),
+          indexed_chunks: asNumber(s.indexed_chunks, 0),
+          embedding_mode: asString(s.embedding_mode, 'local_ngram_v1'),
+          embedding_model: s.embedding_model ? asString(s.embedding_model) : null,
+          last_sync_ts: typeof s.last_sync_ts === 'number' ? s.last_sync_ts : null,
+          last_duration_ms: typeof s.last_duration_ms === 'number' ? s.last_duration_ms : null,
+          needs_reindex: asBoolean(s.needs_reindex),
+          read_only: s.read_only !== false,
+          error_message: s.error_message ? asString(s.error_message) : null,
+        },
+        latency_ms: asNumber(raw.latency_ms, 0),
+      };
+    }
+    case 'obsidian_vault_status': {
+      const rawStatus = isRecord(raw.status) ? raw.status : {};
+      const rawState = asString(rawStatus.state, 'unconfigured');
+      const state: ObsidianVaultConnectionState =
+        rawState === 'connected' || rawState === 'error' ? rawState : 'unconfigured';
+      const notes = asStringArray(raw.notes);
+      return {
+        type: 'obsidian_vault_status',
+        notes,
+        status: {
+          state,
+          configured: asBoolean(rawStatus.configured, state !== 'unconfigured'),
+          source: asString(rawStatus.source, 'none'),
+          vault_name: typeof rawStatus.vault_name === 'string' ? rawStatus.vault_name : null,
+          display_location:
+            typeof rawStatus.display_location === 'string' ? rawStatus.display_location : null,
+          notes_count: asNumber(rawStatus.notes_count, notes.length),
+          error_code: typeof rawStatus.error_code === 'string' ? rawStatus.error_code : null,
+          error_message:
+            typeof rawStatus.error_message === 'string' ? rawStatus.error_message : null,
+        },
+      };
+    }
     case 'note_content':
       return { type, filename: asString(raw.filename), content: asString(raw.content) };
     case 'note_saved':
@@ -2485,25 +2820,25 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
         type: 'mission_event',
         event: isRecord(raw.event)
           ? {
-              event_id: asString(raw.event.event_id),
-              event_type: asString(raw.event.event_type),
-              mission_id: asString(raw.event.mission_id),
-              project_id: asString(raw.event.project_id),
-              execution_id: asString(raw.event.execution_id),
-              sequence: asNumber(raw.event.sequence),
-              timestamp: asNumber(raw.event.timestamp),
-              payload: isRecord(raw.event.payload) ? (raw.event.payload as Record<string, unknown>) : {},
-            }
+            event_id: asString(raw.event.event_id),
+            event_type: asString(raw.event.event_type),
+            mission_id: asString(raw.event.mission_id),
+            project_id: asString(raw.event.project_id),
+            execution_id: asString(raw.event.execution_id),
+            sequence: asNumber(raw.event.sequence),
+            timestamp: asNumber(raw.event.timestamp),
+            payload: isRecord(raw.event.payload) ? (raw.event.payload as Record<string, unknown>) : {},
+          }
           : {
-              event_id: '',
-              event_type: '',
-              mission_id: '',
-              project_id: '',
-              execution_id: '',
-              sequence: 0,
-              timestamp: Date.now(),
-              payload: {},
-            },
+            event_id: '',
+            event_type: '',
+            mission_id: '',
+            project_id: '',
+            execution_id: '',
+            sequence: 0,
+            timestamp: Date.now(),
+            payload: {},
+          },
       };
     case 'mission_deleted':
       return {
@@ -2622,47 +2957,47 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
         type,
         data: isRecord(raw.data)
           ? {
-              schema_version: asNumber((raw.data as Record<string, unknown>).schema_version, 1),
-              status: asString((raw.data as Record<string, unknown>).status, 'STOPPED') as 'RUNNING' | 'PAUSED' | 'STOPPED',
-              lifecycle_state: asString((raw.data as Record<string, unknown>).lifecycle_state, 'STOPPED') as 'STARTING' | 'BASELINE_RUNNING' | 'READY' | 'DEGRADED' | 'FAILED' | 'PAUSED' | 'STOPPED',
-              posture: asString((raw.data as Record<string, unknown>).posture, 'UNKNOWN') as 'GOOD' | 'MONITORING' | 'ATTENTION' | 'HIGH_RISK' | 'DEGRADED' | 'UNKNOWN',
-              is_baseline_ready: asBoolean((raw.data as Record<string, unknown>).is_baseline_ready),
-              degraded_reason: typeof (raw.data as Record<string, unknown>).degraded_reason === 'string' ? (raw.data as Record<string, unknown>).degraded_reason as string : null,
-              degraded_collectors: asStringArray((raw.data as Record<string, unknown>).degraded_collectors),
-              baseline_duration_seconds: asNumber((raw.data as Record<string, unknown>).baseline_duration_seconds, 0),
-              is_auditing_now: asBoolean((raw.data as Record<string, unknown>).is_auditing_now),
-              scan_interval_seconds: asNumber((raw.data as Record<string, unknown>).scan_interval_seconds, 60),
-              total_scans: asNumber((raw.data as Record<string, unknown>).total_scans, 0),
-              last_scan_time: asNumber((raw.data as Record<string, unknown>).last_scan_time, 0),
-              last_scan_duration_seconds: asNumber((raw.data as Record<string, unknown>).last_scan_duration_seconds, 0),
-              next_scan_in_seconds: asNumber((raw.data as Record<string, unknown>).next_scan_in_seconds, 0),
-              active_baseline_id: typeof (raw.data as Record<string, unknown>).active_baseline_id === 'string' ? (raw.data as Record<string, unknown>).active_baseline_id as string : null,
-              open_events_count: asNumber((raw.data as Record<string, unknown>).open_events_count, 0),
-              high_risk_events_count: asNumber((raw.data as Record<string, unknown>).high_risk_events_count, 0),
-              cpu_percent: asNumber((raw.data as Record<string, unknown>).cpu_percent, 0),
-              memory_mb: asNumber((raw.data as Record<string, unknown>).memory_mb, 0),
-            }
+            schema_version: asNumber((raw.data as Record<string, unknown>).schema_version, 1),
+            status: asString((raw.data as Record<string, unknown>).status, 'STOPPED') as 'RUNNING' | 'PAUSED' | 'STOPPED',
+            lifecycle_state: asString((raw.data as Record<string, unknown>).lifecycle_state, 'STOPPED') as 'STARTING' | 'BASELINE_RUNNING' | 'READY' | 'DEGRADED' | 'FAILED' | 'PAUSED' | 'STOPPED',
+            posture: asString((raw.data as Record<string, unknown>).posture, 'UNKNOWN') as 'GOOD' | 'MONITORING' | 'ATTENTION' | 'HIGH_RISK' | 'DEGRADED' | 'UNKNOWN',
+            is_baseline_ready: asBoolean((raw.data as Record<string, unknown>).is_baseline_ready),
+            degraded_reason: typeof (raw.data as Record<string, unknown>).degraded_reason === 'string' ? (raw.data as Record<string, unknown>).degraded_reason as string : null,
+            degraded_collectors: asStringArray((raw.data as Record<string, unknown>).degraded_collectors),
+            baseline_duration_seconds: asNumber((raw.data as Record<string, unknown>).baseline_duration_seconds, 0),
+            is_auditing_now: asBoolean((raw.data as Record<string, unknown>).is_auditing_now),
+            scan_interval_seconds: asNumber((raw.data as Record<string, unknown>).scan_interval_seconds, 60),
+            total_scans: asNumber((raw.data as Record<string, unknown>).total_scans, 0),
+            last_scan_time: asNumber((raw.data as Record<string, unknown>).last_scan_time, 0),
+            last_scan_duration_seconds: asNumber((raw.data as Record<string, unknown>).last_scan_duration_seconds, 0),
+            next_scan_in_seconds: asNumber((raw.data as Record<string, unknown>).next_scan_in_seconds, 0),
+            active_baseline_id: typeof (raw.data as Record<string, unknown>).active_baseline_id === 'string' ? (raw.data as Record<string, unknown>).active_baseline_id as string : null,
+            open_events_count: asNumber((raw.data as Record<string, unknown>).open_events_count, 0),
+            high_risk_events_count: asNumber((raw.data as Record<string, unknown>).high_risk_events_count, 0),
+            cpu_percent: asNumber((raw.data as Record<string, unknown>).cpu_percent, 0),
+            memory_mb: asNumber((raw.data as Record<string, unknown>).memory_mb, 0),
+          }
           : {
-              schema_version: 1,
-              status: 'STOPPED',
-              lifecycle_state: 'STOPPED',
-              posture: 'UNKNOWN',
-              is_baseline_ready: false,
-              degraded_reason: null,
-              degraded_collectors: [],
-              baseline_duration_seconds: 0,
-              is_auditing_now: false,
-              scan_interval_seconds: 60,
-              total_scans: 0,
-              last_scan_time: 0,
-              last_scan_duration_seconds: 0,
-              next_scan_in_seconds: 0,
-              active_baseline_id: null,
-              open_events_count: 0,
-              high_risk_events_count: 0,
-              cpu_percent: 0,
-              memory_mb: 0,
-            },
+            schema_version: 1,
+            status: 'STOPPED',
+            lifecycle_state: 'STOPPED',
+            posture: 'UNKNOWN',
+            is_baseline_ready: false,
+            degraded_reason: null,
+            degraded_collectors: [],
+            baseline_duration_seconds: 0,
+            is_auditing_now: false,
+            scan_interval_seconds: 60,
+            total_scans: 0,
+            last_scan_time: 0,
+            last_scan_duration_seconds: 0,
+            next_scan_in_seconds: 0,
+            active_baseline_id: null,
+            open_events_count: 0,
+            high_risk_events_count: 0,
+            cpu_percent: 0,
+            memory_mb: 0,
+          },
       };
     case 'sentinel_audit_completed':
       return { type, data: isRecord(raw.data) ? (raw.data as Record<string, unknown>) : {} };
@@ -3197,7 +3532,7 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
         message: asString(raw.message, asString(raw.error, 'Erro no módulo de estudo')),
         request_id: raw.request_id ? asString(raw.request_id) : undefined,
       };
-        case 'vault_diagnostics':
+    case 'vault_diagnostics':
       return {
         type: 'vault_diagnostics',
         diagnostics: (raw.diagnostics as VaultDiagnosticsData) || {
@@ -3325,25 +3660,25 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
         type: 'safety_refusal',
         data: isRecord(raw.data)
           ? {
-              is_allowed: asBoolean(raw.data.is_allowed, false),
-              status: asString(raw.data.status, 'REFUSED'),
-              category: asString(raw.data.category),
-              policy_rule: asString(raw.data.policy_rule),
-              reason: asString(raw.data.reason),
-              sanitized_intent: asString(raw.data.sanitized_intent),
-              request_id: asString(raw.data.request_id),
-              timestamp: asString(raw.data.timestamp),
-            }
+            is_allowed: asBoolean(raw.data.is_allowed, false),
+            status: asString(raw.data.status, 'REFUSED'),
+            category: asString(raw.data.category),
+            policy_rule: asString(raw.data.policy_rule),
+            reason: asString(raw.data.reason),
+            sanitized_intent: asString(raw.data.sanitized_intent),
+            request_id: asString(raw.data.request_id),
+            timestamp: asString(raw.data.timestamp),
+          }
           : {
-              is_allowed: false,
-              status: 'REFUSED',
-              category: '',
-              policy_rule: '',
-              reason: asString(raw.reason),
-              sanitized_intent: '',
-              request_id: '',
-              timestamp: '',
-            },
+            is_allowed: false,
+            status: 'REFUSED',
+            category: '',
+            policy_rule: '',
+            reason: asString(raw.reason),
+            sanitized_intent: '',
+            request_id: '',
+            timestamp: '',
+          },
       };
     case 'error':
       return {
@@ -3751,17 +4086,17 @@ export interface MissionControlRequirementData {
   desc: string;
   source: 'USER_REQUIREMENT' | 'SYSTEM_ASSUMPTION' | 'USER_INTENT_DELTA' | string;
   status:
-    | 'IDENTIFIED'
-    | 'PLANNED'
-    | 'IMPLEMENTED'
-    | 'VALIDATED'
-    | 'MODIFIED'
-    | 'SUPERSEDED'
-    | 'REMOVED'
-    | 'BLOCKED'
-    | 'REQUIRES_REVALIDATION'
-    | 'INFERRED'
-    | string;
+  | 'IDENTIFIED'
+  | 'PLANNED'
+  | 'IMPLEMENTED'
+  | 'VALIDATED'
+  | 'MODIFIED'
+  | 'SUPERSEDED'
+  | 'REMOVED'
+  | 'BLOCKED'
+  | 'REQUIRES_REVALIDATION'
+  | 'INFERRED'
+  | string;
   verification_status: 'VERIFIED' | 'INFERRED' | 'UNKNOWN' | string;
   rationale?: string;
 }

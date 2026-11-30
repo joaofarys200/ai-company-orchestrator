@@ -44,6 +44,7 @@ export const MissionHeader: React.FC<MissionHeaderProps> = ({
   children,
 }) => {
   const [scenarioMenuOpen, setScenarioMenuOpen] = useState(false);
+  const [showSimulator, setShowSimulator] = useState(false);
 
   const getStatusBadge = (status: MissionControlStatus) => {
     switch (status) {
@@ -98,7 +99,7 @@ export const MissionHeader: React.FC<MissionHeaderProps> = ({
         );
       case 'AWAITING_HUMAN_APPROVAL':
         return (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/15 px-2.5 py-0.5 text-xs font-medium text-amber-200 shadow-sm animate-pulse">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/15 px-2.5 py-0.5 text-xs font-medium text-amber-200 shadow-sm">
             <Lock className="h-3 w-3 text-amber-400" />
             É necessária uma autorização
           </span>
@@ -141,20 +142,26 @@ export const MissionHeader: React.FC<MissionHeaderProps> = ({
           <span className="font-mono text-[10px] text-gray-500">{missionState.mission_id}</span>
         </div>
 
-        {/* Subtle Demo Scenario Picker */}
+        {/* Opt-in Developer Scenario Simulator (hidden cleanly behind toggle) */}
         <div className="relative flex items-center gap-2">
-          <span className="inline-flex items-center gap-1 rounded bg-white/[0.04] px-1.5 py-0.5 text-[11px] font-medium text-gray-400 border border-white/5">
-            <Sparkles className="h-3 w-3 text-cyan-300" />
-            <span>Simulador de Cenários:</span>
-          </span>
+          <button
+            type="button"
+            onClick={() => setShowSimulator((v) => !v)}
+            className="inline-flex items-center gap-1 rounded border border-slate-800 bg-[#0f1722] px-2 py-0.5 text-[10px] font-medium text-slate-400 hover:text-slate-200 cursor-pointer"
+            title="Alternar cenários de teste"
+          >
+            <Sparkles className="h-3 w-3 text-sky-400" />
+            <span>{showSimulator ? 'Ocultar cenários' : 'Simulação'}</span>
+          </button>
 
+          {showSimulator && (
           <div className="relative">
             <button
               onClick={() => setScenarioMenuOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.03] px-2 py-1 text-xs font-medium text-gray-300 transition-colors hover:border-white/20 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#0f1722] px-2 py-1 text-xs font-medium text-slate-300 transition-colors hover:text-white cursor-pointer"
             >
               <span>{currentScenario?.label.split(':')[0] || 'Cenário'}</span>
-              <ChevronDown className={`h-3 w-3 text-gray-400 transition-transform ${scenarioMenuOpen ? 'rotate-180' : ''}`} />
+              <ChevronDown className={`h-3 w-3 text-slate-400 transition-transform ${scenarioMenuOpen ? 'rotate-180' : ''}`} />
             </button>
 
             {scenarioMenuOpen && (
@@ -165,9 +172,9 @@ export const MissionHeader: React.FC<MissionHeaderProps> = ({
                   onClick={() => setScenarioMenuOpen(false)}
                   className="fixed inset-0 z-30 cursor-default"
                 />
-                <div className="absolute right-0 top-8 z-40 w-64 rounded-md border border-white/10 bg-[#0c1318] p-1.5 shadow-2xl space-y-0.5">
-                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-gray-500 border-b border-white/5 mb-1">
-                    Selecionar Modo Autónomo
+                <div className="absolute right-0 top-8 z-40 w-64 rounded-md border border-slate-700 bg-[#0b111a] p-1.5 shadow-2xl space-y-0.5">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 border-b border-slate-800 mb-1">
+                    Selecionar Modo de Demonstração
                   </div>
                   {scenarios.map((sc) => {
                     const isSelected = selectedScenario === sc.key;
@@ -178,14 +185,14 @@ export const MissionHeader: React.FC<MissionHeaderProps> = ({
                           onSelectScenario(sc.key);
                           setScenarioMenuOpen(false);
                         }}
-                        className={`w-full rounded px-2.5 py-1.5 text-left text-xs transition-colors flex items-center justify-between ${
+                        className={`w-full rounded px-2.5 py-1.5 text-left text-xs transition-colors flex items-center justify-between cursor-pointer ${
                           isSelected
-                            ? 'bg-cyan-500/15 text-cyan-200 font-semibold'
-                            : 'text-gray-300 hover:bg-white/[0.06] hover:text-white'
+                            ? 'bg-sky-500/15 text-sky-200 font-semibold'
+                            : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                         }`}
                       >
                         <span className="truncate">{sc.label.split(':')[0]}</span>
-                        <span className="text-[10px] text-gray-500 uppercase shrink-0">{sc.badge}</span>
+                        <span className="text-[10px] text-slate-500 uppercase shrink-0">{sc.badge}</span>
                       </button>
                     );
                   })}
@@ -193,6 +200,7 @@ export const MissionHeader: React.FC<MissionHeaderProps> = ({
               </>
             )}
           </div>
+          )}
         </div>
       </div>
 

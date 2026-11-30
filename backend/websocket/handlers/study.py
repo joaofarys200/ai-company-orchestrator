@@ -604,6 +604,7 @@ class StudyWebSocketHandler:
             else:
                 # Verificar se file_path foi passado e se reside estritamente nas raízes permitidas
                 file_path = message.get("file_path")
+                staged_cleanup_path: Path | None = None
                 if file_path:
                     cand = Path(file_path)
                     if not cand.is_absolute():
@@ -614,15 +615,26 @@ class StudyWebSocketHandler:
                         )
                     if not cand.is_file():
                         raise FileNotFoundError(f"Ficheiro não encontrado: {file_path}")
-                    doc = await asyncio.to_thread(
-                        self.study_service.ingest_document,
-                        str(cand.resolve()),
-                        clean_filename,
-                        subject=subject,
-                        source_type=source_type,
-                        custom_title=custom_title,
-                        progress_callback=on_progress,
-                    )
+                    imports_root = Path(self.study_service.storage_dir) / "imports"
+                    if is_path_within_roots(cand, [imports_root]):
+                        staged_cleanup_path = cand.resolve()
+
+                    try:
+                        doc = await asyncio.to_thread(
+                            self.study_service.ingest_document,
+                            str(cand.resolve()),
+                            clean_filename,
+                            subject=subject,
+                            source_type=source_type,
+                            custom_title=custom_title,
+                            progress_callback=on_progress,
+                        )
+                    finally:
+                        if staged_cleanup_path is not None:
+                            try:
+                                staged_cleanup_path.unlink(missing_ok=True)
+                            except OSError:
+                                pass
                 else:
                     raise ValueError("Conteúdo do documento não fornecido (content_base64, content_text ou file_path).")
 

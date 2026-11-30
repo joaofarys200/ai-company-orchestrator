@@ -154,6 +154,13 @@ SERVER_MESSAGE_TYPES = {
     # Phase 7 — JARVIS Study Integration
     "study_operation_status",
     "study_navigate",
+    # Phase 2 — Action Bus state events
+    "action_status",
+    "action_operations_list",
+    "action_cancel_result",
+    # Phase 6 — Multi-Module Orchestration & Computer Agent live events
+    "orchestration_status",
+    "computer_context_updated",
     "sentinel_status",
     "sentinel_audit_completed",
     "sentinel_event",
@@ -388,6 +395,17 @@ SERVER_MESSAGE_TYPES = {
     "mission_task_completion_status_result",
     "mission_test_synthesis_generate_result",
     "mission_test_synthesis_status_result",
+    # Phase 3A — Obsidian Intelligence (RAG & Vault Config)
+    "obsidian_vault_status",
+    "obsidian_rag_status_result",
+    "obsidian_rag_search_result",
+    # Study Document / Flashcard incremental updates
+    "study_document_uploaded",
+    "study_flashcard_updated",
+    # Phase 3B — Web Intelligence
+    "web_research_status",
+    "web_search_result",
+    "web_fetch_page_result",
 }
 
 
@@ -395,6 +413,13 @@ CLIENT_MESSAGE_TYPES = {
     "directive",
     "select_template",
     "toggle_voice",
+    "voice_set_mode",
+    "voice_set_language",
+    "voice_cancel",
+    "voice_speak",
+    "voice_stop_speaking",
+    "voice_resume_listening",
+    "voice_get_status",
     "run_project",
     "stop_project",
     "get_notes",
@@ -693,6 +718,17 @@ CLIENT_MESSAGE_TYPES = {
     "mission_task_completion_status",
     "mission_test_synthesis_generate",
     "mission_test_synthesis_status",
+    # Phase 3A — Obsidian Intelligence (RAG & Vault Config)
+    "obsidian_get_vault_status",
+    "obsidian_remove_vault",
+    "obsidian_rag_status",
+    "obsidian_rag_reindex",
+    "obsidian_rag_cancel",
+    "obsidian_rag_search",
+    # Phase 3B — Web Intelligence
+    "web_search_query",
+    "web_fetch_page",
+    "web_research_cancel",
 }
 
 MISSION_CLIENT_REQUIRED_FIELDS = {
@@ -1030,6 +1066,12 @@ def _normalize_ws_payload(message: Mapping[str, Any]) -> dict[str, Any]:
             normalized["audio"] = _as_str(message.get("audio"))
         if isinstance(message.get("study_card"), dict):
             normalized["study_card"] = dict(message["study_card"])
+        norm_rag = _normalize_rag_sources(message.get("rag_sources"))
+        if norm_rag:
+            normalized["rag_sources"] = norm_rag
+        norm_web = _normalize_web_sources(message.get("web_sources"))
+        if norm_web:
+            normalized["web_sources"] = norm_web
         return normalized
 
     if message_type == "study_operation_status":
@@ -1038,6 +1080,50 @@ def _normalize_ws_payload(message: Mapping[str, Any]) -> dict[str, Any]:
             "type": "study_operation_status",
             "operation": dict(op) if isinstance(op, dict) else {},
         }
+
+    if message_type == "action_status":
+        normalized_act: dict[str, Any] = {
+            "type": "action_status",
+            "request_id": _as_str(message.get("request_id")),
+            "action": _as_str(message.get("action")),
+            "state": _as_str(message.get("state"), "UNKNOWN"),
+        }
+        for opt_k in ("target_role", "caller_role", "operation_id", "timestamp", "stage", "message", "source_role"):
+            if message.get(opt_k) is not None:
+                normalized_act[opt_k] = _as_str(message.get(opt_k))
+        if isinstance(message.get("hop_count"), int):
+            normalized_act["hop_count"] = message["hop_count"]
+        if isinstance(message.get("error"), dict):
+            normalized_act["error"] = dict(message["error"])
+        if "result" in message and message.get("result") is not None:
+            normalized_act["result"] = message["result"]
+        return normalized_act
+
+    if message_type == "orchestration_status":
+        out_orch: dict[str, Any] = {
+            "type": "orchestration_status",
+            "run_id": _as_str(message.get("run_id")),
+            "status": _as_str(message.get("status"), "PLANNED"),
+        }
+        if message.get("operation_id") is not None:
+            out_orch["operation_id"] = _as_str(message.get("operation_id"))
+        if isinstance(message.get("progress_percentage"), (int, float)):
+            out_orch["progress_percentage"] = int(message["progress_percentage"])
+        if isinstance(message.get("run"), dict):
+            out_orch["run"] = dict(message["run"])
+        if message.get("timestamp") is not None:
+            out_orch["timestamp"] = _as_str(message.get("timestamp"))
+        return out_orch
+
+    if message_type == "computer_context_updated":
+        ctx_obj = message.get("context")
+        out_ctx: dict[str, Any] = {
+            "type": "computer_context_updated",
+            "context": dict(ctx_obj) if isinstance(ctx_obj, dict) else {},
+        }
+        if message.get("timestamp") is not None:
+            out_ctx["timestamp"] = _as_str(message.get("timestamp"))
+        return out_ctx
 
     if message_type == "study_navigate":
         nav = message.get("navigation")
@@ -1050,9 +1136,38 @@ def _normalize_ws_payload(message: Mapping[str, Any]) -> dict[str, Any]:
         return {"type": "state", "value": _as_str(message.get("value"), "idle")}
 
     if message_type == "voice_status":
-        normalized = {"type": "voice_status", "status": _as_str(message.get("status"), "offline")}
-        if message.get("text") is not None:
-            normalized["text"] = _as_str(message.get("text"))
+        normalized: dict[str, Any] = {
+            "type": "voice_status",
+            "status": _as_str(message.get("status"), "offline"),
+        }
+        for opt_str in (
+            "text",
+            "engine",
+            "mode",
+            "language",
+            "detected_language",
+            "model",
+            "vad_backend",
+            "capture_backend",
+            "tts_backend",
+            "device_name",
+            "error_code",
+            "error",
+        ):
+            if message.get(opt_str) is not None:
+                normalized[opt_str] = _as_str(message.get(opt_str))
+        for opt_bool in (
+            "tts_available",
+            "auto_send",
+            "hands_free",
+            "speaking",
+            "interrupted",
+            "session_resumable",
+        ):
+            if message.get(opt_bool) is not None:
+                normalized[opt_bool] = bool(message.get(opt_bool))
+        if isinstance(message.get("level"), (int, float)):
+            normalized["level"] = float(message["level"])
         return normalized
 
     if message_type == "file":
@@ -1231,18 +1346,77 @@ def system_message(content: Any) -> dict[str, Any]:
     return normalize_ws_message({"type": "system", "content": content})
 
 
+def _normalize_rag_sources(raw_sources: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_sources, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_sources[:8]:
+        if not isinstance(item, dict):
+            continue
+        rel_path = _as_str(item.get("rel_path"))
+        if not rel_path:
+            continue
+        out.append(
+            {
+                "note_title": _as_str(item.get("note_title"), rel_path),
+                "rel_path": rel_path,
+                "section_heading": _as_str(item.get("section_heading")),
+                "excerpt": _as_str(item.get("excerpt")),
+                "score": float(item.get("score") or 0.0),
+                "match_kind": _as_str(item.get("match_kind"), "hybrid"),
+                "source_origin": _as_str(item.get("source_origin"), "vault_associado"),
+                "tags": [str(t) for t in (item.get("tags") or [])[:6] if isinstance(t, (str, int, float))],
+                "line_start": int(item.get("line_start") or 1),
+                "line_end": int(item.get("line_end") or 1),
+            }
+        )
+    return out
+
+
+def _normalize_web_sources(raw_sources: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_sources, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_sources[:10]:
+        if not isinstance(item, dict):
+            continue
+        url = _as_str(item.get("url"))
+        if not url:
+            continue
+        out.append(
+            {
+                "title": _as_str(item.get("title"), url),
+                "url": url,
+                "domain": _as_str(item.get("domain")),
+                "excerpt": _as_str(item.get("excerpt")),
+                "published_at": _as_str(item.get("published_at")) or None,
+                "provider": _as_str(item.get("provider"), "web"),
+                "fetched": bool(item.get("fetched", False)),
+            }
+        )
+    return out
+
+
 def chat_message(
     sender: Any,
     role: Any,
     content: Any,
     audio: Any = None,
     study_card: Any = None,
+    rag_sources: Any = None,
+    web_sources: Any = None,
 ) -> dict[str, Any]:
     message: dict[str, Any] = {"type": "chat", "sender": sender, "role": role, "content": content}
     if audio:
         message["audio"] = audio
     if isinstance(study_card, dict):
         message["study_card"] = dict(study_card)
+    norm_sources = _normalize_rag_sources(rag_sources)
+    if norm_sources:
+        message["rag_sources"] = norm_sources
+    norm_web = _normalize_web_sources(web_sources)
+    if norm_web:
+        message["web_sources"] = norm_web
     return normalize_ws_message(message)
 
 

@@ -51,80 +51,111 @@ def obsidian_path_looks_like_code_artifact(filename: str) -> bool:
     return bool(CODE_ARTIFACT_NOTE_RE.search(leaf))
 
 
+# --- is_external_vault_read_only ---
+def is_external_vault_read_only() -> bool:
+    """Checks if an external Obsidian Vault is bound in read-only mode (env flag or SQLite app_settings)."""
+    if os.getenv("JARVIS_EXTERNAL_VAULT_READ_ONLY", "").strip() == "1":
+        return True
+    db_path = os.getenv("JARVIS_CANONICAL_DB_PATH", "").strip()
+    if db_path and os.path.isfile(db_path):
+        import sqlite3
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+            try:
+                has_tbl = conn.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
+                ).fetchone()
+                if has_tbl and has_tbl[0]:
+                    row = conn.execute(
+                        "SELECT value FROM app_settings WHERE key = 'obsidian.vault_path'"
+                    ).fetchone()
+                    if row and isinstance(row[0], str) and row[0].strip():
+                        return True
+            finally:
+                conn.close()
+        except Exception:
+            # Fail closed on DB inspection error when DB file is present
+            return True
+    return False
+
+
+# --- path_is_inside_configured_vault ---
+def path_is_inside_configured_vault(candidate_path: str | Path) -> bool:
+    """Checks if a path resolves inside the external configured Obsidian Vault (SQLite app_settings)."""
+    db_path = os.getenv("JARVIS_CANONICAL_DB_PATH", "").strip()
+    configured_raw = ""
+    if db_path and os.path.isfile(db_path):
+        import sqlite3
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+            try:
+                has_tbl = conn.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
+                ).fetchone()
+                if has_tbl and has_tbl[0]:
+                    row = conn.execute(
+                        "SELECT value FROM app_settings WHERE key = 'obsidian.vault_path'"
+                    ).fetchone()
+                    if row and isinstance(row[0], str):
+                        configured_raw = row[0].strip()
+            finally:
+                conn.close()
+        except Exception:
+            return True
+    if not configured_raw:
+        configured_raw = os.getenv("OBSIDIAN_VAULT_PATH", "").strip()
+    if not configured_raw:
+        return False
+    try:
+        vault_real = os.path.realpath(os.path.abspath(configured_raw))
+        cand_real = os.path.realpath(os.path.abspath(os.fspath(candidate_path)))
+        return os.path.commonpath([vault_real, cand_real]) == vault_real
+    except Exception:
+        return True
+
+
 # --- get_obsidian_vault_path ---
 def get_obsidian_vault_path() -> str:
+    """Resolve active Obsidian Vault: canonical DB app_settings first, then env var, then internal fallback."""
+    from services.obsidian_rag_service import (
+        OBSIDIAN_VAULT_SETTING_KEY,
+        _read_app_setting_readonly,
+        is_symlink_or_junction,
+    )
+
+    configured_db = _read_app_setting_readonly(OBSIDIAN_VAULT_SETTING_KEY)
+    if configured_db:
+        candidate = os.path.abspath(os.path.expanduser(configured_db))
+        if not os.path.isdir(candidate) or is_symlink_or_junction(candidate):
+            raise FileNotFoundError(
+                f"Vault do Obsidian configurado indisponível ou inválido: {candidate}"
+            )
+        return os.path.realpath(candidate)
+
     vault_path = os.getenv("OBSIDIAN_VAULT_PATH", "").strip()
     if not vault_path:
         vault_path = os.path.join(BASE_DIR, "obsidian_vault")
+        vault_path = os.path.abspath(vault_path)
+        if not is_external_vault_read_only():
+            os.makedirs(vault_path, exist_ok=True)
     else:
         vault_path = os.path.abspath(vault_path)
-    os.makedirs(vault_path, exist_ok=True)
     return vault_path
 
 
 # --- buscar_contexto_obsidian ---
 def buscar_contexto_obsidian(prompt: str) -> str:
     """
-    RAG Automático do Obsidian — analisa o prompt, pesquisa no vault local e
-    retorna o conteúdo das 2 notas mais relevantes.
+    RAG Automático do Obsidian — analisa o prompt, pesquisa no Vault ativo via
+    ObsidianRagService (FTS5 BM25 + vetores + grafo [[wikilinks]]) e devolve excertos citáveis.
     """
     try:
-        vault_path = get_obsidian_vault_path()
-        if not os.path.exists(vault_path):
-            return ""
-            
-        # Extrair palavras-chave simples
-        palavras = [w.strip().lower() for w in re.findall(r"\w+", prompt) if len(w.strip()) > 3]
-        if not palavras:
-            return ""
-            
-        scores = []
-        for root, _, files in os.walk(vault_path):
-            # Ignorar diretórios internos do Obsidian
-            if ".obsidian" in root:
-                continue
-            for f in files:
-                if f.lower().endswith(".md"):
-                    full_path = os.path.join(root, f)
-                    rel_path = os.path.relpath(full_path, vault_path).replace("\\", "/")
-                    
-                    score = 0
-                    # 1. Pontuação pelo nome do ficheiro (peso maior)
-                    nome_f = f.lower()
-                    for p in palavras:
-                        if p in nome_f:
-                            score += 10
-                            
-                    # 2. Pontuação pelo conteúdo
-                    try:
-                        with open(full_path, "r", encoding="utf-8", errors="ignore") as file_obj:
-                            content = file_obj.read()
-                        content_lower = content.lower()
-                        for p in palavras:
-                            # Contar ocorrências
-                            score += content_lower.count(p)
-                    except Exception:
-                        content = ""
-                        
-                    if score > 0:
-                        scores.append((score, rel_path, content))
-                        
-        if not scores:
-            return ""
-            
-        # Ordenar por pontuação descendente e tirar as 2 melhores notas
-        scores.sort(key=lambda x: x[0], reverse=True)
-        melhores = scores[:2]
-        
-        context_parts = ["\n## Contexto Local do Obsidian (RAG)"]
-        context_parts.append("Ficheiros relevantes encontrados no teu cofre do Obsidian:")
-        for score, path, content in melhores:
-            # Limitar conteúdo a ~3000 caracteres para evitar estourar limites de contexto
-            if len(content) > 3000:
-                content = content[:3000] + "\n... [Restante conteúdo omitido para poupar tokens] ..."
-            context_parts.append(f"### Nota: `{path}` (Score: {score})\n```markdown\n{content}\n```\n")
-            
-        return "\n".join(context_parts)
+        from services.obsidian_rag_service import get_obsidian_rag_service
+
+        rag_result = get_obsidian_rag_service().retrieve_for_chat(prompt)
+        if rag_result.relevant and rag_result.formatted_context:
+            return rag_result.formatted_context
+        return ""
     except Exception as e:
         print(f"[RAG Obsidian] Erro ao buscar contexto: {e}")
         return ""
@@ -189,6 +220,11 @@ async def run_obsidian_write_note(filename: str, content: str) -> str:
     loop = asyncio.get_running_loop()
     def write_note():
         try:
+            if is_external_vault_read_only():
+                return (
+                    "[VAULT_READ_ONLY] Erro ao escrever nota: O Vault externo do Obsidian "
+                    "está associado em modo estritamente só de leitura."
+                )
             if not filename or not str(filename).strip():
                 return "Erro ao escrever nota: filename em falta."
             if content is None:
@@ -216,68 +252,34 @@ async def run_obsidian_write_note(filename: str, content: str) -> str:
 # --- run_obsidian_search_notes ---
 async def run_obsidian_search_notes(query: str) -> str:
     loop = asyncio.get_running_loop()
+
     def search_notes():
         try:
-            vault_path = get_obsidian_vault_path()
-            results = []
-            query_lower = query.lower().strip()
-            keywords = [w.strip().lower() for w in re.findall(r"[\w\-]+", query) if len(w.strip()) > 2]
-            if not keywords and not query_lower:
+            from services.obsidian_rag_service import get_obsidian_rag_service, resolve_active_vault_state
+
+            clean_query = (query or "").strip()
+            if not clean_query:
                 return "Pesquisa vazia."
-
-            scored_matches = []
-            for root, _, files in os.walk(vault_path):
-                if ".obsidian" in root:
-                    continue
-                for f in files:
-                    if f.lower().endswith(".md"):
-                        full_path = os.path.join(root, f)
-                        rel_path = os.path.relpath(full_path, vault_path).replace("\\", "/")
-                        rel_lower = rel_path.lower()
-                        
-                        score = 0
-                        snippet = ""
-
-                        try:
-                            with open(full_path, "r", encoding="utf-8", errors="ignore") as file_obj:
-                                content = file_obj.read()
-                        except Exception:
-                            content = ""
-
-                        content_lower = content.lower()
-
-                        # Exact full query match
-                        if query_lower in rel_lower:
-                            score += 100
-                            snippet = "[Correspondência exata no nome do ficheiro]"
-                        elif query_lower in content_lower:
-                            score += 80
-                            idx = content_lower.find(query_lower)
-                            start = max(0, idx - 40)
-                            end = min(len(content), idx + len(query) + 40)
-                            snippet = "..." + content[start:end].replace("\n", " ") + "..."
-
-                        # Keyword token matches
-                        for kw in keywords:
-                            if kw in rel_lower:
-                                score += 20
-                            if kw in content_lower:
-                                score += min(content_lower.count(kw), 10)
-                                if not snippet:
-                                    idx = content_lower.find(kw)
-                                    start = max(0, idx - 40)
-                                    end = min(len(content), idx + len(kw) + 60)
-                                    snippet = "..." + content[start:end].replace("\n", " ") + "..."
-
-                        if score > 0:
-                            scored_matches.append((score, rel_path, snippet or "[Conteúdo relevante]"))
-
-            scored_matches.sort(key=lambda x: x[0], reverse=True)
-            for score, rel_path, snip in scored_matches[:10]:
-                results.append(f"- **{rel_path}** (Score {score}): {snip}")
-
-            return "\n".join(results) if results else f"Nenhuma nota correspondente a '{query}' encontrada."
+            active_state = resolve_active_vault_state()
+            override = active_state.canonical_root if active_state.state == "connected" else get_obsidian_vault_path()
+            search_out = get_obsidian_rag_service().search(
+                clean_query,
+                limit=10,
+                vault_path_override=override,
+                auto_sync=True,
+                min_score=0.05,
+            )
+            hits = search_out.get("hits") or []
+            if not hits:
+                return f"Nenhuma nota correspondente a '{query}' encontrada."
+            lines = []
+            for h in hits:
+                lines.append(
+                    f"- **{h.rel_path}** ({h.section_heading}, score {h.score:.2f}, modo {h.match_kind}): {h.excerpt}"
+                )
+            return "\n".join(lines)
         except Exception as e:
             return f"Erro ao pesquisar notas: {str(e)}"
+
     return await loop.run_in_executor(None, search_notes)
 

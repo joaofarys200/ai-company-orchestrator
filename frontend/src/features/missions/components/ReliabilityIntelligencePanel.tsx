@@ -56,7 +56,7 @@ export const ReliabilityIntelligencePanel: React.FC<ReliabilityIntelligencePanel
   return (
     <div className="flex flex-col h-full bg-slate-950 text-slate-100 rounded-lg overflow-hidden border border-slate-800 shadow-2xl">
       {/* Top Banner Header */}
-      <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-900/80 backdrop-blur">
+      <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-[#0b111a]">
         <div className="flex items-center space-x-3">
           <div className="p-2 bg-indigo-500/10 rounded-lg border border-indigo-500/20 text-indigo-400">
             <Sparkles className="w-5 h-5 animate-pulse" />

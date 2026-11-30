@@ -280,7 +280,7 @@ export const SemanticGraphPanel: React.FC<SemanticGraphPanelProps> = () => {
       {/* 1. ARCHITECTURE BRIDGE VIEW */}
       {activeSubTab === 'architecture' && (
         <div className="space-y-6" data-testid="architecture-bridge-view">
-          <div className="rounded-xl border border-[#a1bebf]/15 bg-[#0b1417]/80 p-5 backdrop-blur">
+          <div className="rounded-xl border border-[#a1bebf]/15 bg-[#0b1417] p-5">
             <h3 className="mb-2 text-sm font-bold text-gray-200 flex items-center gap-2">
               <Layers className="h-4 w-4 text-cyan-400" />
               Hierarquia Semântica Formal (Language-Agnostic → Implementação Concreta)

@@ -1,7 +1,8 @@
 import React from 'react';
 import { useAppSession } from '../../context/AppSessionContext';
 import { motion, AnimatePresence } from 'framer-motion';
-import { BookOpen, Database, Sparkles, ShieldAlert, PenTool, X } from 'lucide-react';
+import { BookOpen, Bot, Database, Sparkles, ShieldAlert, PenTool, X } from 'lucide-react';
+import { CANONICAL_AGENTS, buildCanonicalAgentDirective } from '../workspace/unifiedNavigation.ts';
 
 interface AgentLibraryProps {
   isOpen: boolean;
@@ -61,30 +62,75 @@ export const AgentLibrary: React.FC<AgentLibraryProps> = ({ isOpen, onClose }) =
           animate={{ x: 0 }}
           exit={{ x: '100%' }}
           transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-          className="fixed inset-y-0 right-0 w-full md:w-[420px] bg-[#0b111a]/98 border-l border-slate-800 shadow-[-18px_0_70px_rgba(0,0,0,0.65)] z-[80] flex flex-col backdrop-blur-2xl"
+          className="fixed inset-y-0 right-0 w-full md:w-[420px] bg-[#0b111a] border-l border-slate-800 shadow-[-18px_0_70px_rgba(0,0,0,0.65)] z-[80] flex flex-col"
         >
       {/* Drawer Header */}
-      <div className="flex items-center justify-between p-4 bg-white/[0.025] border-b border-white/8">
+      <div className="flex items-center justify-between p-4 bg-[#0f1722] border-b border-slate-800">
         <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-md border border-cyan-300/20 bg-cyan-300/10 flex items-center justify-center">
-            <BookOpen className="w-4 h-4 text-cyan-200" />
+          <div className="h-9 w-9 rounded-md border border-cyan-400/25 bg-cyan-500/10 flex items-center justify-center">
+            <BookOpen className="w-4 h-4 text-cyan-300" />
           </div>
           <div>
             <h3 className="text-sm font-semibold text-white">Biblioteca de subagentes</h3>
-            <p className="text-xs text-gray-500">Perfis especializados</p>
+            <p className="text-xs text-slate-400">Perfis especializados</p>
           </div>
         </div>
         <button
           onClick={onClose}
-          className="text-gray-500 hover:text-white h-9 w-9 rounded-md border border-white/8 bg-white/[0.035] hover:bg-white/[0.08] transition-colors cursor-pointer flex items-center justify-center"
+          className="text-slate-300 hover:text-white h-9 w-9 rounded-md border border-slate-700/80 bg-[#0b111a] hover:bg-slate-800 transition-colors cursor-pointer flex items-center justify-center"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
       {/* Drawer Content */}
-      <div className="flex-grow p-4 overflow-y-auto">
-        <div className="space-y-3">
+      <div className="flex-grow p-4 overflow-y-auto space-y-5">
+        <div>
+          <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+            <span>Equipa Principal JARVIS</span>
+            <span className="text-[11px] font-normal text-slate-300">Canónicos</span>
+          </div>
+          <div className="space-y-2.5">
+            {CANONICAL_AGENTS.map((agent) => (
+              <div
+                key={agent.id}
+                className="p-3 rounded-md bg-[#0f1722] border border-slate-800 hover:border-sky-400/35 transition-all flex flex-col gap-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="p-1.5 rounded-md bg-sky-500/10 text-sky-300 shrink-0">
+                      <Bot className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-semibold text-white truncate">{agent.name}</h4>
+                      <span className="text-[11px] text-sky-200/80 block truncate">{agent.role}</span>
+                    </div>
+                  </div>
+                  <span className={`rounded border px-1.5 py-0.5 text-[10px] font-mono shrink-0 ${agent.badgeClasses}`}>
+                    {agent.tag}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">{agent.description}</p>
+                <button
+                  onClick={() => {
+                    sendDirective(buildCanonicalAgentDirective(agent.id, agent.command ?? ''));
+                    setChatPanelOpen(true);
+                    onClose();
+                  }}
+                  className="w-full py-1.5 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-md cursor-pointer transition-all"
+                >
+                  Ativar {agent.name}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Perfis Extra Sandbox
+          </div>
+          <div className="space-y-3">
           {PRESET_AGENTS.map((agent) => (
             <div
               key={agent.name}
@@ -108,12 +154,13 @@ export const AgentLibrary: React.FC<AgentLibraryProps> = ({ isOpen, onClose }) =
 
               <button
                 onClick={() => handleSpawn(agent)}
-                className="mt-1 w-full py-2 text-xs font-semibold text-black bg-cyan-300 hover:bg-cyan-200 rounded-md cursor-pointer transition-all active:scale-98"
+                className="mt-1 w-full py-2 text-xs font-semibold text-black bg-cyan-300 hover:bg-cyan-200 rounded-md cursor-pointer transition-all"
               >
                 Ativar agente
               </button>
             </div>
           ))}
+          </div>
         </div>
       </div>
     </motion.div>

@@ -12,9 +12,11 @@ import { TransportCorrelationRegistry } from './TransportCorrelation.ts';
 import {
   TransportError,
   type InvokeOptions,
+  type ObsidianVaultSnapshot,
   type OpenStreamOptions,
   type PendingRequestMeta,
   type ReconnectPolicy,
+  type StagedStudyImport,
   type TauriLoopbackConfig,
   type TauriMediaTicket,
   type TauriPingResult,
@@ -307,6 +309,105 @@ export class TauriTransportAdapter implements JarvisTransport {
         };
       },
       getLastDroppedPaths: () => [...this.lastDroppedPaths],
+      selectAndStageStudyDocument: async (dialogOptions?: TauriSelectFileOptions) => {
+        if (!this.system.isNativeDesktop()) {
+          return null;
+        }
+        try {
+          const picked = await this.apis.invoke<StagedStudyImport | null>(
+            'study_pick_and_stage_document',
+            {
+              options: {
+                title: dialogOptions?.title,
+                filters: dialogOptions?.filters,
+              },
+            }
+          );
+          return picked ?? null;
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(
+              err,
+              'Falha ao validar e preparar documento de estudo.'
+            ),
+            { details: err }
+          );
+        }
+      },
+      stageDroppedStudyDocument: async (targetPath: string) => {
+        if (!this.system.isNativeDesktop()) {
+          throw new TransportError(
+            'DISCONNECTED',
+            'Importação nativa de ficheiros só está disponível na aplicação desktop.'
+          );
+        }
+        try {
+          return await this.apis.invoke<StagedStudyImport>('study_stage_dropped_document', {
+            path: targetPath,
+          });
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(
+              err,
+              'Falha ao validar e preparar ficheiro largado para estudo.'
+            ),
+            { details: err }
+          );
+        }
+      },
+      getObsidianVaultStatus: async () => {
+        if (!this.system.isNativeDesktop()) {
+          return null;
+        }
+        try {
+          return await this.apis.invoke<ObsidianVaultSnapshot>('obsidian_get_vault_status');
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(err, 'Falha ao consultar estado do Vault do Obsidian.'),
+            { details: err }
+          );
+        }
+      },
+      pickAndAssociateObsidianVault: async () => {
+        if (!this.system.isNativeDesktop()) {
+          throw new TransportError(
+            'DISCONNECTED',
+            'Seleção nativa do Vault só está disponível na aplicação desktop.'
+          );
+        }
+        try {
+          const picked = await this.apis.invoke<ObsidianVaultSnapshot | null>(
+            'obsidian_pick_and_associate_vault'
+          );
+          return picked ?? null;
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(err, 'Falha ao associar pasta do Vault do Obsidian.'),
+            { details: err }
+          );
+        }
+      },
+      removeObsidianVault: async () => {
+        if (!this.system.isNativeDesktop()) {
+          throw new TransportError(
+            'DISCONNECTED',
+            'Remoção nativa do Vault só está disponível na aplicação desktop.'
+          );
+        }
+        try {
+          return await this.apis.invoke<ObsidianVaultSnapshot>('obsidian_remove_vault');
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(err, 'Falha ao remover associação do Vault do Obsidian.'),
+            { details: err }
+          );
+        }
+      },
       pingNative: async () => {
         try {
           return await this.apis.invoke<TauriPingResult>('system_ping');

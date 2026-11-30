@@ -115,17 +115,17 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         style={{ scrollbarWidth: 'thin' }}
       >
         {sessions.length === 0 ? (
-          <div className="text-center py-12 px-4 text-gray-500 text-xs">
-            <MessageSquare className="w-7 h-7 mx-auto text-gray-600 mb-2" />
-            <p className="text-gray-400 font-medium">Sem conversas anteriores</p>
-            <p className="text-gray-600 text-[11px] mt-1">
+          <div className="text-center py-12 px-4 text-slate-400 text-xs">
+            <MessageSquare className="w-7 h-7 mx-auto text-slate-500 mb-2" />
+            <p className="text-slate-200 font-medium">Sem conversas anteriores</p>
+            <p className="text-slate-400 text-xs mt-1">
               Inicia uma conversa para ela ficar registada aqui.
             </p>
           </div>
         ) : filteredSessions.length === 0 ? (
-          <div className="text-center py-10 px-4 text-gray-500 text-xs">
-            <Search className="w-6 h-6 mx-auto text-gray-600 mb-1.5" />
-            <p className="text-gray-400">Nenhum resultado para "{search}"</p>
+          <div className="text-center py-10 px-4 text-slate-400 text-xs">
+            <Search className="w-6 h-6 mx-auto text-slate-500 mb-1.5" />
+            <p className="text-slate-300">Nenhum resultado para "{search}"</p>
           </div>
         ) : (
           groupOrder.map((group) => {
@@ -134,8 +134,8 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
 
             return (
               <div key={group} className="space-y-1">
-                <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold tracking-wider text-gray-500 uppercase">
-                  <Calendar className="w-3 h-3 text-gray-600" />
+                <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
                   <span>{group}</span>
                 </div>
 
@@ -192,7 +192,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                         ) : (
                           <div className="flex flex-col min-w-0">
                             <span className="truncate leading-snug">{session.title}</span>
-                            <span className="text-[10px] text-gray-600 font-mono">
+                            <span className="text-[11px] text-slate-400 font-mono">
                               {session.messages.length} msg
                             </span>
                           </div>
@@ -204,7 +204,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
                           <button
                             onClick={(e) => handleStartRename(session, e)}
-                            className="p-1 text-gray-500 hover:text-cyan-200 rounded hover:bg-white/[0.08] transition-all"
+                            className="p-1 text-slate-400 hover:text-cyan-200 rounded hover:bg-white/[0.08] transition-all"
                             title="Renomear conversa"
                           >
                             <Edit2 className="w-3 h-3" />
@@ -214,7 +214,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                               e.stopPropagation();
                               onDeleteSession(session.id);
                             }}
-                            className="p-1 text-gray-500 hover:text-rose-300 rounded hover:bg-rose-950/30 transition-all"
+                            className="p-1 text-slate-400 hover:text-rose-300 rounded hover:bg-rose-950/30 transition-all"
                             title="Eliminar conversa"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -231,7 +231,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
       </div>
 
       {/* Footer info */}
-      <div className="p-3 border-t border-white/8 bg-black/20 text-[10px] text-gray-600 font-mono text-center shrink-0">
+      <div className="p-3 border-t border-slate-800/80 bg-[#070a12] text-[11px] text-slate-400 font-mono text-center shrink-0">
         <span>{sessions.length} conversas salvas localmente</span>
       </div>
     </div>

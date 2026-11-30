@@ -70,6 +70,13 @@ pub fn route_message_to_worker_role(msg_type: &str) -> Option<WorkerPoolRole> {
             | "apply_coding_session"
             | "rollback_coding_session"
             | "get_coding_session"
+            | "obsidian_rag_status"
+            | "obsidian_rag_reindex"
+            | "obsidian_rag_cancel"
+            | "obsidian_rag_search"
+            | "web_search_query"
+            | "web_fetch_page"
+            | "web_research_cancel"
     ) {
         return Some(WorkerPoolRole::Ai);
     }
@@ -84,8 +91,10 @@ fn timeout_for_message(msg_type: &str) -> Duration {
         || msg_type.contains("_generate")
         || msg_type.contains("_synthesize")
         || msg_type.contains("_ingest")
+        || msg_type == "study_upload_document"
         || msg_type == "start_improvement_batch"
         || msg_type == "apply_coding_session"
+        || msg_type == "obsidian_rag_reindex"
     {
         Duration::from_secs(900)
     } else {
@@ -194,14 +203,86 @@ async fn merge_native_pending_permissions(
     event
 }
 
-fn spawn_worker_stream_forwarder(
-    app: AppHandle,
-    permissions: Arc<PermissionGateway>,
-    active_dispatches: Arc<tokio::sync::Mutex<std::collections::HashMap<String, ActiveDispatch>>>,
+fn prepare_study_upload_message(
+    project_root: &std::path::Path,
+    study_imports: &crate::commands::study_import::StudyImportRegistry,
+    message: &mut Value,
+) -> Result<(), AppError> {
+    let Some(obj) = message.as_object_mut() else {
+        return Err(AppError::new(
+            "INVALID_MESSAGE",
+            "Mensagem `study_upload_document` tem de ser um objeto JSON.",
+        ));
+    };
+
+    let token_opt = obj
+        .get("import_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    if let Some(token) = token_opt {
+        let entry = study_imports.consume_staged_token(&token)?;
+        obj.remove("import_token");
+        obj.insert(
+            "file_path".to_string(),
+            Value::String(entry.staged_path.to_string_lossy().into_owned()),
+        );
+        if obj
+            .get("filename")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            obj.insert("filename".to_string(), Value::String(entry.filename));
+        }
+        if obj
+            .get("source_type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            obj.insert("source_type".to_string(), Value::String(entry.source_type));
+        }
+        return Ok(());
+    }
+
+    if let Some(raw_fp) = obj
+        .get("file_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+    {
+        let confined = crate::commands::study_import::verify_internal_study_ingest_path(
+            project_root,
+            &raw_fp,
+        )?;
+        obj.insert(
+            "file_path".to_string(),
+            Value::String(confined.to_string_lossy().into_owned()),
+        );
+    }
+
+    Ok(())
+}
+
+struct StreamForwardMeta {
     correlation_key: String,
     client_request_id: Option<String>,
     worker_req_id: String,
     msg_type: String,
+}
+
+fn spawn_worker_stream_forwarder(
+    app: AppHandle,
+    permissions: Arc<PermissionGateway>,
+    study_store: Arc<crate::storage::study_store::StudyStore>,
+    active_dispatches: Arc<tokio::sync::Mutex<std::collections::HashMap<String, ActiveDispatch>>>,
+    meta: StreamForwardMeta,
     mut stream_rx: tokio::sync::mpsc::Receiver<WorkerStreamEvent>,
     response_fut: std::pin::Pin<
         Box<
@@ -211,11 +292,18 @@ fn spawn_worker_stream_forwarder(
         >,
     >,
 ) {
+    let StreamForwardMeta {
+        correlation_key,
+        client_request_id,
+        worker_req_id,
+        msg_type,
+    } = meta;
     tauri::async_runtime::spawn(async move {
         let app_for_stream = app.clone();
         let req_id_for_stream = client_request_id.clone();
         let worker_id_for_stream = worker_req_id.clone();
         let perms_for_stream = Arc::clone(&permissions);
+        let store_for_stream = Arc::clone(&study_store);
 
         let stream_task = tauri::async_runtime::spawn(async move {
             while let Some(item) = stream_rx.recv().await {
@@ -228,6 +316,11 @@ fn spawn_worker_stream_forwarder(
                         ) {
                             let enriched =
                                 merge_native_pending_permissions(ev, &perms_for_stream).await;
+                            if enriched.get("type").and_then(Value::as_str)
+                                == Some("study_document_ready")
+                            {
+                                let _ = store_for_stream.refresh().await;
+                            }
                             let _ = app_for_stream.emit(JARVIS_EVENT_NAME, &enriched);
                         }
                     }
@@ -237,6 +330,7 @@ fn spawn_worker_stream_forwarder(
                         progress,
                         message,
                         eta_seconds,
+                        metadata,
                     } => {
                         let _ = app_for_stream.emit(
                             JARVIS_WORKER_PROGRESS_EVENT,
@@ -246,6 +340,7 @@ fn spawn_worker_stream_forwarder(
                                 "progress": progress,
                                 "message": message,
                                 "eta_seconds": eta_seconds,
+                                "metadata": metadata,
                             }),
                         );
                     }
@@ -433,15 +528,165 @@ pub async fn dispatch_client_message(
                 .get("reason")
                 .and_then(Value::as_str)
                 .unwrap_or("user_cancelled");
-            let active = services.active_dispatches.lock().await.get(tid).cloned();
-            if let Some(entry) = active {
-                let _ = services
-                    .workers
-                    .cancel_task(entry.role, &entry.worker_request_id, reason)
-                    .await;
+            let _ = cancel_active_dispatch_by_id(
+                &services.workers,
+                &services.active_dispatches,
+                tid,
+                reason,
+            )
+            .await;
+        }
+        return Ok(Value::Null);
+    }
+
+    if msg_type == "action_get_operations" {
+        let ops = services.action_bus.list_operations_snapshot().await;
+        emit_jarvis_event(
+            &app,
+            json!({
+                "type": "action_operations_list",
+                "operations": ops,
+            }),
+            client_request_id.as_deref(),
+        );
+        return Ok(Value::Null);
+    }
+
+    if msg_type == "action_cancel" {
+        let op_id = message
+            .get("operation_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::new(
+                    "INVALID_MESSAGE",
+                    "Mensagem `action_cancel` exige `operation_id` não vazio.",
+                )
+            })?;
+        let reason = message
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("user_cancelled");
+
+        match services
+            .action_bus
+            .cancel_operation_from_ui(op_id, reason)
+            .await
+        {
+            Ok(snapshot) => {
+                emit_jarvis_event(
+                    &app,
+                    json!({
+                        "type": "action_cancel_result",
+                        "success": true,
+                        "operation_id": snapshot.operation_id,
+                        "operation": snapshot,
+                    }),
+                    client_request_id.as_deref(),
+                );
+            }
+            Err(err) => {
+                emit_jarvis_event(
+                    &app,
+                    json!({
+                        "type": "action_cancel_result",
+                        "success": false,
+                        "operation_id": op_id,
+                        "error": err.message,
+                    }),
+                    client_request_id.as_deref(),
+                );
             }
         }
         return Ok(Value::Null);
+    }
+
+    if matches!(
+        msg_type.as_str(),
+        "orchestration_plan"
+            | "orchestration_query"
+            | "orchestration_execute"
+            | "orchestration_cancel"
+            | "computer_perceive"
+    ) {
+        let action_name = match msg_type.as_str() {
+            "orchestration_plan" => "orchestration.plan",
+            "orchestration_query" => "orchestration.query",
+            "orchestration_execute" => "orchestration.execute",
+            "orchestration_cancel" => "orchestration.cancel",
+            "computer_perceive" => "computer.perceive",
+            _ => unreachable!(),
+        };
+        let mut action_params = message
+            .get("params")
+            .and_then(Value::as_object)
+            .map(|m| Value::Object(m.clone()))
+            .unwrap_or_else(|| {
+                let mut map = message.as_object().cloned().unwrap_or_default();
+                map.remove("type");
+                map.remove("request_id");
+                map.remove("permission_request_id");
+                map.remove("async");
+                Value::Object(map)
+            });
+        if action_params.is_null() {
+            action_params = json!({});
+        }
+        let permission_request_id = message
+            .get("permission_request_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let async_mode = message
+            .get("async")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let res = services
+            .action_bus
+            .dispatch_from_ui(
+                action_name,
+                action_params,
+                permission_request_id,
+                client_request_id.as_deref(),
+                async_mode,
+            )
+            .await;
+
+        if action_name == "computer.perceive" {
+            if let Some(ctx_val) = res.result.as_ref().and_then(|r| r.get("context")) {
+                emit_jarvis_event(
+                    &app,
+                    json!({
+                        "type": "computer_context_updated",
+                        "context": ctx_val,
+                    }),
+                    client_request_id.as_deref(),
+                );
+            }
+        } else if let Some(run_val) = res
+            .result
+            .as_ref()
+            .and_then(|r| r.get("run").or_else(|| Some(r)))
+        {
+            if run_val.get("run_id").is_some() {
+                emit_jarvis_event(
+                    &app,
+                    json!({
+                        "type": "orchestration_status",
+                        "run_id": run_val.get("run_id"),
+                        "operation_id": res.operation_id,
+                        "status": run_val.get("status").unwrap_or(&json!(res.state.as_str())),
+                        "run": run_val,
+                    }),
+                    client_request_id.as_deref(),
+                );
+            }
+        }
+        return Ok(serde_json::to_value(res).unwrap_or(Value::Null));
     }
 
     if let Some(events) = try_execute_native_fast_path_events(&msg_type).await? {
@@ -531,7 +776,7 @@ pub async fn dispatch_client_message(
     }
 
     if let Some(events) = crate::commands::project_dispatch::try_execute_project_fast_path(
-        &app, &*services, &msg_type, &message,
+        &app, &services, &msg_type, &message,
     )
     .await?
     {
@@ -568,6 +813,15 @@ pub async fn dispatch_client_message(
         )
     })?;
 
+    let mut message = message;
+    if msg_type == "study_save_to_vault" {
+        crate::knowledge::vault::ensure_vault_writable(&services.db, "study_save_to_vault")
+            .await?;
+    }
+    if msg_type == "study_upload_document" {
+        prepare_study_upload_message(&services.project_root, &services.study_imports, &mut message)?;
+    }
+
     let timeout = timeout_for_message(&msg_type);
     let (worker_req_id, stream_rx, response_fut) = services
         .workers
@@ -594,11 +848,14 @@ pub async fn dispatch_client_message(
     spawn_worker_stream_forwarder(
         app,
         Arc::clone(&services.permissions),
+        Arc::clone(&services.study_store),
         Arc::clone(&services.active_dispatches),
-        correlation_key,
-        client_request_id,
-        worker_req_id,
-        msg_type,
+        StreamForwardMeta {
+            correlation_key,
+            client_request_id,
+            worker_req_id,
+            msg_type,
+        },
         stream_rx,
         response_fut,
     );
@@ -627,8 +884,8 @@ pub async fn trigger_initial_sync(
     services: State<'_, RuntimeServices>,
     project_id: Option<String>,
 ) -> Result<Value, AppError> {
-    // Emit Rust-owned Knowledge snapshots (`rules_list` + `notes_list`) immediately without a worker.
-    for init_msg in ["get_rules", "get_notes"] {
+    // Emit Rust-owned Knowledge snapshots (`rules_list` + `obsidian_vault_status` + `notes_list`) immediately without a worker.
+    for init_msg in ["get_rules", "obsidian_get_vault_status"] {
         if let Some(events) = crate::knowledge::dispatch::try_execute_knowledge_fast_path(
             &services.project_root,
             &services.db,
@@ -679,11 +936,14 @@ pub async fn trigger_initial_sync(
             spawn_worker_stream_forwarder(
                 app.clone(),
                 Arc::clone(&services.permissions),
+                Arc::clone(&services.study_store),
                 Arc::clone(&services.active_dispatches),
-                worker_req_id.clone(),
-                None,
-                worker_req_id,
-                "initial_sync".to_string(),
+                StreamForwardMeta {
+                    correlation_key: worker_req_id.clone(),
+                    client_request_id: None,
+                    worker_req_id,
+                    msg_type: "initial_sync".to_string(),
+                },
                 stream_rx,
                 response_fut,
             );
@@ -744,6 +1004,8 @@ mod tests {
         );
 
         for retired_knowledge_msg in [
+            "obsidian_get_vault_status",
+            "obsidian_remove_vault",
             "get_notes",
             "read_note",
             "save_note",
@@ -770,6 +1032,22 @@ mod tests {
             !WorkerPoolRole::production_roles().contains(&WorkerPoolRole::Knowledge),
             "WorkerPoolRole::Knowledge must remain retired from production_roles()"
         );
+
+        for obsidian_rag_msg in [
+            "obsidian_rag_status",
+            "obsidian_rag_reindex",
+            "obsidian_rag_cancel",
+            "obsidian_rag_search",
+            "web_search_query",
+            "web_fetch_page",
+            "web_research_cancel",
+        ] {
+            assert_eq!(
+                route_message_to_worker_role(obsidian_rag_msg),
+                Some(WorkerPoolRole::Ai),
+                "AI route {obsidian_rag_msg} must route to WorkerPoolRole::Ai"
+            );
+        }
 
         assert_eq!(
             route_message_to_worker_role("mission_list"),
@@ -880,6 +1158,178 @@ mod tests {
         .unwrap();
         assert_eq!(del_dec[0]["type"], "decisions_updated");
         assert!(del_dec[0]["decisions"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn study_upload_dispatch_consumes_import_token_and_rejects_raw_external_paths() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let desktop_sim = tempfile::tempdir().unwrap();
+        let ext_pdf = desktop_sim.path().join("IT Consumerization.pdf");
+        std::fs::write(&ext_pdf, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n").unwrap();
+
+        let registry =
+            crate::commands::study_import::StudyImportRegistry::new(project_dir.path().to_path_buf());
+        let staged = registry
+            .stage_authorized_file(&ext_pdf, "native_dialog")
+            .unwrap();
+
+        let mut token_msg = json!({
+            "type": "study_upload_document",
+            "filename": "IT Consumerization.pdf",
+            "subject": "Investigação",
+            "import_token": staged.import_token,
+        });
+        prepare_study_upload_message(project_dir.path(), &registry, &mut token_msg)
+            .expect("valid import_token should resolve to confined staged path");
+        assert!(token_msg.get("import_token").is_none());
+        let resolved_fp = token_msg["file_path"].as_str().unwrap();
+        assert!(resolved_fp.contains("imports"));
+        assert!(std::path::Path::new(resolved_fp).is_file());
+
+        // Replaying the same import_token fails closed
+        let mut replay_msg = json!({
+            "type": "study_upload_document",
+            "filename": "IT Consumerization.pdf",
+            "import_token": staged.import_token,
+        });
+        let err = prepare_study_upload_message(project_dir.path(), &registry, &mut replay_msg)
+            .expect_err("token replay must fail");
+        assert_eq!(err.code, "SECURITY_VIOLATION");
+
+        // Passing an arbitrary external Desktop path without import_token fails closed
+        let mut raw_ext_msg = json!({
+            "type": "study_upload_document",
+            "filename": "IT Consumerization.pdf",
+            "file_path": ext_pdf.to_string_lossy().to_string(),
+        });
+        let raw_err = prepare_study_upload_message(project_dir.path(), &registry, &mut raw_ext_msg)
+            .expect_err("external path without token must raise SECURITY_VIOLATION");
+        assert_eq!(raw_err.code, "SECURITY_VIOLATION");
+    }
+
+    #[tokio::test]
+    async fn simultaneous_workflow_interview_and_study_import_flows_cooperate_cleanly() {
+        use crate::permissions::gateway::PermissionGateway;
+        use crate::storage::sqlite::SqliteDatabase;
+        use crate::workers::supervisor::{WorkerPoolRole, WorkerSupervisor, WorkerSupervisorConfig};
+        use crate::workflows::dispatch::try_execute_workflow_fast_path;
+        use crate::workflows::WorkflowEngine;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ws_root = dir.path().join("ws");
+        let stub_res = dir.path().join("res");
+        let workers_dir = stub_res.join("workers");
+        let ext_desktop = dir.path().join("Desktop").join("mestrado 2 ano");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        std::fs::create_dir_all(&workers_dir).unwrap();
+        std::fs::create_dir_all(&ext_desktop).unwrap();
+
+        let ext_pdf = ext_desktop.join("IT Consumerization.pdf");
+        std::fs::write(&ext_pdf, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n").unwrap();
+
+        let stub_worker = r#"import json, os, sys
+from pathlib import Path
+
+role_hint = os.environ.get("JARVIS_WORKER_ROLE", "ai")
+sys.stdout.write(json.dumps({
+    "jsonrpc": "2.0",
+    "method": "worker.ready",
+    "params": {"worker_type": role_hint, "pid": os.getpid(), "version": "1.0.0", "capabilities": []}
+}) + "\n")
+sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "system.ping":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "system.pong", "params": {"sequence": int(params.get("sequence") or 0), "rss_memory_mb": 16.0, "active_tasks": 0}}) + "\n")
+        sys.stdout.flush()
+        continue
+    if req_id is None:
+        continue
+    if method == "worker.init":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"role": role_hint, "ready": True, "pid": os.getpid()}}
+    elif method == "worker.shutdown":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"closing": True}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+        break
+    elif method == "workflow.ai_interview":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"status": "needs_info", "question": {"id": "q1", "prompt": "Qual o destino?", "field_type": "text", "required": True}, "intent_spec": None}}
+    elif method == "domain.dispatch":
+        inner = params.get("message") or {}
+        fp = inner.get("file_path") or ""
+        assert Path(fp).is_file(), f"missing staged file {fp}"
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"dispatched": True, "file_path": fp}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown {method}"}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+        std::fs::write(workers_dir.join("worker_boot.py"), stub_worker).unwrap();
+
+        let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let venv_py = repo_root.join("venv").join("Scripts").join("python.exe");
+        let py_bin = if venv_py.is_file() {
+            venv_py
+        } else {
+            std::path::PathBuf::from("python")
+        };
+
+        let mut cfg = WorkerSupervisorConfig::for_workspace(ws_root.clone()).with_resource_root(stub_res);
+        cfg.python_executable = Some(py_bin);
+        cfg.ready_timeout = Duration::from_secs(10);
+        let workers = Arc::new(WorkerSupervisor::new(cfg));
+        let db = Arc::new(SqliteDatabase::open(ws_root.join("sim.db")).unwrap());
+        let perms = Arc::new(PermissionGateway::new(Duration::from_secs(30)));
+        let engine = WorkflowEngine::open(ws_root.clone(), db, perms, Some(Arc::clone(&workers)), None);
+        let registry = crate::commands::study_import::StudyImportRegistry::new(ws_root.clone());
+
+        let staged = registry
+            .stage_authorized_file(&ext_pdf, "native_dialog")
+            .expect("external PDF must stage");
+        let mut study_msg = json!({
+            "type": "study_upload_document",
+            "filename": staged.filename,
+            "import_token": staged.import_token,
+            "subject": "Investigação",
+        });
+        prepare_study_upload_message(&ws_root, &registry, &mut study_msg)
+            .expect("token must resolve to confined staged path");
+
+        let wf_msg = json!({
+            "type": "workflow_ai_interview_start",
+            "name": "SimulWF",
+            "description": "Resumo simultâneo",
+        });
+        let wf_fut = try_execute_workflow_fast_path(
+            &engine,
+            "workflow_ai_interview_start",
+            &wf_msg,
+        );
+        let study_fut = workers.call(
+            WorkerPoolRole::Study,
+            "domain.dispatch",
+            json!({ "message": study_msg }),
+            Duration::from_secs(15),
+        );
+
+        let (wf_res, study_res) = tokio::join!(wf_fut, study_fut);
+        let wf_events = wf_res.expect("workflow interview must pass").unwrap();
+        assert_eq!(wf_events[0]["type"], "workflow_ai_interview_state");
+        let study_val = study_res.expect("study worker dispatch must pass");
+        assert_eq!(study_val["dispatched"], true);
+
+        workers.shutdown_all().await;
     }
 
     #[test]

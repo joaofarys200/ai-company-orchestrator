@@ -12,6 +12,13 @@ EXPECTED_MESSAGE_TYPES = frozenset(
         "directive",
         "select_template",
         "toggle_voice",
+        "voice_set_mode",
+        "voice_set_language",
+        "voice_cancel",
+        "voice_speak",
+        "voice_stop_speaking",
+        "voice_resume_listening",
+        "voice_get_status",
         "run_project",
         "stop_project",
         "get_notes",
@@ -299,6 +306,17 @@ EXPECTED_MESSAGE_TYPES = frozenset(
         "mission_task_completion_status",
         "mission_test_synthesis_generate",
         "mission_test_synthesis_status",
+        # Phase 3A — Obsidian Intelligence (RAG & Vault Config)
+        "obsidian_get_vault_status",
+        "obsidian_remove_vault",
+        "obsidian_rag_status",
+        "obsidian_rag_reindex",
+        "obsidian_rag_cancel",
+        "obsidian_rag_search",
+        # Phase 3B — Web Intelligence
+        "web_search_query",
+        "web_fetch_page",
+        "web_research_cancel",
     }
 )
 

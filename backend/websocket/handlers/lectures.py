@@ -343,6 +343,12 @@ tags:
             output_path = dest_dir / safe_fname
 
             def _persist_lesson_md() -> None:
+                from agents.obsidian_tools import path_is_inside_configured_vault
+
+                if path_is_inside_configured_vault(output_path):
+                    raise PermissionError(
+                        "[VAULT_READ_ONLY] O Vault externo do Obsidian está associado em modo só de leitura."
+                    )
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 atomic_write_text(output_path, raw_markdown)
 

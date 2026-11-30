@@ -1,54 +1,80 @@
 import React, { useState, useEffect } from 'react';
 import { useAppSession } from '../../context/AppSessionContext';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Globe, MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Shield } from 'lucide-react';
+import { Globe, MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Shield, Workflow, Activity, Square } from 'lucide-react';
+import { getVoiceVisualMeta } from './voiceUi';
 
 interface HologramCoreProps {
   docked?: boolean;
+  embedded?: boolean;
   onToggleBoard?: () => void;
 }
 
 export const HologramCore: React.FC<HologramCoreProps> = ({
   docked = false,
+  embedded = false,
   onToggleBoard,
 }) => {
   const {
     systemStatus,
     voiceStatus,
+    voiceError,
     chatPanelOpen,
     setChatPanelOpen,
     toggleVoice,
+    cancelVoiceOperation,
+    stopVoiceSpeaking,
     isConnected,
     activeBoard,
     openSpatialBoard,
     closeSpatialBoard,
   } = useAppSession();
 
-  const [timeStr, setTimeStr] = useState('00:00:00');
-  const [dateStr, setDateStr] = useState('STANDBY // READY');
+  const [timeStr, setTimeStr] = useState(() =>
+    new Date().toLocaleTimeString('pt-PT', { hour12: false })
+  );
+  const [dateStr, setDateStr] = useState(() => {
+    const options: Intl.DateTimeFormatOptions = { weekday: 'short', day: '2-digit', month: 'short' };
+    return new Date().toLocaleDateString('pt-PT', options).toUpperCase() + ' // JARVIS OS';
+  });
   const [showStatusAlert, setShowStatusAlert] = useState(false);
 
   useEffect(() => {
-    const timer = setInterval(() => {
+    const updateClock = () => {
       const now = new Date();
       setTimeStr(now.toLocaleTimeString('pt-PT', { hour12: false }));
 
       const options: Intl.DateTimeFormatOptions = { weekday: 'short', day: '2-digit', month: 'short' };
       setDateStr(now.toLocaleDateString('pt-PT', options).toUpperCase() + ' // JARVIS OS');
-    }, 1000);
+    };
+    updateClock();
+    const timer = setInterval(updateClock, 1000);
     return () => clearInterval(timer);
   }, []);
 
+  const voiceMeta = getVoiceVisualMeta(voiceStatus, voiceError);
+
   const getTheme = () => {
-    if (voiceStatus === 'listening') {
+    if (voiceStatus === 'listening' || voiceStatus === 'capturing' || voiceStatus === 'idle') {
       return {
-        hex: '#10b981',
-        rgba: 'rgba(16, 185, 129, 0.15)',
+        hex: voiceMeta.hex,
+        rgba: voiceMeta.rgba,
         glow: 'shadow-[0_0_35px_rgba(16,185,129,0.4)]',
-        glowRgb: 'rgba(16, 185, 129, 0.45)',
+        glowRgb: voiceMeta.glowRgb,
         border: 'border-emerald-500/40',
-        text: 'text-emerald-400',
+        text: voiceMeta.textClass,
         coreBg: 'from-[#022c22]/90 via-[#020617]/95 to-[#05070e]/98',
+      };
+    }
+    if (voiceStatus === 'speaking' || voiceStatus === 'preparing' || voiceStatus === 'connecting') {
+      return {
+        hex: voiceMeta.hex,
+        rgba: voiceMeta.rgba,
+        glow: 'shadow-[0_0_35px_rgba(56,189,248,0.4)]',
+        glowRgb: voiceMeta.glowRgb,
+        border: 'border-sky-400/40',
+        text: voiceMeta.textClass,
+        coreBg: 'from-[#082f49]/85 via-[#020617]/95 to-[#05070e]/98',
       };
     }
     if (voiceStatus === 'transcribing') {
@@ -62,7 +88,18 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
         coreBg: 'from-[#78350f]/80 via-[#020617]/95 to-[#05070e]/98',
       };
     }
-    if (systemStatus === 'PROCESSING') {
+    if (voiceStatus === 'error') {
+      return {
+        hex: '#f43f5e',
+        rgba: 'rgba(244, 63, 94, 0.15)',
+        glow: 'shadow-[0_0_35px_rgba(244,63,94,0.35)]',
+        glowRgb: 'rgba(244, 63, 94, 0.42)',
+        border: 'border-rose-500/45',
+        text: 'text-rose-300',
+        coreBg: 'from-[#4c0519]/80 via-[#020617]/95 to-[#05070e]/98',
+      };
+    }
+    if (voiceStatus === 'thinking' || systemStatus === 'PROCESSING') {
       return {
         hex: '#d99a6c',
         rgba: 'rgba(217, 154, 108, 0.15)',
@@ -85,12 +122,12 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
       };
     }
     return {
-      hex: '#64748b',
+      hex: '#94a3b8',
       rgba: 'rgba(100, 116, 139, 0.1)',
       glow: 'shadow-[0_0_15px_rgba(100,116,139,0.15)]',
       glowRgb: 'rgba(100, 116, 139, 0.15)',
-      border: 'border-slate-500/20',
-      text: 'text-slate-500',
+      border: 'border-slate-500/25',
+      text: 'text-slate-300',
       coreBg: 'from-[#0f172a]/80 via-[#020617]/95 to-[#05070e]/98',
     };
   };
@@ -98,8 +135,7 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
   const theme = getTheme();
 
   const getStatusText = () => {
-    if (voiceStatus === 'listening') return 'JARVIS ESCUTANDO (VAD)...';
-    if (voiceStatus === 'transcribing') return 'WHISPER A TRANSCREVER...';
+    if (voiceStatus !== 'offline') return voiceMeta.orbLabel;
     if (systemStatus === 'PROCESSING') return 'A COORDENAR ENXAME DE AGENTES...';
     if (systemStatus === 'ONLINE') return 'SISTEMA OPERACIONAL // AGUARDANDO';
     return 'SISTEMA DESCONECTADO';
@@ -160,40 +196,46 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
         className={
           docked
             ? 'fixed bottom-20 right-6 z-40 flex flex-col items-center justify-center select-none cursor-pointer group'
-            : 'flex flex-col items-center justify-center py-12 px-6 relative z-10 w-full select-none'
+            : embedded
+              ? 'flex flex-col items-center justify-center py-2 px-2 relative z-10 w-full select-none'
+              : 'flex flex-col items-center justify-center py-12 px-6 relative z-10 w-full select-none'
         }
       >
         <motion.div
           layoutId="jarvis-hologram-orb"
-          animate={{ scale: docked ? 0.34 : 1 }}
+          animate={docked ? { scale: 0.34 } : undefined}
           transition={{ type: 'spring', damping: 26, stiffness: 210 }}
-          className={`relative w-[360px] h-[360px] flex items-center justify-center rounded-full ${
-            docked ? '-m-[118px]' : ''
-          }`}
+          className={`relative flex items-center justify-center rounded-full ${
+            embedded ? 'w-[228px] h-[228px]' : 'w-[360px] h-[360px]'
+          } ${docked ? '-m-[118px]' : ''}`}
         >
-          <div className={`absolute w-44 h-44 rounded-full transition-all duration-700 bg-transparent ${theme.glow} -z-10`} />
+          <div
+            className={`absolute rounded-full transition-all duration-700 bg-transparent ${
+              embedded ? 'w-28 h-28' : 'w-44 h-44'
+            } ${theme.glow} -z-10`}
+          />
 
           <motion.div
             animate={{ rotate: 360 }}
             transition={{ duration: 60, repeat: Infinity, ease: 'linear' }}
             className="absolute inset-0 w-full h-full flex items-center justify-center pointer-events-none"
           >
-            <svg width="360" height="360" viewBox="0 0 360 360" className="absolute">
-              <circle cx="180" cy="180" r="152" stroke={theme.hex} strokeWidth="0.5" fill="none" strokeDasharray="2 8" opacity="0.15" />
+            <svg viewBox="0 0 360 360" className="absolute inset-0 h-full w-full">
+              <circle cx="180" cy="180" r="152" stroke={theme.hex} strokeWidth="0.6" fill="none" strokeDasharray="2 8" opacity="0.2" />
               {ticks}
               {compassDots}
             </svg>
           </motion.div>
 
-          <svg width="360" height="360" viewBox="0 0 360 360" className="absolute pointer-events-none">
-            <line x1="180" y1="12" x2="180" y2="22" stroke={theme.hex} strokeWidth="1.5" opacity="0.7" />
-            <line x1="180" y1="338" x2="180" y2="348" stroke={theme.hex} strokeWidth="1.5" opacity="0.7" />
-            <line x1="12" y1="180" x2="22" y2="180" stroke={theme.hex} strokeWidth="1.5" opacity="0.7" />
-            <line x1="338" y1="180" x2="348" y2="180" stroke={theme.hex} strokeWidth="1.5" opacity="0.7" />
-            <circle cx="180" cy="180" r="112" stroke={theme.hex} strokeWidth="0.8" fill="none" opacity="0.2" />
+          <svg viewBox="0 0 360 360" className="absolute inset-0 h-full w-full pointer-events-none">
+            <line x1="180" y1="12" x2="180" y2="22" stroke={theme.hex} strokeWidth="1.5" opacity="0.75" />
+            <line x1="180" y1="338" x2="180" y2="348" stroke={theme.hex} strokeWidth="1.5" opacity="0.75" />
+            <line x1="12" y1="180" x2="22" y2="180" stroke={theme.hex} strokeWidth="1.5" opacity="0.75" />
+            <line x1="338" y1="180" x2="348" y2="180" stroke={theme.hex} strokeWidth="1.5" opacity="0.75" />
+            <circle cx="180" cy="180" r="112" stroke={theme.hex} strokeWidth="0.9" fill="none" opacity="0.25" />
           </svg>
 
-          <svg width="360" height="360" viewBox="0 0 360 360" className="absolute pointer-events-none">
+          <svg viewBox="0 0 360 360" className="absolute inset-0 h-full w-full pointer-events-none">
             <motion.circle
               cx="180"
               cy="180"
@@ -213,7 +255,7 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
               cy="180"
               r="124"
               stroke={theme.hex}
-              strokeWidth="1.2"
+              strokeWidth="1.3"
               fill="none"
               strokeLinecap="round"
               strokeDasharray="90 690"
@@ -235,9 +277,15 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
           </svg>
 
           <motion.div
-            animate={voiceStatus === 'listening' ? { scale: [1, 1.04, 1] } : { scale: 1 }}
+            animate={
+              voiceStatus === 'listening' || voiceStatus === 'capturing' || voiceStatus === 'speaking'
+                ? { scale: [1, 1.05, 1] }
+                : undefined
+            }
             transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
-            className="w-44 h-44 rounded-full bg-[#05070e] border border-white/10 flex flex-col items-center justify-center relative z-10 transition-all duration-700 shadow-2xl"
+            className={`${
+              embedded ? 'w-28 h-28' : 'w-44 h-44'
+            } rounded-full bg-[#05070e] border border-white/12 flex flex-col items-center justify-center relative z-10 transition-colors duration-700 shadow-2xl`}
             style={{
               boxShadow: `0 0 35px ${theme.glowRgb}, inset 0 0 20px ${theme.rgba}`,
             }}
@@ -246,66 +294,77 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
             <motion.div
               animate={{ rotate: -360 }}
               transition={{ duration: 15, repeat: Infinity, ease: 'linear' }}
-              className="absolute inset-4 rounded-full border border-dashed border-white/5 pointer-events-none"
+              className={`${
+                embedded ? 'inset-2.5' : 'inset-4'
+              } absolute rounded-full border border-dashed border-white/10 pointer-events-none`}
             />
             <motion.div
               animate={{ rotate: 360 }}
               transition={{ duration: 8, repeat: Infinity, ease: 'linear' }}
-              className="absolute inset-6 rounded-full border-t border-b border-r border-transparent pointer-events-none"
-              style={{ borderTopColor: theme.hex, borderBottomColor: theme.hex, opacity: 0.4 }}
+              className={`${
+                embedded ? 'inset-4' : 'inset-6'
+              } absolute rounded-full border-t border-b border-r border-transparent pointer-events-none`}
+              style={{ borderTopColor: theme.hex, borderBottomColor: theme.hex, opacity: 0.45 }}
             />
 
-            <span className="font-sans text-[22px] font-light tracking-[0.22em] text-white font-bold ml-[0.22em] z-10">
+            <span
+              className={`font-sans ${
+                embedded ? 'text-lg tracking-[0.2em] ml-[0.2em]' : 'text-[22px] tracking-[0.22em] ml-[0.22em]'
+              } font-semibold text-white z-10`}
+            >
               JARVIS
             </span>
 
             <motion.div
-              animate={{ scale: [1, 1.6, 1], opacity: [0.5, 1, 0.5] }}
+              animate={{ scale: [1, 1.45, 1], opacity: [0.55, 1, 0.55] }}
               transition={{ duration: 2.5, repeat: Infinity }}
-              className={`w-1.5 h-1.5 rounded-full mt-3 ${
-                voiceStatus === 'listening'
-                  ? 'bg-emerald-400 shadow-[0_0_8px_#10b981]'
-                  : voiceStatus === 'transcribing'
-                    ? 'bg-amber-400 shadow-[0_0_8px_#f59e0b]'
-                    : 'bg-orange-300 shadow-[0_0_8px_#d99a6c]'
-              }`}
+              className={`w-1.5 h-1.5 rounded-full ${embedded ? 'mt-2' : 'mt-3'} ${voiceMeta.dotClass}`}
             />
           </motion.div>
         </motion.div>
 
         {!docked && (
-          <div className="mt-8 text-center select-none flex flex-col items-center z-10">
+          <div className={`${embedded ? 'mt-3.5' : 'mt-8'} text-center select-none flex flex-col items-center z-10`}>
             <motion.div
-              animate={{ opacity: [0.7, 1, 0.7] }}
+              animate={{ opacity: [0.8, 1, 0.8] }}
               transition={{ duration: 3, repeat: Infinity }}
-              className={`font-mono text-[11px] tracking-[0.25em] ${theme.text} font-bold uppercase transition-colors duration-500`}
+              className={`font-mono ${
+                embedded ? 'text-[11px] tracking-[0.14em]' : 'text-xs tracking-[0.22em]'
+              } ${theme.text} font-bold uppercase transition-colors duration-500`}
             >
               {getStatusText()}
             </motion.div>
 
-            <div className="mt-4.5 py-1.5 px-4 rounded-full bg-[#05070e]/80 border border-white/5 inline-flex items-center gap-3 backdrop-blur-md">
-              <div className="font-mono text-sm text-gray-200 tracking-widest font-semibold">{timeStr}</div>
-              <div className="w-[1px] h-3 bg-white/10" />
-              <div className="font-mono text-[9px] text-gray-500 tracking-wider uppercase">{dateStr.split(' // ')[0]}</div>
+            <div
+              className={`${
+                embedded ? 'mt-2.5 px-3 py-1' : 'mt-4.5 px-4 py-1.5'
+              } rounded-full bg-[#0b111a] border border-slate-700/80 inline-flex items-center gap-2.5`}
+            >
+              <div className="font-mono text-xs sm:text-sm text-slate-100 tracking-wider font-semibold">{timeStr}</div>
+              <div className="w-[1px] h-3.5 bg-slate-700" />
+              <div className="font-mono text-[11px] text-slate-300 tracking-wider uppercase">{dateStr.split(' // ')[0]}</div>
             </div>
           </div>
         )}
       </motion.div>
 
-      {/* ── FLOATING BOTTOM HUD DOCK (Direct Spatial Domain Triggers) ── */}
-      <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 sm:gap-4 px-4 py-2 bg-[#05070e]/85 border border-white/10 rounded-full backdrop-blur-xl shadow-[0_12px_35px_rgba(0,0,0,0.65)] transition-all">
+      {/* ── FLOATING BOTTOM HUD DOCK (Direct Spatial Domain Triggers in Standby) ── */}
+      {!embedded && (
+      <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 sm:gap-3 px-4 py-2 bg-[#0b111a] border border-slate-700/80 rounded-full shadow-[0_12px_35px_rgba(0,0,0,0.65)] transition-all">
         <button
           onClick={() => {
             setShowStatusAlert(true);
             setTimeout(() => setShowStatusAlert(false), 3000);
           }}
-          className="relative p-2 rounded-full hover:bg-white/5 transition-all text-gray-500 hover:text-white cursor-pointer"
+          className="relative p-2 rounded-full hover:bg-white/5 transition-all text-slate-400 hover:text-white cursor-pointer"
           title={isConnected ? 'Tauri IPC Conectado' : 'Runtime Desconectado'}
         >
           <Globe className={`w-4 h-4 transition-colors ${isConnected ? 'text-emerald-400' : 'text-rose-500'}`} />
-          {isConnected && (
-            <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-          )}
+          <span
+            className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+              isConnected ? 'bg-emerald-400' : 'bg-rose-500'
+            }`}
+          />
         </button>
 
         <div className="w-[1px] h-4 bg-white/10" />
@@ -316,7 +375,7 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
           className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
             activeBoard?.domain === 'study'
               ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-gray-400 hover:text-white hover:bg-white/5'
+              : 'text-slate-300 hover:text-white hover:bg-white/5'
           }`}
           title="Quadro de Estudos & Aulas"
         >
@@ -330,7 +389,7 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
           className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
             activeBoard?.domain === 'project'
               ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-gray-400 hover:text-white hover:bg-white/5'
+              : 'text-slate-300 hover:text-white hover:bg-white/5'
           }`}
           title="Quadro de Projetos, Editor de Código & Live Preview"
         >
@@ -344,7 +403,7 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
           className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
             activeBoard?.domain === 'obsidian'
               ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-gray-400 hover:text-white hover:bg-white/5'
+              : 'text-slate-300 hover:text-white hover:bg-white/5'
           }`}
           title="Quadro do Obsidian Knowledge Vault"
         >
@@ -358,7 +417,7 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
           className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
             activeBoard?.domain === 'sentinel'
               ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-gray-400 hover:text-white hover:bg-white/5'
+              : 'text-slate-300 hover:text-white hover:bg-white/5'
           }`}
           title="Quadro de Segurança Sentinel"
         >
@@ -366,32 +425,76 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
           <span className="hidden sm:inline">Sentinel</span>
         </button>
 
+        {/* Workflow Studio */}
+        <button
+          onClick={() => (activeBoard?.domain === 'workflow' ? closeSpatialBoard() : openSpatialBoard('workflow'))}
+          className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+            activeBoard?.domain === 'workflow'
+              ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
+              : 'text-slate-300 hover:text-white hover:bg-white/5'
+          }`}
+          title="Workflow Studio & Automações"
+        >
+          <Workflow className="w-4 h-4" />
+          <span className="hidden sm:inline">Workflows</span>
+        </button>
+
+        {/* Missões */}
+        <button
+          onClick={() => (activeBoard?.domain === 'missions' ? closeSpatialBoard() : openSpatialBoard('missions'))}
+          className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+            activeBoard?.domain === 'missions'
+              ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
+              : 'text-slate-300 hover:text-white hover:bg-white/5'
+          }`}
+          title="Missões & Planeamento"
+        >
+          <Activity className="w-4 h-4" />
+          <span className="hidden sm:inline">Missões</span>
+        </button>
+
         <div className="w-[1px] h-4 bg-white/10" />
 
-        {/* Chat IA Drawer */}
+        {/* Assistente JARVIS */}
         <button
           onClick={() => setChatPanelOpen(!chatPanelOpen)}
           className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
             chatPanelOpen
-              ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
-              : 'text-gray-400 hover:text-white hover:bg-white/5'
+              ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
+              : 'text-slate-300 hover:text-white hover:bg-white/5'
           }`}
-          title="Abrir Chat & Consola IA (Ctrl+J)"
+          title="Abrir Assistente & Consola JARVIS (Ctrl+J)"
         >
           <MessageSquare className="w-4 h-4" />
-          <span className="hidden sm:inline">Chat IA</span>
+          <span className="hidden sm:inline">Assistente</span>
         </button>
 
-        {/* Microphone Toggle */}
+        {/* Microphone Toggle & Stop Speaking/Cancel */}
         <button
-          onClick={() => toggleVoice(voiceStatus === 'offline')}
-          className={`p-2 rounded-full hover:bg-white/5 transition-all cursor-pointer ${
-            voiceStatus !== 'offline' ? 'text-emerald-400' : 'text-gray-500 hover:text-white'
-          }`}
-          title={voiceStatus !== 'offline' ? 'Comando de Voz Ativo' : 'Ativar Comandos por Voz'}
+          onClick={() => toggleVoice(voiceStatus === 'offline' || voiceStatus === 'error')}
+          className={`p-2 rounded-full hover:bg-white/5 transition-all cursor-pointer ${voiceMeta.textClass}`}
+          title={voiceMeta.label}
         >
-          {voiceStatus !== 'offline' ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+          {voiceMeta.isActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
         </button>
+        {voiceMeta.canStopSpeaking && (
+          <button
+            onClick={() => stopVoiceSpeaking()}
+            className="p-2 rounded-full text-cyan-300 hover:bg-cyan-500/15 transition-all cursor-pointer"
+            title="Interromper resposta falada (TTS)"
+          >
+            <Square className="w-3.5 h-3.5 fill-current" />
+          </button>
+        )}
+        {!voiceMeta.canStopSpeaking && voiceMeta.canCancel && voiceStatus !== 'listening' && (
+          <button
+            onClick={() => cancelVoiceOperation()}
+            className="p-2 rounded-full text-amber-300 hover:bg-amber-500/15 transition-all cursor-pointer"
+            title="Cancelar captura/transcrição atual"
+          >
+            <Square className="w-3.5 h-3.5" />
+          </button>
+        )}
 
         <AnimatePresence>
           {showStatusAlert && (
@@ -399,13 +502,14 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
               initial={{ opacity: 0, y: 15, scale: 0.95 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 10, scale: 0.95 }}
-              className="absolute bottom-14 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-[#05070e] border border-white/10 text-gray-300 text-[10px] font-mono whitespace-nowrap shadow-xl"
+              className="absolute bottom-14 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-[#0b111a] border border-slate-700/80 text-slate-200 text-xs font-mono whitespace-nowrap shadow-xl"
             >
               {isConnected ? 'LIGAÇÃO ESTÁVEL: TAURI IPC' : 'SEM SINAL DE BACKEND'}
             </motion.div>
           )}
         </AnimatePresence>
       </div>
+      )}
     </>
   );
 };

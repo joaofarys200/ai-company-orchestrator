@@ -14,16 +14,12 @@ import {
   FileJson,
   FileSpreadsheet,
   FileText,
-  Files,
   FilePlus2,
   Folder,
   FolderOpen,
-  GitPullRequest,
   Layers,
-  Network,
   Palette,
   Pencil,
-  Play,
   Save,
   Search,
   Trash2,
@@ -32,6 +28,7 @@ import {
 } from 'lucide-react';
 import type { AstState, AstFileSymbols, ArchitectureSnapshot, ProjectContextData } from '../../protocol/websocket';
 import { CodeIntelligenceHud } from './CodeIntelligenceHud';
+import { Modal } from '../../components/Modal';
 import { ResizableHandle, usePersistedPaneSize } from '../../components/ui';
 
 type MonacoGlobal = typeof globalThis & {
@@ -371,8 +368,8 @@ export function CodeEditor({
   onDeleteFile,
   onCreateFile,
   onRenameFile,
-  onOpenChanges,
-  onOpenPreview,
+  onOpenChanges: _onOpenChanges,
+  onOpenPreview: _onOpenPreview,
   onOpenArchitecture,
   isSaving,
   saveState,
@@ -620,78 +617,15 @@ export function CodeEditor({
         onReindex={onReindex}
         onOpenArchitecture={onOpenArchitecture}
         onSearchSymbols={() => setInsightsOpen(true)}
-        onOpenChanges={onOpenChanges}
         isIndexing={isIndexing}
       />
-      <div className="relative flex min-h-0 flex-1 overflow-hidden rounded-b-lg border border-white/10 bg-[#07090e] shadow-2xl">
-      {/* ── 1. Activity Bar (Navigation Icons) ── */}
-      <nav className="z-30 flex w-12 shrink-0 flex-col items-center border-r border-white/8 bg-[#0b0e17] py-2">
-        <button
-          type="button"
-          onClick={() => setSidebarOpen((current) => !current)}
-          className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition-all ${
-            sidebarOpen ? 'bg-cyan-500/15 text-cyan-300 font-semibold shadow-[0_0_12px_rgba(34,211,238,0.15)]' : 'text-gray-400 hover:bg-white/[0.05] hover:text-gray-200'
-          }`}
-          title="Explorador de Ficheiros"
-        >
-          <Files className="h-5 w-5" />
-          {sidebarOpen && <span className="absolute left-0 top-1/2 -translate-y-1/2 h-5 w-0.5 rounded-r bg-cyan-400" />}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setInsightsOpen((current) => !current)}
-          className={`relative mt-1 flex h-10 w-10 items-center justify-center rounded-lg transition-all ${
-            insightsOpen ? 'bg-violet-500/15 text-violet-300 font-semibold shadow-[0_0_12px_rgba(167,139,250,0.15)]' : 'text-gray-400 hover:bg-white/[0.05] hover:text-gray-200'
-          }`}
-          title="Símbolos e Relações"
-        >
-          <Search className="h-5 w-5" />
-          {insightsOpen && <span className="absolute left-0 top-1/2 -translate-y-1/2 h-5 w-0.5 rounded-r bg-violet-400" />}
-        </button>
-
-        <div className="my-2 h-px w-6 bg-white/8" />
-
-        {onOpenArchitecture && (
-          <button
-            type="button"
-            onClick={onOpenArchitecture}
-            className="mt-1 flex h-10 w-10 items-center justify-center rounded-lg text-gray-400 hover:bg-cyan-500/15 hover:text-cyan-300 transition-all cursor-pointer"
-            title="Mapa de Arquitetura & AST"
-          >
-            <Network className="h-5 w-5" />
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={onOpenChanges}
-          className="mt-1 flex h-10 w-10 items-center justify-center rounded-lg text-gray-400 hover:bg-white/[0.05] hover:text-cyan-300 transition-all cursor-pointer"
-          title="Alterações e Diff"
-        >
-          <GitPullRequest className="h-5 w-5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenPreview}
-          className="mt-1 flex h-10 w-10 items-center justify-center rounded-lg text-gray-400 hover:bg-emerald-500/15 hover:text-emerald-300 transition-all"
-          title="Executar Preview"
-        >
-          <Play className="h-5 w-5" />
-        </button>
-
-        <div className="mt-auto flex flex-col items-center gap-1">
-          <span className="text-[10px] font-mono text-gray-400">{filenames.length}f</span>
-        </div>
-      </nav>
-
-      {/* ── 2. Sidebar Explorer ── */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden rounded-b-lg border border-slate-800/90 bg-[#080c12] shadow-2xl">
+      {/* ── 1. Sidebar Explorer (Consolidated without redundant icon rail) ── */}
       {sidebarOpen && (
         <>
           <aside
             style={{ width: explorerWidth }}
-            className="absolute inset-y-0 left-12 z-20 flex shrink-0 flex-col border-r border-slate-800/80 bg-[#090e15] md:relative md:left-auto md:z-auto"
+            className="absolute inset-y-0 left-0 z-20 flex shrink-0 flex-col border-r border-slate-800/80 bg-[#0b111a] md:relative md:left-auto md:z-auto"
           >
             {/* Header */}
             <div className="flex h-10 items-center justify-between border-b border-slate-800/80 px-3">
@@ -819,9 +753,40 @@ export function CodeEditor({
       )}
 
       {/* ── 3. Main Editor Body ── */}
-      <section className="flex min-w-0 flex-1 flex-col bg-[#07090e]">
-        {/* Editor Tabs */}
-        <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b border-white/8 bg-[#0b0e17] px-1 gap-1">
+      <section className="flex min-w-0 flex-1 flex-col bg-[#080c12]">
+        {/* Editor Tabs + Inline Explorer & Symbols Toggles */}
+        <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b border-slate-800/80 bg-[#0b111a] px-2 gap-1">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((current) => !current)}
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition cursor-pointer shrink-0 ${
+              sidebarOpen
+                ? 'border-sky-400/30 bg-sky-500/15 text-sky-200'
+                : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:text-white'
+            }`}
+            title="Mostrar/ocultar explorador de ficheiros"
+          >
+            <Folder className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Ficheiros</span>
+            <span className="font-mono text-[10px] opacity-75">({filenames.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setInsightsOpen((current) => !current)}
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition cursor-pointer shrink-0 mr-1 ${
+              insightsOpen
+                ? 'border-indigo-400/30 bg-indigo-500/15 text-indigo-200'
+                : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:text-white'
+            }`}
+            title="Símbolos e referências do projeto"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Símbolos</span>
+          </button>
+
+          <div className="h-4 w-px bg-slate-800 mx-0.5 shrink-0" />
+
           {visibleOpenFiles.map((filename) => {
             const active = filename === selectedFile;
             const isDirty = dirtyFiles.has(filename);
@@ -1056,40 +1021,42 @@ export function CodeEditor({
       )}
 
       {/* ── 5. Delete File Confirmation Modal ── */}
-      {fileToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-sm rounded-lg border border-white/10 bg-[#0d1117] p-5 shadow-2xl space-y-4">
-            <div className="flex items-center gap-3 text-rose-400">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-500/10 border border-rose-500/20">
-                <Trash2 className="h-5 w-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h4 className="text-sm font-semibold text-white">Eliminar Ficheiro</h4>
-                <p className="text-xs text-gray-400 font-mono truncate">{fileToDelete}</p>
-              </div>
-            </div>
-            <p className="text-xs text-gray-300 leading-relaxed">
-              Tem a certeza de que deseja eliminar permanentemente este ficheiro? Esta ação não pode ser desfeita.
-            </p>
-            <div className="flex justify-end gap-2 pt-2 border-t border-white/8">
-              <button
-                type="button"
-                onClick={() => setFileToDelete(null)}
-                className="rounded-md border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-gray-300 hover:bg-white/[0.08]"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDelete}
-                className="rounded-md border border-rose-500/30 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30"
-              >
-                Eliminar Ficheiro
-              </button>
-            </div>
+      <Modal
+        isOpen={Boolean(fileToDelete)}
+        onClose={() => setFileToDelete(null)}
+        title="Eliminar Ficheiro"
+        size="sm"
+        footer={(
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setFileToDelete(null)}
+              className="rounded-md border border-slate-700 bg-[#0f1722] px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmDelete}
+              className="rounded-md border border-rose-500/35 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+            >
+              Eliminar Ficheiro
+            </button>
           </div>
+        )}
+      >
+        <div className="space-y-3">
+          <div className="flex items-center gap-3 text-rose-400">
+            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-rose-500/10 border border-rose-500/20 shrink-0">
+              <Trash2 className="h-4 w-4" />
+            </div>
+            <p className="text-xs text-slate-300 font-mono truncate">{fileToDelete}</p>
+          </div>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Tem a certeza de que deseja eliminar permanentemente este ficheiro? Esta ação não pode ser desfeita.
+          </p>
         </div>
-      )}
+      </Modal>
       </div>
     </div>
   );

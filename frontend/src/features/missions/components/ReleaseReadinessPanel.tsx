@@ -58,7 +58,7 @@ export const ReleaseReadinessPanel: React.FC<ReleaseReadinessPanelProps> = ({
   return (
     <div className="flex flex-col h-full bg-slate-950 text-slate-100 rounded-lg overflow-hidden border border-slate-800 shadow-2xl">
       {/* Top Banner Header */}
-      <div className="flex flex-wrap items-center justify-between p-4 bg-slate-900/90 border-b border-slate-800 backdrop-blur">
+      <div className="flex flex-wrap items-center justify-between p-4 bg-[#0b111a] border-b border-slate-800">
         <div className="flex items-center space-x-3">
           <div className="p-2.5 bg-indigo-600/20 text-indigo-400 rounded-lg border border-indigo-500/30">
             <Rocket className="w-6 h-6" />

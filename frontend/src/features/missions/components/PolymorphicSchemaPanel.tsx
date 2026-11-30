@@ -290,7 +290,7 @@ export const PolymorphicSchemaPanel: React.FC<PolymorphicSchemaPanelProps> = ({ 
   };
 
   return (
-    <div data-testid="polymorphic-contracts-panel" className="space-y-6 rounded-xl border border-slate-800 bg-slate-950/80 p-6 text-slate-200 backdrop-blur-md">
+    <div data-testid="polymorphic-contracts-panel" className="space-y-6 rounded-xl border border-slate-800 bg-[#0b111a] p-6 text-slate-200">
       {/* Top Banner / Security Sentinel Badge */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
         <div className="flex items-center gap-3">

@@ -8,7 +8,6 @@ import {
   Network,
   RefreshCw,
   Search,
-  Sparkles,
   Zap,
 } from 'lucide-react';
 import type {
@@ -37,7 +36,7 @@ export const CodeIntelligenceHud: React.FC<CodeIntelligenceHudProps> = ({
   onReindex,
   onOpenArchitecture,
   onSearchSymbols,
-  onOpenChanges,
+  onOpenChanges: _onOpenChanges,
   isIndexing = false,
 }) => {
   // 1. Compute Stack items with verified/inferred evidence
@@ -144,7 +143,7 @@ export const CodeIntelligenceHud: React.FC<CodeIntelligenceHudProps> = ({
   if (!projectContext) return null;
 
   return (
-    <div className="w-full border-b border-white/10 bg-gradient-to-r from-[#090e17] via-[#0b121e] to-[#070b13] px-3.5 py-2.5 text-xs text-gray-300">
+    <div className="w-full border-b border-slate-800/80 bg-[#0b111a] px-3.5 py-1.5 text-xs text-slate-300">
       {/* ── Top Row: Project Header, Stack, Primary Entrypoint, Freshness, Actions ── */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         {/* Left Section: Project & Stack */}
@@ -245,10 +244,10 @@ export const CodeIntelligenceHud: React.FC<CodeIntelligenceHudProps> = ({
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 freshness.status === 'FRESH'
-                  ? 'bg-emerald-400 animate-pulse'
+                  ? 'bg-emerald-400'
                   : freshness.status === 'PARTIALLY_STALE'
                   ? 'bg-amber-400'
-                  : 'bg-rose-400 animate-ping'
+                  : 'bg-rose-400'
               }`}
             />
             <span>{freshness.status}</span>
@@ -262,7 +261,7 @@ export const CodeIntelligenceHud: React.FC<CodeIntelligenceHudProps> = ({
               disabled={isIndexing}
               className={`flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer ${
                 isStale
-                  ? 'border-amber-400/50 bg-amber-400/20 text-amber-100 hover:bg-amber-400/30 animate-pulse'
+                  ? 'border-amber-400/50 bg-amber-400/18 text-amber-100 hover:bg-amber-400/28'
                   : 'border-white/10 bg-white/[0.04] text-gray-300 hover:bg-white/[0.08] hover:text-white'
               } disabled:opacity-50`}
               title="Atualizar árvore e re-computar snapshot AST"
@@ -297,19 +296,6 @@ export const CodeIntelligenceHud: React.FC<CodeIntelligenceHudProps> = ({
               <Search className="h-3.5 w-3.5" />
             </button>
           )}
-
-          {/* Action: Assisted Changes */}
-          {onOpenChanges && (
-            <button
-              type="button"
-              onClick={onOpenChanges}
-              className="flex items-center gap-1 rounded border border-violet-400/30 bg-violet-400/10 px-2 py-1 text-xs font-semibold text-violet-200 hover:bg-violet-400/20 transition-all cursor-pointer"
-              title="Alteração Assistida por IA"
-            >
-              <Sparkles className="h-3 w-3 text-violet-300" />
-              <span>Alteração</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -317,7 +303,7 @@ export const CodeIntelligenceHud: React.FC<CodeIntelligenceHudProps> = ({
       {isStale && (
         <div className="mt-2.5 flex items-center justify-between gap-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200 animate-fadeIn">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="flex h-2 w-2 rounded-full bg-amber-400 animate-ping shrink-0" />
+            <span className="flex h-2 w-2 rounded-full bg-amber-400 shrink-0" />
             <span className="font-semibold uppercase tracking-wider text-[11px] text-amber-300">
               Arquitetura STALE:
             </span>

@@ -269,18 +269,17 @@ export const StudyGeneratedDocumentView: React.FC<StudyGeneratedDocumentViewProp
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       {/* Top Banner / Card */}
-      <div className="rounded-xl border border-white/10 bg-black/40 backdrop-blur-md p-6 space-y-4">
+      <div className="rounded-xl border border-slate-800/80 bg-[#0b111a] p-6 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <FileText className="h-5 w-5 text-cyan-400" />
+              <FileText className="h-5 w-5 text-sky-400" />
               <h2 className="text-lg font-semibold text-white">
-                Composição & Geração Documental (Fase 5)
+                Composição & Geração Documental
               </h2>
             </div>
-            <p className="text-xs text-gray-400">
-              Gera documentos de estudo aprofundados (PDF de alta fidelidade e DOCX) a partir do plano editorial
-              e síntese visual com inferência local (qwen3.5:9b).
+            <p className="text-xs text-slate-400">
+              Gera documentos de estudo aprofundados (PDF editorial e DOCX) a partir do plano e síntese visual com IA local.
             </p>
           </div>
 
@@ -526,7 +525,7 @@ export const StudyGeneratedDocumentView: React.FC<StudyGeneratedDocumentViewProp
 
       {/* QA Quality Assurance Panel */}
       {qaReport && (
-        <div className="rounded-xl border border-white/10 bg-black/40 backdrop-blur-md p-6 space-y-4">
+        <div className="rounded-xl border border-slate-800 bg-[#0b111a] p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-white/5 pb-3">
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-5 w-5 text-emerald-400" />

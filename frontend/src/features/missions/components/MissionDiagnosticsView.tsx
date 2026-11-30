@@ -54,42 +54,70 @@ export const MissionDiagnosticsView: React.FC<MissionDiagnosticsViewProps> = ({
   onOpenInCode,
   onSendCommand,
 }) => {
-  const [activeCategory, setActiveCategory] = useState<DiagnosticCategory>('runtime');
+  const [activeCategory, setActiveCategory] = useState<DiagnosticCategory>('requirements');
   const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
   const [selectedAdvancedPhase, setSelectedAdvancedPhase] = useState<string>('F40');
+  const [showTechnicalInspector, setShowTechnicalInspector] = useState<boolean>(false);
+
+  const tabs: Array<{ id: DiagnosticCategory; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'requirements', label: 'Requisitos & Diff', icon: Layers },
+    { id: 'planning', label: 'Planeamento & DAG', icon: GitBranch },
+    { id: 'execution', label: 'Execução & Cura', icon: Wrench },
+    { id: 'security', label: 'Segurança', icon: ShieldCheck },
+    { id: 'evidence', label: 'Evidência', icon: FileCheck },
+    ...(showTechnicalInspector
+      ? [
+          { id: 'runtime' as const, label: 'Runtime (Técnico)', icon: Activity },
+          { id: 'reliability' as const, label: 'Fiabilidade (Técnico)', icon: Sparkles },
+          { id: 'advanced' as const, label: 'Arquivo de Fases', icon: Cpu },
+        ]
+      : []),
+  ];
 
   return (
     <div className="space-y-4 max-w-7xl mx-auto">
-      {/* 1. COMPACT DIAGNOSTICS SUB-NAV (CLEAN PILLS) */}
-      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/8 pb-2.5">
-        {[
-          { id: 'runtime', label: 'Runtime (F71)', icon: Activity },
-          { id: 'reliability', label: 'Confiabilidade (F72)', icon: Sparkles },
-          { id: 'requirements', label: 'Requisitos', icon: Layers },
-          { id: 'planning', label: 'Planeamento & DAG', icon: GitBranch },
-          { id: 'execution', label: 'Execução & Cura', icon: Wrench },
-          { id: 'security', label: 'Segurança', icon: ShieldCheck },
-          { id: 'evidence', label: 'Evidência', icon: FileCheck },
-          { id: 'advanced', label: 'Arquivo de Fases', icon: Cpu },
-        ].map((tab) => {
-          const isActive = activeCategory === tab.id;
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              id={`diag-subtab-${tab.id}`}
-              onClick={() => setActiveCategory(tab.id as DiagnosticCategory)}
-              className={`flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                isActive
-                  ? 'bg-cyan-500/15 text-cyan-200 font-semibold border border-cyan-400/30'
-                  : 'text-gray-400 hover:bg-white/5 hover:text-gray-200'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
+      {/* 1. COMPACT DIAGNOSTICS SUB-NAV + OPT-IN TECHNICAL INSPECTOR TOGGLE */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto">
+          {tabs.map((tab) => {
+            const isActive = activeCategory === tab.id;
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                id={`diag-subtab-${tab.id}`}
+                onClick={() => setActiveCategory(tab.id)}
+                className={`flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-sky-500/15 text-sky-200 font-semibold border border-sky-400/30'
+                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            const next = !showTechnicalInspector;
+            setShowTechnicalInspector(next);
+            if (!next && ['runtime', 'reliability', 'advanced'].includes(activeCategory)) {
+              setActiveCategory('requirements');
+            }
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+            showTechnicalInspector
+              ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
+              : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:text-white'
+          }`}
+        >
+          <Cpu className="h-3.5 w-3.5" />
+          <span>{showTechnicalInspector ? 'Ocultar Inspector Técnico' : 'Inspector Técnico'}</span>
+        </button>
       </div>
 
       {/* 2. TAB: RUNTIME (F71 PRODUCTION OPERATIONS) */}

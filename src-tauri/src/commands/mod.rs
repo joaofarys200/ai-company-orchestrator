@@ -7,5 +7,7 @@ pub mod projects;
 pub mod security;
 pub mod storage;
 pub mod study;
+pub mod study_import;
 pub mod system;
+pub mod vault;
 pub mod workers;

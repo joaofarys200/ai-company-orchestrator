@@ -18,6 +18,9 @@ from services.study_integration.contracts import normalize_chat_session_id
 CHAT_HANDLERS = {
     "directive": "directive",
     "select_template": "select_template",
+    "web_search_query": "web_search_query",
+    "web_fetch_page": "web_fetch_page",
+    "web_research_cancel": "web_research_cancel",
 }
 
 
@@ -167,13 +170,20 @@ class ChatWebSocketHandler:
         }
         if study_context is not None:
             task_kwargs["study_context"] = study_context
-        asyncio.create_task(
-            self.callbacks.run_orchestration_task(
-                prompt_with_context,
-                database_session.id,
-                **task_kwargs,
-            )
+        coro = self.callbacks.run_orchestration_task(
+            prompt_with_context,
+            database_session.id,
+            **task_kwargs,
         )
+        from workers.common.domain_bridge import current_worker_context
+
+        if (
+            current_worker_context() is not None
+            and callable(getattr(self.callbacks, "run_in_main_loop", None))
+        ):
+            self.callbacks.run_in_main_loop(coro)
+        else:
+            asyncio.create_task(coro)
 
     async def select_template(
         self,
@@ -200,3 +210,128 @@ class ChatWebSocketHandler:
         await self.connections.broadcast(
             self.callbacks.build_template_payload(template_name)
         )
+
+    async def web_search_query(
+        self,
+        websocket: Any,
+        message: dict,
+        _session: WebSocketSessionState,
+    ) -> None:
+        from services.web_intelligence_service import (
+            WebResearchCancelledError,
+            get_web_intelligence_service,
+            register_web_research_cancel_event,
+            unregister_web_research_cancel_event,
+        )
+
+        req_id = message.get("request_id")
+        query = str(message.get("query") or "").strip()
+        op_id = str(message.get("operation_id") or f"web_{uuid.uuid4().hex[:10]}")
+        try:
+            max_results = min(max(int(message.get("max_results", 6) or 6), 1), 10)
+        except (TypeError, ValueError):
+            max_results = 6
+
+        ev = register_web_research_cancel_event(op_id)
+        try:
+            hits = await get_web_intelligence_service().search_web(
+                query,
+                max_results=max_results,
+                cancel_event=ev,
+            )
+            payload: dict[str, Any] = {
+                "type": "web_search_result",
+                "operation_id": op_id,
+                "query": query,
+                "hits": [h.to_citation_dict(fetched=False) for h in hits],
+            }
+            if isinstance(req_id, str):
+                payload["request_id"] = req_id
+            await self.connections.send(websocket, payload)
+        except WebResearchCancelledError as exc:
+            await self.connections.send(
+                websocket,
+                {
+                    "type": "web_search_result",
+                    "operation_id": op_id,
+                    "query": query,
+                    "hits": [],
+                    "cancelled": True,
+                    "error": str(exc),
+                    **({"request_id": req_id} if isinstance(req_id, str) else {}),
+                },
+            )
+        except Exception as exc:
+            await self.connections.send(
+                websocket,
+                {
+                    "type": "web_search_result",
+                    "operation_id": op_id,
+                    "query": query,
+                    "hits": [],
+                    "error": str(exc),
+                    **({"request_id": req_id} if isinstance(req_id, str) else {}),
+                },
+            )
+        finally:
+            unregister_web_research_cancel_event(op_id)
+
+    async def web_fetch_page(
+        self,
+        websocket: Any,
+        message: dict,
+        _session: WebSocketSessionState,
+    ) -> None:
+        from services.web_intelligence_service import get_web_intelligence_service
+
+        req_id = message.get("request_id")
+        url = str(message.get("url") or "").strip()
+        try:
+            page = await get_web_intelligence_service().fetch_page(url)
+            payload: dict[str, Any] = {
+                "type": "web_fetch_page_result",
+                "ok": True,
+                "page": {
+                    "title": page.title,
+                    "url": page.final_url,
+                    "domain": page.domain,
+                    "published_at": page.published_at,
+                    "excerpt": page.excerpt,
+                    "content_text": page.content_text,
+                    "injection_filtered": page.injection_filtered,
+                },
+            }
+        except Exception as exc:
+            payload = {
+                "type": "web_fetch_page_result",
+                "ok": False,
+                "url": url,
+                "error": str(exc),
+            }
+        if isinstance(req_id, str):
+            payload["request_id"] = req_id
+        await self.connections.send(websocket, payload)
+
+    async def web_research_cancel(
+        self,
+        websocket: Any,
+        message: dict,
+        _session: WebSocketSessionState,
+    ) -> None:
+        from services.web_intelligence_service import cancel_web_research_operation
+
+        req_id = message.get("request_id")
+        op_id = str(message.get("operation_id") or "").strip() or None
+        cancelled = cancel_web_research_operation(op_id)
+        payload: dict[str, Any] = {
+            "type": "web_research_status",
+            "operation_id": op_id or "",
+            "status": "CANCELLED" if cancelled else "IDLE",
+            "stage": "CANCELLED" if cancelled else "IDLE",
+            "message": "Pesquisa Web cancelada a pedido do utilizador." if cancelled else "Nenhuma pesquisa Web ativa.",
+            "pages_consulted": [],
+            "sources_count": 0,
+        }
+        if isinstance(req_id, str):
+            payload["request_id"] = req_id
+        await self.connections.broadcast(payload)
