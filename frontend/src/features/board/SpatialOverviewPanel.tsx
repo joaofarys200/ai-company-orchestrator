@@ -11,6 +11,7 @@ import {
   FileText,
   Activity,
   FolderOpen,
+  Workflow,
 } from 'lucide-react';
 import type { SpatialBoardDomain } from './boardBuilders';
 import type {
@@ -286,6 +287,22 @@ export const SpatialOverviewPanel: React.FC<SpatialOverviewPanelProps> = ({
             </p>,
             'Abrir Cockpit Sentinel',
             () => onJumpToTarget({ domain: 'sentinel', sentinelTab: 'overview' })
+          )}
+        </div>
+      )}
+
+      {domain === 'workflow' && (
+        <div className={`grid gap-4 ${focusedCard ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'}`}>
+          {renderCard(
+            'workflow_studio_overview',
+            'Workflow Studio & Motor DAG',
+            'Automações visuais persistentes geridas em Rust',
+            <Workflow className="h-4 w-4" />,
+            <p className="text-slate-400">
+              Criação assistida por entrevista JARVIS, canvas interativo de nós, integrações reais, aprovações humanas e recuperação após reinício.
+            </p>,
+            'Abrir Workflow Studio',
+            () => onJumpToTarget({ domain: 'workflow' })
           )}
         </div>
       )}

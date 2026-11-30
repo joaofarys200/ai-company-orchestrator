@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State};
 
-use crate::commands::media::{ActiveDispatch, RuntimeServices};
+use crate::commands::media::{ActiveDispatch, DispatchLifecycleState, RuntimeServices};
 use crate::commands::security::permission_record_to_frontend_json;
 use crate::error::AppError;
 use crate::permissions::gateway::PermissionGateway;
@@ -265,6 +265,136 @@ fn spawn_worker_stream_forwarder(
     });
 }
 
+/// Cancels an active client dispatch (either staged workflow generation or worker RPC)
+/// atomically respecting `Committing`/`Completed` transaction boundaries.
+pub async fn cancel_active_dispatch_by_id(
+    workers: &crate::workers::supervisor::WorkerSupervisor,
+    active_dispatches: &Arc<tokio::sync::Mutex<std::collections::HashMap<String, ActiveDispatch>>>,
+    request_id: &str,
+    reason: &str,
+) -> Result<bool, AppError> {
+    let cleaned = request_id.trim();
+    if cleaned.is_empty() {
+        return Ok(false);
+    }
+    let entry = {
+        let guard = active_dispatches.lock().await;
+        guard.get(cleaned).cloned()
+    };
+    let Some(entry) = entry else {
+        return Ok(false);
+    };
+
+    {
+        let mut lifecycle = entry.lifecycle.lock().await;
+        if matches!(
+            *lifecycle,
+            DispatchLifecycleState::Committing | DispatchLifecycleState::Completed
+        ) {
+            return Ok(false);
+        }
+        *lifecycle = DispatchLifecycleState::Cancelling;
+    }
+
+    {
+        let mut rsn_guard = entry.cancel_reason.lock().await;
+        *rsn_guard = Some(reason.to_string());
+    }
+    let _ = entry.cancel_tx.send(true);
+
+    if let Some((role, worker_req_id)) = entry.current_worker_target().await {
+        workers
+            .cancel_task(role, &worker_req_id, reason)
+            .await
+            .map_err(|err| AppError::new("WORKER_CANCEL_FAILED", err.to_string()))?;
+    }
+
+    Ok(true)
+}
+
+/// Registers and executes `workflow_ai_generate` asynchronously with staged progress and
+/// cooperative end-to-end cancellation while keeping `active_dispatches` clean on every outcome.
+pub async fn dispatch_workflow_ai_generate_async(
+    on_event: Option<crate::workflows::dispatch::ProgressEventSink>,
+    workflows: Arc<crate::workflows::WorkflowEngine>,
+    active_dispatches: Arc<tokio::sync::Mutex<std::collections::HashMap<String, ActiveDispatch>>>,
+    message: Value,
+    correlation_key: String,
+    before_commit_hook: Option<crate::workflows::dispatch::AsyncLifecycleHook>,
+    extra_progress_sink: Option<crate::workflows::dispatch::ProgressEventSink>,
+) -> Result<tauri::async_runtime::JoinHandle<Result<crate::workflows::dispatch::WorkflowGenerateResult, AppError>>, AppError> {
+    let (entry, cancel_rx) = ActiveDispatch::for_staged_operation(Some(WorkerPoolRole::Ai));
+    {
+        let mut active = active_dispatches.lock().await;
+        if active.contains_key(&correlation_key) {
+            return Err(AppError::new(
+                "DUPLICATE_REQUEST_ID",
+                format!("Pedido `{correlation_key}` já está em execução."),
+            ));
+        }
+        active.insert(correlation_key.clone(), entry.clone());
+    }
+
+    let handle = tauri::async_runtime::spawn(async move {
+        let ev_for_prog = on_event.clone();
+        let on_progress: crate::workflows::dispatch::ProgressEventSink = Arc::new(move |ev| {
+            if let Some(ref sink) = ev_for_prog {
+                sink(ev.clone());
+            }
+            if let Some(ref extra) = extra_progress_sink {
+                extra(ev);
+            }
+        });
+
+        let opts = crate::workflows::dispatch::WorkflowGenerateExecutionOptions {
+            request_id: correlation_key.clone(),
+            dispatch: entry.clone(),
+            cancel_rx,
+            on_progress: Some(on_progress),
+            before_commit_hook,
+        };
+
+        let result = crate::workflows::dispatch::execute_workflow_generate_with_lifecycle(
+            &workflows,
+            &message,
+            opts,
+        )
+        .await;
+
+        // Always remove active dispatch record before emitting terminal result across all paths.
+        active_dispatches.lock().await.remove(&correlation_key);
+
+        match &result {
+            Ok(crate::workflows::dispatch::WorkflowGenerateResult::Completed(events))
+            | Ok(crate::workflows::dispatch::WorkflowGenerateResult::Cancelled { events, .. }) => {
+                if let Some(ref sink) = on_event {
+                    for ev in events.iter().cloned() {
+                        sink(attach_request_id(ev, Some(&correlation_key), ""));
+                    }
+                }
+            }
+            Err(err) => {
+                if let Some(ref sink) = on_event {
+                    sink(attach_request_id(
+                        json!({
+                            "type": "workflow_ai_generate_failed",
+                            "code": err.code,
+                            "message": err.message,
+                            "content": err.message,
+                        }),
+                        Some(&correlation_key),
+                        "",
+                    ));
+                }
+            }
+        }
+
+        result
+    });
+
+    Ok(handle)
+}
+
 #[tauri::command]
 pub async fn dispatch_client_message(
     app: AppHandle,
@@ -366,6 +496,40 @@ pub async fn dispatch_client_message(
         return Ok(Value::Null);
     }
 
+    if let Some(events) = crate::workflows::dispatch::try_execute_workflow_fast_path(
+        &services.workflows,
+        &msg_type,
+        &message,
+    )
+    .await?
+    {
+        emit_fast_path_events(&app, events, client_request_id.as_deref());
+        return Ok(Value::Null);
+    }
+
+    if let Some(events) = crate::storage::study_catalog_ops::try_execute_study_fast_path(
+        &services.project_root,
+        &services.study_store,
+        &msg_type,
+        &message,
+    )
+    .await?
+    {
+        emit_fast_path_events(&app, events, client_request_id.as_deref());
+        return Ok(Value::Null);
+    }
+
+    if let Some(events) = crate::storage::study_modes_ops::try_execute_study_modes_fast_path(
+        &services.project_root,
+        &msg_type,
+        &message,
+    )
+    .await?
+    {
+        emit_fast_path_events(&app, events, client_request_id.as_deref());
+        return Ok(Value::Null);
+    }
+
     if let Some(events) = crate::commands::project_dispatch::try_execute_project_fast_path(
         &app, &*services, &msg_type, &message,
     )
@@ -420,13 +584,12 @@ pub async fn dispatch_client_message(
         .clone()
         .unwrap_or_else(|| worker_req_id.clone());
 
-    services.active_dispatches.lock().await.insert(
-        correlation_key.clone(),
-        ActiveDispatch {
-            role,
-            worker_request_id: worker_req_id.clone(),
-        },
-    );
+    let (active_entry, _cancel_rx) = ActiveDispatch::for_worker(role, worker_req_id.clone());
+    services
+        .active_dispatches
+        .lock()
+        .await
+        .insert(correlation_key.clone(), active_entry);
 
     spawn_worker_stream_forwarder(
         app,
@@ -449,29 +612,13 @@ pub async fn cancel_client_request(
     request_id: String,
     reason: Option<String>,
 ) -> Result<bool, AppError> {
-    let cleaned = request_id.trim();
-    if cleaned.is_empty() {
-        return Ok(false);
-    }
-    let active = services
-        .active_dispatches
-        .lock()
-        .await
-        .get(cleaned)
-        .cloned();
-    let Some(entry) = active else {
-        return Ok(false);
-    };
-    services
-        .workers
-        .cancel_task(
-            entry.role,
-            &entry.worker_request_id,
-            reason.as_deref().unwrap_or("user_cancelled"),
-        )
-        .await
-        .map_err(|err| AppError::new("WORKER_CANCEL_FAILED", err.to_string()))?;
-    Ok(true)
+    cancel_active_dispatch_by_id(
+        &services.workers,
+        &services.active_dispatches,
+        &request_id,
+        reason.as_deref().unwrap_or("user_cancelled"),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -733,5 +880,526 @@ mod tests {
         .unwrap();
         assert_eq!(del_dec[0]["type"], "decisions_updated");
         assert!(del_dec[0]["decisions"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn workflow_generate_progress_tracker_enforces_order_dedup_and_no_fake_percent() {
+        use crate::workflows::dispatch::{GenerationStage, WorkflowGenerateProgressTracker};
+
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_buf = Arc::clone(&captured);
+        let tracker = WorkflowGenerateProgressTracker::new(
+            "req-tracker-1".into(),
+            Some(Arc::new(move |v| {
+                sink_buf.lock().unwrap().push(v);
+            })),
+        );
+
+        tracker.emit_stage(
+            GenerationStage::ContextPrep,
+            "active",
+            "indeterminate",
+            None,
+            None,
+            "Preparar...",
+            None,
+        );
+        // Duplicate frame must be suppressed
+        tracker.emit_stage(
+            GenerationStage::ContextPrep,
+            "active",
+            "indeterminate",
+            None,
+            None,
+            "Preparar...",
+            None,
+        );
+        tracker.emit_stage(
+            GenerationStage::AiInference,
+            "active",
+            "indeterminate",
+            None,
+            None,
+            "Inferência...",
+            Some(json!({ "nodes_detected": 1 })),
+        );
+        // Out-of-order backward stage must be dropped
+        tracker.emit_stage(
+            GenerationStage::ContextPrep,
+            "completed",
+            "quantifiable",
+            Some(1),
+            Some(1),
+            "Regressão fora de ordem",
+            None,
+        );
+        tracker.emit_stage(
+            GenerationStage::LayoutAndValidation,
+            "completed",
+            "quantifiable",
+            Some(3),
+            Some(3),
+            "Validado",
+            None,
+        );
+        tracker.emit_stage(
+            GenerationStage::Persistence,
+            "completed",
+            "quantifiable",
+            Some(1),
+            Some(1),
+            "Persistido",
+            None,
+        );
+        // Post-terminal events must be ignored
+        tracker.emit_stage(
+            GenerationStage::Persistence,
+            "cancelled",
+            "indeterminate",
+            None,
+            None,
+            "Tardio",
+            None,
+        );
+
+        let items = captured.lock().unwrap().clone();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["stage"], "context_prep");
+        assert_eq!(items[0]["progress_kind"], "indeterminate");
+        assert!(items[0]["percent"].is_null(), "indeterminate must not invent percent");
+        assert_eq!(items[1]["stage"], "ai_inference");
+        assert!(items[1]["percent"].is_null());
+        assert_eq!(items[2]["stage"], "layout_and_validation");
+        assert_eq!(items[2]["progress_kind"], "quantifiable");
+        assert_eq!(items[2]["percent"], 100.0);
+        assert_eq!(items[3]["stage"], "persistence");
+        assert_eq!(items[3]["status"], "completed");
+        let seqs: Vec<u64> = items.iter().map(|v| v["seq"].as_u64().unwrap()).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4]);
+    }
+
+    #[tokio::test]
+    async fn workflow_generate_lifecycle_cancellation_isolation_and_integrity_suite() {
+        use crate::permissions::gateway::PermissionGateway;
+        use crate::storage::sqlite::SqliteDatabase;
+        use crate::workers::supervisor::{WorkerSupervisor, WorkerSupervisorConfig};
+        use crate::workflows::dispatch::WorkflowGenerateResult;
+        use crate::workflows::WorkflowEngine;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ws_root = dir.path().join("ws");
+        let stub_res = dir.path().join("res");
+        let workers_dir = stub_res.join("workers");
+        let marker_dir = dir.path().join("markers");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        std::fs::create_dir_all(&workers_dir).unwrap();
+        std::fs::create_dir_all(&marker_dir).unwrap();
+
+        let stub_worker = format!(
+            r#"import json, os, sys, threading, time
+from pathlib import Path
+
+MARKER_DIR = Path(r"{marker_dir}")
+role_hint = os.environ.get("JARVIS_WORKER_ROLE", "ai")
+cancel_flags = {{}}
+lock = threading.Lock()
+
+sys.stdout.write(json.dumps({{
+    "jsonrpc": "2.0",
+    "method": "worker.ready",
+    "params": {{"worker_type": role_hint, "pid": os.getpid(), "version": "1.0.0", "capabilities": ["workflow.ai_generate"]}}
+}}) + "\n")
+sys.stdout.flush()
+
+def valid_dag(url="https://api.example.com/ok"):
+    return {{
+        "summary": "Fluxo validado",
+        "definition": {{
+            "nodes": [
+                {{
+                    "node_key": "trig_1",
+                    "node_type": "trigger.manual",
+                    "category": "trigger",
+                    "label": "Iniciar",
+                    "description": "",
+                    "config": {{}},
+                    "pos_x": 0.0,
+                    "pos_y": 0.0,
+                    "timeout_secs": None,
+                    "retry_max": 0,
+                    "retry_backoff_ms": 0
+                }},
+                {{
+                    "node_key": "gate_1",
+                    "node_type": "approval.gate",
+                    "category": "approval",
+                    "label": "Aprovar",
+                    "description": "",
+                    "config": {{"title": "Aprovar envio", "description": "Confirmar"}},
+                    "pos_x": 0.0,
+                    "pos_y": 0.0,
+                    "timeout_secs": None,
+                    "retry_max": 0,
+                    "retry_backoff_ms": 0
+                }},
+                {{
+                    "node_key": "http_1",
+                    "node_type": "integration.http_request",
+                    "category": "integration",
+                    "label": "HTTP",
+                    "description": "",
+                    "config": {{"url": url, "method": "GET"}},
+                    "pos_x": 0.0,
+                    "pos_y": 0.0,
+                    "timeout_secs": None,
+                    "retry_max": 0,
+                    "retry_backoff_ms": 0
+                }}
+            ],
+            "edges": [
+                {{"source_node_key": "trig_1", "source_port": "out", "target_node_key": "gate_1", "target_port": "in", "condition_label": None}},
+                {{"source_node_key": "gate_1", "source_port": "approved", "target_node_key": "http_1", "target_port": "in", "condition_label": "approved"}}
+            ]
+        }}
+    }}
+
+def run_generate(req_id, params):
+    MARKER_DIR.joinpath(f"started_{{req_id}}.flag").write_text("1", encoding="utf-8")
+    obj = str(params.get("objective") or "")
+    if "FAIL_WORKER" in obj:
+        resp = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32001, "message": "Synthetic worker inference error"}}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+        return
+
+    if "SLOW_CANCEL" in obj:
+        # Emit real node milestone then poll cancellation_check cooperatively
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "task.progress",
+            "params": {{
+                "request_id": req_id,
+                "stage": "ai_inference",
+                "progress": 0.0,
+                "message": "Modelo a gerar nós (1 nó(s) concluído(s))...",
+                "metadata": {{"quantifiable": False, "nodes_detected": 1}}
+            }}
+        }}) + "\n")
+        sys.stdout.flush()
+        for _ in range(100):
+            with lock:
+                ev = cancel_flags.get(req_id)
+            if ev and ev.is_set():
+                MARKER_DIR.joinpath(f"cancel_observed_{{req_id}}.flag").write_text("cancelled", encoding="utf-8")
+                sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{"status": "cancelled", "partial_content": "partial"}}}}) + "\n")
+                sys.stdout.flush()
+                return
+            time.sleep(0.02)
+
+    url = "http://169.254.169.254/latest/meta-data/" if "SSRF_BAD" in obj else "https://api.example.com/ok"
+    sys.stdout.write(json.dumps({{
+        "jsonrpc": "2.0",
+        "method": "task.progress",
+        "params": {{
+            "request_id": req_id,
+            "stage": "ai_inference",
+            "progress": 0.0,
+            "message": "Modelo a gerar nós (2 nó(s) concluído(s))...",
+            "metadata": {{"quantifiable": False, "nodes_detected": 2}}
+        }}
+    }}) + "\n")
+    sys.stdout.flush()
+    time.sleep(0.03)
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": valid_dag(url)}}) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {{}}
+    if method == "system.ping":
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "method": "system.pong", "params": {{"sequence": int(params.get("sequence") or 0), "rss_memory_mb": 14.0, "active_tasks": 0}}}}) + "\n")
+        sys.stdout.flush()
+        continue
+    if method == "task.cancel":
+        tid = str(params.get("request_id") or "")
+        with lock:
+            ev = cancel_flags.setdefault(tid, threading.Event())
+            ev.set()
+        continue
+    if method == "worker.init":
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{"role": role_hint, "ready": True}}}}) + "\n")
+        sys.stdout.flush()
+        continue
+    if method == "worker.shutdown":
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{"closing": True}}}}) + "\n")
+        sys.stdout.flush()
+        break
+    if method == "workflow.ai_generate":
+        with lock:
+            cancel_flags[req_id] = threading.Event()
+        t = threading.Thread(target=run_generate, args=(req_id, params), daemon=True)
+        t.start()
+        continue
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32601, "message": f"Unknown {{method}}"}}}}) + "\n")
+    sys.stdout.flush()
+"#,
+            marker_dir = marker_dir.to_string_lossy()
+        );
+        std::fs::write(workers_dir.join("worker_boot.py"), stub_worker).unwrap();
+
+        let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let venv_py = repo_root.join("venv").join("Scripts").join("python.exe");
+        let py_bin = if venv_py.is_file() { venv_py } else { std::path::PathBuf::from("python") };
+
+        let mut cfg = WorkerSupervisorConfig::for_workspace(ws_root.clone()).with_resource_root(stub_res);
+        cfg.python_executable = Some(py_bin);
+        cfg.ready_timeout = Duration::from_secs(10);
+        let workers = Arc::new(WorkerSupervisor::new(cfg));
+        let db = Arc::new(SqliteDatabase::open(ws_root.join("wf_cancel_test.db")).unwrap());
+        let perms = Arc::new(PermissionGateway::new(Duration::from_secs(30)));
+        let engine = WorkflowEngine::open(ws_root.clone(), Arc::clone(&db), perms, Some(Arc::clone(&workers)), None);
+        let active_dispatches: Arc<tokio::sync::Mutex<std::collections::HashMap<String, ActiveDispatch>>> =
+            Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+
+        async fn count_workflows(db: &SqliteDatabase) -> i64 {
+            db.read_with(|c| {
+                c.query_row("SELECT COUNT(*) FROM workflows", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap()
+        }
+
+        // Scenario 1: Cancel BEFORE inference starts -> worker must NOT be called, 0 DB rows, active_dispatches empty
+        {
+            let (entry, cancel_rx) = ActiveDispatch::for_staged_operation(Some(WorkerPoolRole::Ai));
+            active_dispatches.lock().await.insert("req-pre-cancel".into(), entry.clone());
+            let cancelled = cancel_active_dispatch_by_id(&workers, &active_dispatches, "req-pre-cancel", "pre_cancel")
+                .await
+                .unwrap();
+            assert!(cancelled);
+            let res = crate::workflows::dispatch::execute_workflow_generate_with_lifecycle(
+                &engine,
+                &json!({ "type": "workflow_ai_generate", "name": "PreCancel", "description": "Never called" }),
+                crate::workflows::dispatch::WorkflowGenerateExecutionOptions {
+                    request_id: "req-pre-cancel".into(),
+                    dispatch: entry,
+                    cancel_rx,
+                    on_progress: None,
+                    before_commit_hook: None,
+                },
+            )
+            .await
+            .unwrap();
+            active_dispatches.lock().await.remove("req-pre-cancel");
+            assert!(matches!(res, WorkflowGenerateResult::Cancelled { stage: "context_prep", .. }));
+            assert_eq!(count_workflows(&db).await, 0);
+            assert!(active_dispatches.lock().await.is_empty());
+            let started_flags: Vec<_> = std::fs::read_dir(&marker_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("started_"))
+                .collect();
+            assert_eq!(started_flags.len(), 0, "worker must never receive RPC when cancelled before inference");
+        }
+
+        // Scenario 2: Cancel DURING inference -> task.cancel reaches Python worker, 0 DB rows, active_dispatches cleaned
+        {
+            let prog_buf: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let prog_sink_buf = Arc::clone(&prog_buf);
+            let handle = dispatch_workflow_ai_generate_async(
+                None,
+                Arc::clone(&engine),
+                Arc::clone(&active_dispatches),
+                json!({ "type": "workflow_ai_generate", "name": "DuringCancel", "description": "SLOW_CANCEL objective" }),
+                "req-during-cancel".into(),
+                None,
+                Some(Arc::new(move |ev| prog_sink_buf.lock().unwrap().push(ev))),
+            )
+            .await
+            .unwrap();
+
+            // Wait until worker emitted ai_inference progress
+            for _ in 0..100 {
+                if prog_buf.lock().unwrap().iter().any(|e| e["stage"] == "ai_inference") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let cancelled = cancel_active_dispatch_by_id(&workers, &active_dispatches, "req-during-cancel", "user_aborted")
+                .await
+                .unwrap();
+            assert!(cancelled);
+            let out = handle.await.unwrap().unwrap();
+            assert!(matches!(out, WorkflowGenerateResult::Cancelled { stage: "ai_inference", .. }));
+            assert_eq!(count_workflows(&db).await, 0);
+            assert!(active_dispatches.lock().await.is_empty());
+
+            // Verify Python worker explicitly observed task.cancel
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let cancel_markers: Vec<_> = std::fs::read_dir(&marker_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("cancel_observed_"))
+                .collect();
+            assert!(!cancel_markers.is_empty(), "Python worker must observe task.cancel frame");
+        }
+
+        // Scenario 3: Cancel AFTER inference (during post-inference before commit gate) -> 0 DB rows
+        {
+            let ad_ref = Arc::clone(&active_dispatches);
+            let w_ref = Arc::clone(&workers);
+            let hook: crate::workflows::dispatch::AsyncLifecycleHook = Arc::new(move || {
+                let ad = Arc::clone(&ad_ref);
+                let w = Arc::clone(&w_ref);
+                Box::pin(async move {
+                    let ok = cancel_active_dispatch_by_id(&w, &ad, "req-post-cancel", "post_inference_cancel")
+                        .await
+                        .unwrap();
+                    assert!(ok);
+                })
+            });
+            let handle = dispatch_workflow_ai_generate_async(
+                None,
+                Arc::clone(&engine),
+                Arc::clone(&active_dispatches),
+                json!({ "type": "workflow_ai_generate", "name": "PostCancel", "description": "Fast ok" }),
+                "req-post-cancel".into(),
+                Some(hook),
+                None,
+            )
+            .await
+            .unwrap();
+            let out = handle.await.unwrap().unwrap();
+            assert!(matches!(out, WorkflowGenerateResult::Cancelled { stage: "persistence", .. }));
+            assert_eq!(count_workflows(&db).await, 0);
+            assert!(active_dispatches.lock().await.is_empty());
+        }
+
+        // Scenario 4 & 5: Independent requests (keep + abort), concurrent Committing boundary, failure cleanup, 4-stage progress order, and SSRF validation before persistence
+        {
+            let prog_keep: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let prog_keep_sink = Arc::clone(&prog_keep);
+
+            let h_abort = dispatch_workflow_ai_generate_async(
+                None,
+                Arc::clone(&engine),
+                Arc::clone(&active_dispatches),
+                json!({ "type": "workflow_ai_generate", "name": "IndepAbort", "description": "SLOW_CANCEL objective" }),
+                "req-indep-abort".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+            let h_keep = dispatch_workflow_ai_generate_async(
+                None,
+                Arc::clone(&engine),
+                Arc::clone(&active_dispatches),
+                json!({ "type": "workflow_ai_generate", "name": "IndepKeep", "description": "Valid pipeline" }),
+                "req-indep-keep".into(),
+                None,
+                Some(Arc::new(move |ev| prog_keep_sink.lock().unwrap().push(ev))),
+            )
+            .await
+            .unwrap();
+
+            let h_fail = dispatch_workflow_ai_generate_async(
+                None,
+                Arc::clone(&engine),
+                Arc::clone(&active_dispatches),
+                json!({ "type": "workflow_ai_generate", "name": "FailReq", "description": "FAIL_WORKER" }),
+                "req-indep-fail".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let cancel_abort = cancel_active_dispatch_by_id(&workers, &active_dispatches, "req-indep-abort", "abort_only_this")
+                .await
+                .unwrap();
+            assert!(cancel_abort);
+
+            let res_abort = h_abort.await.unwrap().unwrap();
+            let res_keep = h_keep.await.unwrap().unwrap();
+            let res_fail = h_fail.await.unwrap();
+
+            assert!(matches!(res_abort, WorkflowGenerateResult::Cancelled { .. }));
+            assert!(matches!(res_keep, WorkflowGenerateResult::Completed(_)));
+            assert!(res_fail.is_err());
+            assert!(active_dispatches.lock().await.is_empty(), "active_dispatches must be empty after success, failure, and cancel");
+
+            // Check 4-stage monotonic progress sequence for req-indep-keep
+            let events = prog_keep.lock().unwrap().clone();
+            let stages: Vec<&str> = events.iter().map(|e| e["stage"].as_str().unwrap()).collect();
+            for required in ["context_prep", "ai_inference", "layout_and_validation", "persistence"] {
+                assert!(stages.contains(&required), "missing stage {required} in {:?}", stages);
+            }
+            assert!(events.iter().all(|e| e["request_id"] == "req-indep-keep"));
+            let stage_idxs: Vec<u64> = events.iter().map(|e| e["stage_index"].as_u64().unwrap()).collect();
+            assert!(stage_idxs.windows(2).all(|w| w[0] <= w[1]), "stages must be monotonically non-decreasing");
+
+            // Cancelling a late/already completed request returns Ok(false)
+            assert!(!cancel_active_dispatch_by_id(&workers, &active_dispatches, "req-indep-keep", "too_late").await.unwrap());
+            assert_eq!(count_workflows(&db).await, 1);
+
+            // SSRF-blocked generated node must be flagged INVALID by validate_definition before persistence
+            let h_ssrf = dispatch_workflow_ai_generate_async(
+                None,
+                Arc::clone(&engine),
+                Arc::clone(&active_dispatches),
+                json!({ "type": "workflow_ai_generate", "name": "SsrfCheck", "description": "SSRF_BAD url" }),
+                "req-ssrf".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            let ssrf_out = h_ssrf.await.unwrap().unwrap();
+            match ssrf_out {
+                WorkflowGenerateResult::Completed(evs) => {
+                    assert_eq!(evs[0]["validation"]["valid"], false);
+                    assert_eq!(evs[0]["validation"]["can_activate"], false);
+                    let errs = evs[0]["validation"]["errors"].as_array().unwrap();
+                    assert!(errs.iter().any(|e| e["code"] == "SSRF_URL_BLOCKED"), "SSRF validation must block local/metadata IPs");
+                }
+                _ => panic!("expected Completed validation report"),
+            }
+            assert!(active_dispatches.lock().await.is_empty());
+        }
+
+        // Scenario 6: Concurrent cancel once lifecycle enters Committing must return Ok(false)
+        {
+            let (entry, _rx) = ActiveDispatch::for_staged_operation(Some(WorkerPoolRole::Ai));
+            {
+                let mut lc = entry.lifecycle.lock().await;
+                *lc = DispatchLifecycleState::Committing;
+            }
+            active_dispatches.lock().await.insert("req-committing".into(), entry);
+            let res = cancel_active_dispatch_by_id(&workers, &active_dispatches, "req-committing", "late_race")
+                .await
+                .unwrap();
+            assert!(!res, "Cancel arriving during atomic commit must return false cleanly");
+            active_dispatches.lock().await.remove("req-committing");
+        }
+
+        workers.shutdown_all().await;
+        let post_shutdown = workers.status_snapshot().await;
+        assert!(
+            post_shutdown.iter().all(|s| !s.running && s.active_tasks == 0),
+            "All workers must stop with 0 active tasks after shutdown: {:?}",
+            post_shutdown
+        );
     }
 }

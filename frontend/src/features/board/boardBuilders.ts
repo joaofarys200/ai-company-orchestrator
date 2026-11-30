@@ -6,7 +6,14 @@ import type {
   SentinelSecurityEventData,
 } from '../../protocol/websocket';
 
-export type SpatialBoardDomain = 'study' | 'obsidian' | 'project' | 'sentinel';
+export type SpatialBoardDomain =
+  | 'dashboard'
+  | 'study'
+  | 'obsidian'
+  | 'project'
+  | 'sentinel'
+  | 'workflow'
+  | 'missions';
 
 export type SpatialCardKind =
   | 'stat'
@@ -138,6 +145,49 @@ export function buildSentinelSpatialBoard(
     cards: [
       { id: 'card_sentinel_control', title: 'Controlo & Ações Sentinel', kind: 'sentinel_alert', type: 'sentinel_alert' },
       { id: 'card_sentinel_events', title: 'Eventos & Auditoria em Tempo Real', kind: 'insight', type: 'insight' },
+    ],
+  };
+}
+
+export function buildWorkflowSpatialBoard(): SpatialBoardData {
+  return {
+    boardId: 'board_workflow_studio',
+    domain: 'workflow',
+    title: 'Workflow Studio & Automation Engine',
+    subtitle: 'Orquestração visual de grafos DAG, agentes, triggers, aprovações e monitorização',
+    statusBadge: 'Engine Rust Ativo',
+    cards: [
+      { id: 'card_wf_builder', title: 'Construtor Visual & Nós', kind: 'insight', type: 'insight' },
+      { id: 'card_wf_monitor', title: 'Execuções, Agendamentos & Aprovações', kind: 'stat', type: 'stat' },
+    ],
+  };
+}
+
+export function buildDashboardSpatialBoard(): SpatialBoardData {
+  return {
+    boardId: 'board_dashboard_home',
+    domain: 'dashboard',
+    title: 'Início & Dashboard Operacional',
+    subtitle: 'Visão unificada de Estudos, Código, Conhecimento, Workflows, Missões e Sentinel',
+    statusBadge: 'Workspace Ativo',
+    cards: [
+      { id: 'card_home_study', title: 'Estudos & Leitura Ativa', kind: 'study_notes', type: 'study_notes' },
+      { id: 'card_home_code', title: 'Projetos & Engenharia', kind: 'code_files', type: 'code_files' },
+      { id: 'card_home_workflows', title: 'Workflows & Missões', kind: 'insight', type: 'insight' },
+    ],
+  };
+}
+
+export function buildMissionsSpatialBoard(missionsCount = 0): SpatialBoardData {
+  return {
+    boardId: 'board_missions_control',
+    domain: 'missions',
+    title: 'Missões & Equipa Multi-Agente',
+    subtitle: `${missionsCount} missões registadas • Alex, Clara, Devon & Quinn`,
+    statusBadge: 'Orquestração Ativa',
+    cards: [
+      { id: 'card_missions_control', title: 'Controlo de Execução', kind: 'stat', type: 'stat' },
+      { id: 'card_missions_dag', title: 'Planeador DAG & Debates', kind: 'insight', type: 'insight' },
     ],
   };
 }

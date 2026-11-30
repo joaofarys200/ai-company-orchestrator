@@ -75,6 +75,7 @@ import {
   buildProjectSpatialBoard,
   buildObsidianSpatialBoard,
   buildSentinelSpatialBoard,
+  buildWorkflowSpatialBoard,
   type SpatialBoardData,
   type SpatialBoardDomain,
 } from '../features/board/boardBuilders';

@@ -8,6 +8,7 @@ pub mod protocol;
 pub mod sentinel;
 pub mod storage;
 pub mod workers;
+pub mod workflows;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -108,6 +109,39 @@ pub fn run() {
                 &project_root,
                 Arc::clone(&sentinel_scheduler),
             );
+            let workflow_engine = workflows::WorkflowEngine::open(
+                project_root.clone(),
+                Arc::clone(&db),
+                Arc::clone(&permission_gateway),
+                Some(Arc::clone(&worker_supervisor)),
+                Some(Arc::clone(&study_store)),
+            );
+            let app_handle_for_wf = app.handle().clone();
+            workflow_engine.monitor.set_ui_emitter(Arc::new(move |payload| {
+                let _ = app_handle_for_wf.emit(commands::dispatch::JARVIS_EVENT_NAME, &payload);
+            }));
+            let wf_for_bg = Arc::clone(&workflow_engine);
+            tauri::async_runtime::spawn(async move {
+                wf_for_bg.start_background().await;
+            });
+            let wf_for_webhook = Arc::clone(&workflow_engine);
+            loopback.set_webhook_handler(Arc::new(move |req| {
+                let engine = Arc::clone(&wf_for_webhook);
+                Box::pin(async move {
+                    let launched = engine
+                        .triggers
+                        .dispatch_webhook(
+                            &req.hook_name,
+                            &req.hmac_key,
+                            req.signature.as_deref(),
+                            req.idempotency_key.as_deref(),
+                            req.body,
+                            &req.raw_body,
+                        )
+                        .await?;
+                    Ok(launched.len())
+                })
+            }));
             app.manage(commands::media::RuntimeServices {
                 project_root,
                 resource_root,
@@ -119,6 +153,7 @@ pub fn run() {
                 permissions: permission_gateway,
                 sentinel: sentinel_scheduler,
                 sentinel_watchdog,
+                workflows: workflow_engine,
                 active_dispatches: Arc::new(Mutex::new(HashMap::new())),
             });
             if let Some(report_path) = std::env::var_os("JARVIS_VERIFY_BUNDLED_WORKERS_REPORT") {
@@ -238,6 +273,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(services) = app_handle.try_state::<commands::media::RuntimeServices>() {
+                services.workflows.shutdown();
                 services.preview.shutdown();
                 tauri::async_runtime::block_on(services.workers.shutdown_all());
             }

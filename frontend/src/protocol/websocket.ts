@@ -1833,6 +1833,7 @@ export type NormalizedServerMessage =
   | { type: 'study_video_progress_updated'; document_id: string; progress: Record<string, unknown>; request_id?: string }
   | { type: 'study_progress_updated'; document_id?: string; [key: string]: unknown }
   | { type: 'study_document_retried'; document_id?: string; [key: string]: unknown }
+  | { type: `workflow_${string}`;[key: string]: unknown }
   | ErrorProtocolMessage
   | UnknownServerMessage;
 
@@ -1973,6 +1974,7 @@ export type ClientMessage =
   | { type: 'permission_deny'; request_id: string; reason?: string; user?: string; session_id?: string; project_id?: string; mission_id?: string }
   | { type: 'permission_rollback'; request_id: string; user?: string; session_id?: string }
   | { type: 'permission_resolve_choice'; request_id: string; action: string; user?: string; session_id?: string }
+  | { type: `workflow_${string}`;[key: string]: unknown }
   | MissionClientOperation;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
@@ -2402,7 +2404,7 @@ export const normalizePermissionRequest = (raw: unknown): PermissionRequestData 
   };
 };
 
-const normalizeServerPayload = (type: string, raw: Record<string, unknown>): NormalizedServerMessage => {
+const normalizeServerPayload = (type: string, raw: Record<string, unknown>): NormalizedServerMessage | null => {
   switch (type) {
     case 'system':
       return { type, content: asString(raw.content) };
@@ -3526,6 +3528,35 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
         document_id: raw.document_id ? asString(raw.document_id) : undefined,
       };
     default:
+      if (type.startsWith('workflow_')) {
+        if (
+          (type === 'workflow_run_updated' ||
+            type === 'workflow_run_started' ||
+            type === 'workflow_run_start_result') &&
+          'run' in raw &&
+          (!isRecord(raw.run) || !asString(raw.run.id).trim() || !asString(raw.run.status).trim())
+        ) {
+          return null;
+        }
+        if (
+          type === 'workflow_step_updated' &&
+          'step' in raw &&
+          (!isRecord(raw.step) || !asString(raw.step.status).trim())
+        ) {
+          return null;
+        }
+        if (
+          type === 'workflow_notification' &&
+          'notification' in raw &&
+          (!isRecord(raw.notification) || !asString(raw.notification.id).trim())
+        ) {
+          return null;
+        }
+        return {
+          ...(raw as Record<string, unknown>),
+          type: type as `workflow_${string}`,
+        } as NormalizedServerMessage;
+      }
       return { type: 'unknown', originalType: type, payload: raw };
   }
 };
@@ -3533,7 +3564,8 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
 export const normalizeServerMessage = (raw: unknown): ServerMessage | null => {
   if (!isRecord(raw)) return null;
   const type = asString(raw.type, 'unknown');
-  const normalized = normalizeServerPayload(type, raw) as ServerMessage;
+  const normalized = normalizeServerPayload(type, raw) as ServerMessage | null;
+  if (!normalized) return null;
   const requestId =
     typeof raw.request_id === 'string' && raw.request_id.trim()
       ? raw.request_id.trim()
