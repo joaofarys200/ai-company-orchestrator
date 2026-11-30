@@ -365,6 +365,47 @@ class OllamaChatProvider:
         finally:
             _OLLAMA_GPU_SEM.release()
 
+    async def _run_with_cancellation_check(
+        self,
+        coro: Any,
+        cancellation_check: Callable[[], bool] | None,
+        *,
+        poll_interval: float = 0.025,
+    ) -> Any:
+        if cancellation_check is None:
+            return await coro
+        if cancellation_check():
+            coro.close()
+            raise asyncio.CancelledError("Ollama operation cancelled by caller.")
+        op_task = asyncio.create_task(coro)
+
+        async def _watch_cancel() -> None:
+            while not op_task.done():
+                if cancellation_check():
+                    return
+                await asyncio.sleep(poll_interval)
+
+        watch_task = asyncio.create_task(_watch_cancel())
+        try:
+            done, _ = await asyncio.wait(
+                {op_task, watch_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if watch_task in done and not op_task.done() and cancellation_check():
+                op_task.cancel()
+                await asyncio.gather(op_task, return_exceptions=True)
+                raise asyncio.CancelledError("Ollama operation cancelled by caller.")
+            return await op_task
+        except BaseException:
+            if not op_task.done():
+                op_task.cancel()
+                await asyncio.gather(op_task, return_exceptions=True)
+            raise
+        finally:
+            if not watch_task.done():
+                watch_task.cancel()
+            await asyncio.gather(watch_task, return_exceptions=True)
+
     async def _generate_unlocked(
         self,
         request: ModelRequest,
@@ -372,34 +413,52 @@ class OllamaChatProvider:
         _progress,
     ) -> ProviderResult:
         options = self._execution_options(request)
+        if options.cancellation_check is not None and options.cancellation_check():
+            raise asyncio.CancelledError("Ollama generation cancelled before request.")
         readiness: dict[str, Any] = {}
         if options.require_readiness:
-            readiness = await self.inspect_model(route.model, options)
+            readiness = await self._run_with_cancellation_check(
+                self.inspect_model(route.model, options),
+                options.cancellation_check,
+            )
 
         payload = self._payload(request, route, options)
         timeout = self._timeout(request, options)
         started_daemon = False
         reduced_ctx_retried = False
         while True:
+            if options.cancellation_check is not None and options.cancellation_check():
+                raise asyncio.CancelledError("Ollama generation cancelled before HTTP dispatch.")
             try:
                 async with self._client(timeout) as client:
                     if route.streaming:
-                        result = await self._generate_streaming(
-                            client,
-                            payload,
-                            options,
+                        result = await self._run_with_cancellation_check(
+                            self._generate_streaming(
+                                client,
+                                payload,
+                                options,
+                            ),
+                            options.cancellation_check,
                         )
                     else:
-                        result = await self._generate_buffered(
-                            client,
-                            payload,
-                            options,
+                        result = await self._run_with_cancellation_check(
+                            self._generate_buffered(
+                                client,
+                                payload,
+                                options,
+                            ),
+                            options.cancellation_check,
                         )
                 break
             except httpx.ConnectError:
+                if options.cancellation_check is not None and options.cancellation_check():
+                    raise asyncio.CancelledError("Ollama generation cancelled after connect error.")
                 if not started_daemon and self._ensure_local_daemon_running():
                     started_daemon = True
-                    await self._wait_for_daemon_ready()
+                    await self._run_with_cancellation_check(
+                        self._wait_for_daemon_ready(),
+                        options.cancellation_check,
+                    )
                     continue
                 raise
             except httpx.HTTPStatusError as exc:
@@ -681,6 +740,7 @@ class OllamaChatProvider:
                     {
                         "chunks": chunk_count,
                         "content_chars": output_length,
+                        "delta": content,
                     },
                 )
                 if (

@@ -45,6 +45,10 @@ This document records the licensing terms, attribution notices, and redistributi
 | **pypdfium2** (+ PDFium) | `5.13.0` | `Apache-2.0` / `BSD-3-Clause` | `AMD64` (`x86_64`) |
 | **pdfplumber** | `0.11.10` | `MIT` | Pure Python |
 | **sounddevice** (+ PortAudio) | `0.5.6` | `MIT` | `AMD64` (`libportaudio64bit.dll`) |
+| **faster-whisper** / **CTranslate2** / **ONNX Runtime** | `1.2.1` / `4.9.0` / `1.32.0` | `MIT` | `AMD64` |
+| **PyAV (`av`)** | `16.1.0` | `BSD-3-Clause` (wheels bundle `LGPLv2.1+` FFmpeg libs) | `AMD64` |
+| **webrtcvad-wheels** | `2.0.14.post1` | `MIT` | `AMD64` |
+| **huggingface-hub** / **tokenizers** | `1.33.0` / `0.23.2` | `Apache-2.0` | `AMD64` / Pure Python |
 | **Pillow** | `12.3.0` | `MIT-CMU` (`HPND`) | `AMD64` (`x86_64`) |
 | **python-docx** | `1.2.0` | `MIT` | Pure Python |
 | **cryptography** | `50.0.0` | `Apache-2.0` / `BSD-3-Clause` | `AMD64` (`x86_64`) |

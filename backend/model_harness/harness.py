@@ -60,14 +60,17 @@ class ModelHarness:
         profile = self.profiles.get(request.task_profile)
         original_request = request
 
-        # Injetar Regras de Segurança (SHE) e Regras de Autocorreção Aprendidas (RHO)
-        she_rules = self.she.assemble_dynamic_rules(request.user_prompt, request.task_profile)
-        rho_rules = self.rho.get_compounding_rules(request.task_profile)
+        # Injetar Regras de Segurança (SHE) e Regras de Autocorreção Aprendidas (RHO),
+        # exceto em fluxos que optem explicitamente por contexto compacto (ex: entrevista de workflow).
+        skip_rules = bool(request.metadata.get("skip_harness_rules"))
         enhanced_system_prompt = request.system_prompt
-        if she_rules:
-            enhanced_system_prompt += f"\n{she_rules}"
-        if rho_rules:
-            enhanced_system_prompt += "\n### REGRAS APRENDIDAS DE TENTATIVAS ANTERIORES (RHO ENGINE)\n" + "\n".join(f"- {r}" for r in rho_rules)
+        if not skip_rules:
+            she_rules = self.she.assemble_dynamic_rules(request.user_prompt, request.task_profile)
+            rho_rules = self.rho.get_compounding_rules(request.task_profile)
+            if she_rules:
+                enhanced_system_prompt += f"\n{she_rules}"
+            if rho_rules:
+                enhanced_system_prompt += "\n### REGRAS APRENDIDAS DE TENTATIVAS ANTERIORES (RHO ENGINE)\n" + "\n".join(f"- {r}" for r in rho_rules)
 
         request = replace(request, system_prompt=enhanced_system_prompt)
         current = self._apply_profile(request, profile)
@@ -126,6 +129,7 @@ class ModelHarness:
                     validation=validation,
                     tool_calls=provider_result.tool_calls,
                     warnings=provider_result.warnings,
+                    provider_metadata=provider_result.metadata,
                 )
             except Exception as exc:
                 tracker.record_failure(type(exc).__name__)

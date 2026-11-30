@@ -294,6 +294,169 @@ class OrchestrationService:
                 except Exception as ctx_err:
                     log_event(self.logger, "casual_chat.project_context_error", error=str(ctx_err))
 
+        # Enriquecimento automático com Obsidian Vault RAG + Web Intelligence (privacidade local por omissão)
+        rag_result = None
+        rag_citations: list[dict[str, Any]] = []
+        local_obsidian_block = ""
+        cloud_obsidian_block = ""
+        allow_cloud_rag = False
+        try:
+            from services.obsidian_rag_service import get_obsidian_rag_service, is_cloud_rag_allowed
+
+            rag_service = get_obsidian_rag_service()
+            rag_result = await asyncio.to_thread(rag_service.retrieve_for_chat, prompt)
+            allow_cloud_rag = is_cloud_rag_allowed()
+            if rag_result.relevant and rag_result.formatted_context:
+                rag_citations = rag_result.to_citation_dicts()
+                local_obsidian_block = rag_result.formatted_context
+                if allow_cloud_rag:
+                    cloud_obsidian_block = local_obsidian_block
+                else:
+                    log_event(
+                        self.logger,
+                        "casual_chat.obsidian_rag_cloud_suppressed",
+                        hits=len(rag_citations),
+                    )
+        except Exception as rag_err:
+            log_event(self.logger, "casual_chat.obsidian_rag_error", error=str(rag_err))
+
+        web_citations: list[dict[str, Any]] = []
+        web_context_block = ""
+        web_operation_id = f"web_{correlation_id}" if correlation_id else None
+        web_final_status: str | None = None
+        web_pages_consulted: list[dict[str, Any]] = []
+        active_conn = self.connections or (getattr(self.bridge, "connections", None) if self.bridge else None)
+        async_cancel_ev = None
+        worker_ctx = None
+        try:
+            from workers.common.domain_bridge import current_worker_context
+
+            worker_ctx = current_worker_context()
+            if worker_ctx is not None:
+                async_cancel_ev = getattr(worker_ctx, "cancel_event", None)
+        except Exception:
+            worker_ctx = None
+            async_cancel_ev = None
+
+        def _is_chat_cancelled() -> bool:
+            if worker_ctx is not None and getattr(worker_ctx, "is_cancelled", False):
+                return True
+            try:
+                from services.web_intelligence_service import is_web_research_cancelled
+
+                if web_operation_id and is_web_research_cancelled(web_operation_id):
+                    return True
+            except Exception:
+                pass
+            return False
+
+        async def _emit_web_cancelled() -> None:
+            if web_operation_id and active_conn and hasattr(active_conn, "broadcast"):
+                await active_conn.broadcast(
+                    {
+                        "type": "web_research_status",
+                        "operation_id": web_operation_id,
+                        "status": "CANCELLED",
+                        "stage": "CANCELLED",
+                        "message": "Pesquisa na Internet cancelada antes de concluir a síntese.",
+                        "pages_consulted": web_pages_consulted,
+                        "sources_count": 0,
+                        **({"correlation_id": correlation_id} if correlation_id else {}),
+                    }
+                )
+            cancel_text = "Pesquisa na Internet cancelada antes de concluir a síntese."
+            if self.bridge and hasattr(self.bridge, "broadcast_chat"):
+                await self.bridge.broadcast_chat(
+                    "JARVIS",
+                    "Assistant",
+                    cancel_text,
+                    correlation_id=correlation_id,
+                )
+            elif active_conn:
+                await active_conn.broadcast(
+                    {
+                        "type": "chat",
+                        "sender": "JARVIS",
+                        "role": "Assistant",
+                        "content": cancel_text,
+                    }
+                )
+
+        try:
+            from services.web_intelligence_service import classify_web_need, get_web_intelligence_service
+
+            need_web, web_reason = classify_web_need(prompt, rag_result=rag_result)
+            if need_web:
+                async def _emit_web_status(status_payload: dict[str, Any]) -> None:
+                    if correlation_id and "correlation_id" not in status_payload:
+                        status_payload["correlation_id"] = correlation_id
+                    if active_conn and hasattr(active_conn, "broadcast"):
+                        await active_conn.broadcast(status_payload)
+
+                web_res = await get_web_intelligence_service().investigate(
+                    prompt,
+                    operation_id=web_operation_id,
+                    rag_result=rag_result,
+                    on_status=_emit_web_status,
+                    async_cancel_event=async_cancel_ev,
+                )
+                web_operation_id = web_res.operation_id
+                web_final_status = web_res.status
+                web_pages_consulted = list(web_res.pages_consulted or [])
+
+                if web_res.status == "CANCELLED" or _is_chat_cancelled():
+                    cancel_text = "Pesquisa na Internet cancelada antes de concluir a síntese."
+                    if self.bridge and hasattr(self.bridge, "broadcast_chat"):
+                        await self.bridge.broadcast_chat(
+                            "JARVIS",
+                            "Assistant",
+                            cancel_text,
+                            correlation_id=correlation_id,
+                        )
+                    elif active_conn:
+                        await active_conn.broadcast(
+                            {
+                                "type": "chat",
+                                "sender": "JARVIS",
+                                "role": "Assistant",
+                                "content": cancel_text,
+                            }
+                        )
+                    return
+
+                if web_res.citations and web_res.formatted_context:
+                    web_citations = list(web_res.citations)
+                    web_context_block = web_res.formatted_context
+                elif web_res.error:
+                    web_context_block = (
+                        "### CONHECIMENTO EXTERNO — INTERNET (INDISPONÍVEL)\n"
+                        f"A pesquisa na Internet falhou ({web_res.error}). "
+                        "Informa honestamente o utilizador sobre esta falha e NÃO inventes fontes ou URLs externos."
+                    )
+        except Exception as web_err:
+            log_event(self.logger, "casual_chat.web_intelligence_error", error=str(web_err))
+
+        if _is_chat_cancelled():
+            await _emit_web_cancelled()
+            return
+
+        synthesis_epistemic_guide = ""
+        if local_obsidian_block and web_context_block:
+            synthesis_epistemic_guide = (
+                "\n\n### REGRAS DE SÍNTESE CRUZADA (OBSIDIAN + INTERNET)\n"
+                "Responde separando explicitamente:\n"
+                "- **Conhecimento pessoal (Obsidian):** factos registados nas notas do utilizador.\n"
+                "- **Conhecimento externo (Internet):** informação atualizada das páginas Web consultadas.\n"
+                "- **Comparação / Novidades:** o que mudou ou complementa o que já estava documentado."
+            )
+
+        local_sections = [p for p in (local_obsidian_block, web_context_block, synthesis_epistemic_guide) if p]
+        cloud_sections = [p for p in (cloud_obsidian_block, web_context_block, synthesis_epistemic_guide if cloud_obsidian_block and web_context_block else "") if p]
+        local_system_prompt = system_prompt + ("\n\n" + "\n\n".join(local_sections) if local_sections else "")
+        cloud_system_prompt = system_prompt + ("\n\n" + "\n\n".join(cloud_sections) if cloud_sections else "")
+
+        used_rag_citations: list[dict[str, Any]] = []
+        used_web_citations: list[dict[str, Any]] = web_citations
         chat_max_tokens = int(os.getenv("CHAT_MAX_TOKENS", "4096"))
         chat_timeout = float(os.getenv("CHAT_TIMEOUT_SECONDS", "45.0"))
 
@@ -320,7 +483,7 @@ class OrchestrationService:
                     provider="anthropic",
                     model="claude-3-5-sonnet-latest",
                     operation="casual_chat",
-                    system_prompt=system_prompt,
+                    system_prompt=cloud_system_prompt,
                     user_prompt=prompt,
                     conversation_messages=messages,
                     temperature=0.0,
@@ -328,6 +491,8 @@ class OrchestrationService:
                     timeout_seconds=chat_timeout,
                 )
                 response_text = response.raw_text
+                if allow_cloud_rag:
+                    used_rag_citations = rag_citations
             except Exception as model_error:
                 response_text = safe_user_error(
                     "Erro ao comunicar com a Claude API",
@@ -352,15 +517,23 @@ class OrchestrationService:
                     )
                 response = await self.models.execute_local(
                     operation="casual_chat",
-                    system_prompt=system_prompt,
+                    system_prompt=local_system_prompt,
                     user_prompt=prompt,
                     conversation_messages=messages,
                     temperature=0.1,
                     max_output_tokens=chat_max_tokens,
                     timeout_seconds=local_timeout,
+                    cancellation_check=_is_chat_cancelled,
                 )
+                if _is_chat_cancelled():
+                    await _emit_web_cancelled()
+                    return
                 response_text = response.raw_text
+                used_rag_citations = rag_citations
             except Exception as model_error:
+                if _is_chat_cancelled() or "cancel" in str(model_error).lower():
+                    await _emit_web_cancelled()
+                    return
                 allow_fallback = env_bool("ALLOW_EXTERNAL_FALLBACK", False) or mode in ("gemini", "cloud")
                 if allow_fallback and os.getenv("GEMINI_API_KEY"):
                     try:
@@ -369,7 +542,7 @@ class OrchestrationService:
                             provider="gemini",
                             model=gemini_model,
                             operation="casual_chat",
-                            system_prompt=system_prompt,
+                            system_prompt=cloud_system_prompt,
                             user_prompt=prompt,
                             conversation_messages=messages,
                             temperature=0.2,
@@ -377,19 +550,35 @@ class OrchestrationService:
                             timeout_seconds=chat_timeout,
                         )
                         response_text = gemini_res.raw_text
+                        if allow_cloud_rag:
+                            used_rag_citations = rag_citations
                     except Exception as gemini_err:
                         response_text = f"Erro no fallback externo (Gemini): {gemini_err}"
                 else:
                     response_text = f"Erro no modelo local: {model_error}. O fallback para fornecedores externos está desativado por política de privacidade."
 
-        # Fiscalização da Verdade de Execução: proibir afirmações de que código foi alterado sem ferramentas/evidências
+        # Fiscalização da Verdade de Execução: proibir afirmações de alterações/pesquisa sem ferramentas reais
         from security.delivery_governance.decision_model import ExecutionTruthEnforcer, ExecutionTruthState
         _, response_text = ExecutionTruthEnforcer.audit_response_truth(
             response_text,
-            tools_called_count=0,
+            tools_called_count=1 if (used_rag_citations or used_web_citations) else 0,
             files_modified_count=0,
             execution_state=ExecutionTruthState.REQUEST_RECEIVED,
         )
+
+        if web_final_status == "COMPLETED" and web_operation_id and active_conn and hasattr(active_conn, "broadcast"):
+            await active_conn.broadcast(
+                {
+                    "type": "web_research_status",
+                    "operation_id": web_operation_id,
+                    "status": "COMPLETED",
+                    "stage": "COMPLETED",
+                    "message": f"Pesquisa Web concluída ({len(used_web_citations)} fonte(s)).",
+                    "pages_consulted": web_pages_consulted,
+                    "sources_count": len(used_web_citations),
+                    **({"correlation_id": correlation_id} if correlation_id else {}),
+                }
+            )
 
         if self.bridge and hasattr(self.bridge, "broadcast_chat"):
             await self.bridge.broadcast_chat(
@@ -397,16 +586,21 @@ class OrchestrationService:
                 "Assistant",
                 response_text,
                 correlation_id=correlation_id,
+                rag_sources=used_rag_citations or None,
+                web_sources=used_web_citations or None,
             )
         else:
-            await self.connections.broadcast(
-                {
-                    "type": "chat",
-                    "sender": "JARVIS",
-                    "role": "Assistant",
-                    "content": response_text,
-                }
-            )
+            msg_payload: dict[str, Any] = {
+                "type": "chat",
+                "sender": "JARVIS",
+                "role": "Assistant",
+                "content": response_text,
+            }
+            if used_rag_citations:
+                msg_payload["rag_sources"] = used_rag_citations
+            if used_web_citations:
+                msg_payload["web_sources"] = used_web_citations
+            await self.connections.broadcast(msg_payload)
             self._append_history("assistant", response_text)
 
     async def run_task(
@@ -719,31 +913,46 @@ class OrchestrationService:
             return True
         return False
 
-    async def _open_local_app(self, app_request: dict) -> None:
-        ok, details = await self.callbacks.open_local_application(
-            app_request
-        )
+    async def _open_local_app(self, app_request: str | dict[str, Any]) -> tuple[bool, str]:
+        from backend.services.local_app_service import normalize_local_app_request
+
+        normalized = normalize_local_app_request(app_request)
+        if normalized is None:
+            details = "Aplicacao local nao reconhecida."
+            await self.callbacks.broadcast_state("idle")
+            await self._broadcast_orchestrator(f"Nao foi possivel abrir a aplicacao pedida: {details}")
+            return False, details
+
+        app_id = str(normalized.get("id") or "local_app")
+        label = str(normalized.get("label") or app_id)
+        res = await self.callbacks.open_local_application(normalized)
+        if isinstance(res, tuple) and len(res) == 2:
+            ok, details = bool(res[0]), str(res[1] or "")
+        else:
+            ok, details = bool(res), ""
         await self.callbacks.broadcast_state("idle")
         if ok:
             log_event(
                 self.logger,
                 "local_app.opened",
-                app=app_request["id"],
+                app=app_id,
             )
-            content = f"Abri o {app_request['label']}."
+            article = "a" if label.lower().startswith("pasta") else "o"
+            content = f"Abri {article} {label}."
         else:
             log_event(
                 self.logger,
                 "local_app.open_error",
                 level="error",
-                app=app_request["id"],
+                app=app_id,
                 error=details,
             )
             content = (
-                f"Tentei abrir o {app_request['label']}, mas "
+                f"Tentei abrir {label}, mas "
                 f"o Windows devolveu erro: {details}"
             )
         await self._broadcast_orchestrator(content)
+        return ok, details
 
     async def _run_project_builder_if_requested(
         self,

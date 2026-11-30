@@ -2904,8 +2904,8 @@ def validate_project_plan(data: dict[str, Any], prompt: str = "") -> ProjectPlan
 
 
 def _assert_project_child(project_rel_dir: str, relative_file: str) -> str:
-    project_abs = ag_tools.resolve_workspace_path(project_rel_dir)
-    file_abs = ag_tools.resolve_workspace_path(f"{project_rel_dir}/{relative_file}")
+    project_abs = ag_tools.resolve_workspace_path(project_rel_dir, forbid_vault=True)
+    file_abs = ag_tools.resolve_workspace_path(f"{project_rel_dir}/{relative_file}", forbid_vault=True)
     if os.path.commonpath([project_abs, file_abs]) != project_abs:
         raise ProjectBuilderError(f"Ficheiro fora da pasta do projeto: {relative_file}")
     return file_abs

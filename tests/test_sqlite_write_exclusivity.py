@@ -223,8 +223,9 @@ class SqliteWriteExclusivityTests(unittest.TestCase):
                 for opener in (sqlite3.connect, sqlite3.Connection):
                     conn = opener(str(canon))
                     try:
-                        # SELECT still works when DB file exists
+                        # SELECT and enabling read-only lock work when DB file exists
                         self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+                        conn.execute("PRAGMA query_only = ON")
                         for sql in (
                             "INSERT INTO sessions (name, status, created_at) VALUES ('x', 'idle', 'now')",
                             "CREATE TABLE bypass_tbl (id INTEGER)",

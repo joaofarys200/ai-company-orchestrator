@@ -128,8 +128,9 @@ class ProjectBuilderWorkingDirectoryTest(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for timeout test")
     async def test_timeout_is_reported_without_losing_working_directory(self):
         project = self.project()
+        (project / "sleep_fixture.js").write_text("setTimeout(() => {}, 2000);\n", encoding="utf-8")
         result = await project_builder._run_project_command(
-            "node -e \"setTimeout(() => {}, 2000)\"",
+            "node sleep_fixture.js",
             str(project),
             str(project),
             timeout=0.05,

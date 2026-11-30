@@ -20,7 +20,9 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::error::AppError;
-use crate::knowledge::vault::resolve_vault_root;
+use crate::knowledge::vault::{
+    ensure_vault_writable_for_project, resolve_vault_root_for_write, VAULT_READ_ONLY_CODE,
+};
 use crate::permissions::path_jail::{
     ensure_confined_existing_file, is_safe_identifier, resolve_confined_path,
 };
@@ -1107,7 +1109,7 @@ fn export_cornell_to_vault(
     );
     let full_markdown = format!("{frontmatter}{body}");
 
-    let vault_root = resolve_vault_root(project_root)?;
+    let vault_root = resolve_vault_root_for_write(project_root, "study_mode_export_cornell_vault")?;
     let dest_dir = vault_root.join("10 - Lectures").join(&clean_subj);
     fs::create_dir_all(&dest_dir).map_err(|err| {
         AppError::new(
@@ -1657,6 +1659,7 @@ pub async fn try_execute_study_modes_fast_path(
         }
 
         "study_mode_export_cornell_vault" => {
+            ensure_vault_writable_for_project(project_root, "study_mode_export_cornell_vault")?;
             let doc_id = message
                 .get("document_id")
                 .and_then(Value::as_str)
@@ -1675,8 +1678,10 @@ pub async fn try_execute_study_modes_fast_path(
                     "vault_path": vault_path,
                     "markdown": markdown,
                 })])),
+                Err(err) if err.code == VAULT_READ_ONLY_CODE => Err(err),
                 Err(err) => Ok(Some(vec![json!({
                     "type": "study_error",
+                    "code": err.code,
                     "message": err.message,
                 })])),
             }

@@ -1887,6 +1887,15 @@ class VideoIntelligenceService:
     # Persistência no Obsidian Knowledge Vault
     # -----------------------------------------------------------------------
 
+    def _assert_vault_writable(self, target_vault: Optional[Path] = None) -> None:
+        from agents.obsidian_tools import is_external_vault_read_only, path_is_inside_configured_vault
+
+        target = target_vault or self.vault_root
+        if is_external_vault_read_only() or path_is_inside_configured_vault(target):
+            raise PermissionError(
+                "[VAULT_READ_ONLY] O Vault externo do Obsidian está associado em modo só de leitura."
+            )
+
     def save_video_to_knowledge_vault(
         self,
         metadata: VideoMetadata,
@@ -1898,6 +1907,7 @@ class VideoIntelligenceService:
         Exporta nota completa para o Obsidian Knowledge Vault em '10 - Lectures'
         com metadados YAML, [[Wikilinks]] e referências a momentos temporais.
         """
+        self._assert_vault_writable(self.vault_root)
         vault_lectures_dir = self.vault_root / "10 - Lectures"
         vault_lectures_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1981,6 +1991,7 @@ tags:
         source_id: str = "src_default",
     ) -> str:
         vault_path = Path(vault_root)
+        self._assert_vault_writable(vault_path)
         vault_path.mkdir(parents=True, exist_ok=True)
         title = getattr(cornell_notes, "topic", getattr(cornell_notes, "title", "Video Notes")) or "Video Notes"
         clean_title = "".join(c for c in title if c.isalnum() or c in (" ", "-", "_")).strip() or "Video Notes"

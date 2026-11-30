@@ -182,9 +182,11 @@ class ObsidianToolPolicySmokeTest(unittest.TestCase):
         from agents import obsidian_tools
 
         previous_vault_path = os.environ.get("OBSIDIAN_VAULT_PATH")
+        previous_canonical_db = os.environ.get("JARVIS_CANONICAL_DB_PATH")
         try:
             with tempfile.TemporaryDirectory() as temp_dir:
                 os.environ["OBSIDIAN_VAULT_PATH"] = temp_dir
+                os.environ["JARVIS_CANONICAL_DB_PATH"] = str(Path(temp_dir, "isolated_test.db"))
 
                 result = asyncio.run(
                     obsidian_tools.run_obsidian_write_note(
@@ -203,6 +205,10 @@ class ObsidianToolPolicySmokeTest(unittest.TestCase):
                 os.environ.pop("OBSIDIAN_VAULT_PATH", None)
             else:
                 os.environ["OBSIDIAN_VAULT_PATH"] = previous_vault_path
+            if previous_canonical_db is None:
+                os.environ.pop("JARVIS_CANONICAL_DB_PATH", None)
+            else:
+                os.environ["JARVIS_CANONICAL_DB_PATH"] = previous_canonical_db
 
 
 class ToolRegistrySmokeTest(unittest.TestCase):

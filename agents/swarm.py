@@ -409,6 +409,20 @@ def crew_obsidian_search_notes(query: str) -> str:
     return run_sync(obs_tools.run_obsidian_search_notes(query))
 
 
+# --- crew_web_search ---
+@tool("web_search")
+def crew_web_search(query: str) -> str:
+    """Searches the public Internet for recent facts, documentation, and sources with SSRF protection."""
+    return run_sync(ag_tools.run_web_search(query))
+
+
+# --- crew_fetch_web_page ---
+@tool("fetch_web_page")
+def crew_fetch_web_page(url: str) -> str:
+    """Fetches clean text and metadata from a verified public HTTP(S) webpage without JS execution."""
+    return run_sync(ag_tools.run_web_fetch_page(url))
+
+
 # --- crew_firecrawl_scrape_url ---
 @tool("firecrawl_scrape_url")
 def crew_firecrawl_scrape_url(url: str) -> str:
@@ -444,6 +458,8 @@ CREW_TOOLS = [
     crew_obsidian_read_note,
     crew_obsidian_write_note,
     crew_obsidian_search_notes,
+    crew_web_search,
+    crew_fetch_web_page,
     crew_firecrawl_scrape_url,
     crew_browserbase_load_page,
     crew_youtube_get_transcript

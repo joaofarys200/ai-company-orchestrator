@@ -44,12 +44,25 @@ class PatchEngine:
         Recebe um filepath relativo, o nome da função ou classe a editar, e o código final.
         Devolve uma string descrevendo o resultado da operação.
         """
-        filepath = os.path.realpath(os.path.abspath(os.path.join(self.workspace_root, rel_filepath)))
+        joined_abs = os.path.abspath(os.path.join(self.workspace_root, rel_filepath))
+        from agents.obsidian_tools import path_is_inside_configured_vault
+        from workspace_policy import _verify_no_symlinks_or_junctions, path_overlaps_vault
+
         try:
-            if os.path.commonpath([self.workspace_root, filepath]) != self.workspace_root:
+            _verify_no_symlinks_or_junctions(joined_abs, anchor=self.workspace_root)
+        except ValueError as exc:
+            return f"[PatchEngine] Erro de seguranca: {exc}"
+
+        filepath = os.path.realpath(joined_abs)
+        ws_norm = os.path.normcase(self.workspace_root)
+        fp_norm = os.path.normcase(filepath)
+        try:
+            if os.path.commonpath([ws_norm, fp_norm]) != ws_norm:
                 return "[PatchEngine] Erro de seguranca: path fora do projeto."
         except ValueError:
             return "[PatchEngine] Erro de seguranca: path fora do projeto."
+        if path_is_inside_configured_vault(filepath) or path_overlaps_vault(joined_abs) or path_overlaps_vault(filepath):
+            return "[PatchEngine] [VAULT_READ_ONLY] Erro de seguranca: Modificacao bloqueada no Vault externo do Obsidian."
         if not os.path.exists(filepath):
             return f"[PatchEngine] Erro: Ficheiro '{rel_filepath}' não encontrado."
 

@@ -38,6 +38,38 @@ class TaskCancelledError(asyncio.CancelledError):
     """Raised when a worker task observes cooperative cancellation from Rust Core."""
 
 
+class ReverseRpcError(RuntimeError):
+    """Structured error raised when a Reverse-RPC request returns a JSON-RPC error."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int = -32000,
+        data: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = int(code)
+        self.message = message
+        self.data = data
+
+
+class ReverseRpcPermissionError(PermissionError):
+    """PermissionError subclass carrying structured Reverse-RPC error code and payload."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int = -32003,
+        data: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = int(code)
+        self.message = message
+        self.data = data
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -155,6 +187,7 @@ class ProtocolFrameWriter:
         *,
         message: str = "",
         eta_seconds: float | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         params: dict[str, Any] = {
             "request_id": request_id,
@@ -164,6 +197,8 @@ class ProtocolFrameWriter:
         }
         if eta_seconds is not None:
             params["eta_seconds"] = float(eta_seconds)
+        if metadata:
+            params["metadata"] = dict(metadata)
         self.write_frame({"method": "task.progress", "params": params})
 
     def send_reverse_request(
@@ -189,6 +224,16 @@ class ProtocolFrameWriter:
                     "sequence": sequence,
                     "rss_memory_mb": _current_rss_mb(),
                     "active_tasks": active_tasks,
+                },
+            }
+        )
+
+    def send_worker_event(self, event: dict[str, Any]) -> None:
+        self.write_frame(
+            {
+                "method": "worker.event",
+                "params": {
+                    "event": event,
                 },
             }
         )
@@ -300,6 +345,7 @@ class WorkerContext:
         *,
         message: str = "",
         eta_seconds: float | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         self._server.writer.send_progress(
             self.request_id,
@@ -307,6 +353,7 @@ class WorkerContext:
             progress,
             message=message,
             eta_seconds=eta_seconds,
+            metadata=metadata,
         )
 
     async def request_approval(
@@ -350,7 +397,7 @@ class WorkerRpcServer:
         self._stdin = stdin_stream if stdin_stream is not None else sys.stdin
         self._handlers: dict[str, RpcHandler] = {}
         self._active_tasks: dict[str, _ActiveTask] = {}
-        self._reverse_futures: dict[str, asyncio.Future[Any]] = {}
+        self._reverse_futures: dict[str, tuple[str, asyncio.Future[Any]]] = {}
         self._sync_waiter_lock = threading.Lock()
         self._sync_reverse_waiters: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
         self._reader_stopped = False
@@ -418,9 +465,10 @@ class WorkerRpcServer:
                 err = frame["error"]
                 code = int(err.get("code") or -32000)
                 message = str(err.get("message") or "Reverse RPC failed")
+                data = err.get("data")
                 if code == -32003 or method.startswith("permission."):
-                    raise PermissionError(message)
-                raise RuntimeError(f"Reverse RPC error {code}: {message}")
+                    raise ReverseRpcPermissionError(message, code=code, data=data)
+                raise ReverseRpcError(message, code=code, data=data)
             return frame.get("result")
         finally:
             with self._sync_waiter_lock:
@@ -450,7 +498,7 @@ class WorkerRpcServer:
         assert self._loop is not None
         reverse_id = f"rev-{uuid.uuid4().hex[:12]}"
         fut: asyncio.Future[dict[str, Any]] = self._loop.create_future()
-        self._reverse_futures[reverse_id] = fut
+        self._reverse_futures[reverse_id] = (method, fut)
         self.writer.send_reverse_request(reverse_id, method, params)
         try:
             timeout_s = max(0.05, float(timeout_ms) / 1000.0)
@@ -601,15 +649,26 @@ class WorkerRpcServer:
                 # Reverse response resolution (non-blocking)
                 if frame.get("type") == "reverse_response":
                     rev_id = frame.get("id")
-                    fut = self._reverse_futures.get(str(rev_id)) if rev_id is not None else None
-                    if fut is not None and not fut.done():
-                        if "error" in frame and isinstance(frame["error"], dict):
-                            fut.set_exception(
-                                PermissionError(frame["error"].get("message", "Reverse RPC denied"))
-                            )
-                        else:
-                            res = frame.get("result")
-                            fut.set_result({} if res is None else res)
+                    entry = self._reverse_futures.get(str(rev_id)) if rev_id is not None else None
+                    if entry is not None:
+                        rev_method, fut = entry
+                        if not fut.done():
+                            if "error" in frame and isinstance(frame["error"], dict):
+                                err = frame["error"]
+                                code = int(err.get("code") or -32000)
+                                message = str(err.get("message") or "Reverse RPC denied")
+                                data = err.get("data")
+                                if code == -32003 or rev_method.startswith("permission."):
+                                    fut.set_exception(
+                                        ReverseRpcPermissionError(message, code=code, data=data)
+                                    )
+                                else:
+                                    fut.set_exception(
+                                        ReverseRpcError(message, code=code, data=data)
+                                    )
+                            else:
+                                res = frame.get("result")
+                                fut.set_result({} if res is None else res)
                     continue
 
                 method = frame.get("method")
@@ -667,6 +726,10 @@ class WorkerRpcServer:
                 job.add_done_callback(pending_jobs.discard)
         finally:
             self._abort_sync_reverse_waiters("Worker RPC loop exited")
+            for _rev_id, (_rev_method, fut) in list(self._reverse_futures.items()):
+                if not fut.done():
+                    fut.set_exception(ConnectionError("Worker RPC loop exited"))
+            self._reverse_futures.clear()
             with _ACTIVE_RPC_LOCK:
                 if _ACTIVE_RPC_SERVER is self:
                     _ACTIVE_RPC_SERVER = None
@@ -693,7 +756,9 @@ class WorkerRpcServer:
                     "partial_content": "".join(active_task.partial_parts),
                 }
             self.writer.send_response(request_id, result)
-        except TaskCancelledError:
+        except (TaskCancelledError, asyncio.CancelledError):
+            if not active_task.cancel_event.is_set():
+                raise
             self.writer.send_response(
                 request_id,
                 {

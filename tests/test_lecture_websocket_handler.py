@@ -34,7 +34,12 @@ class MockConnectionManager:
         self.broadcasted.append(message)
 
 
-def test_lecture_websocket_workflow(tmp_path):
+def test_lecture_websocket_workflow(tmp_path, monkeypatch):
+    # Ensure lecture test never writes inside the workspace obsidian_vault/
+    # and stays isolated if backend.startup.configure_runtime_environment() loaded .env earlier.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OBSIDIAN_VAULT_PATH", raising=False)
+
     async def _run():
         connections = MockConnectionManager()
         recorder = LectureRecorderService(output_dir=str(tmp_path / "audio"))
@@ -114,3 +119,20 @@ def test_lecture_websocket_workflow(tmp_path):
         assert len(history_msg["history"]) >= 1
 
     asyncio.run(_run())
+
+
+def test_lecture_workflow_isolated_when_vault_env_leaked_and_guard_stays_intact(tmp_path, monkeypatch):
+    """Regression: leaked OBSIDIAN_VAULT_PATH cannot break lecture tests, and VAULT_READ_ONLY stays enforced."""
+    from agents.obsidian_tools import path_is_inside_configured_vault
+
+    ext_vault = tmp_path / "external_ro_vault"
+    ext_vault.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(ext_vault))
+    assert path_is_inside_configured_vault(ext_vault / "protected.md") is True
+
+    isolated_root = tmp_path / "isolated_lecture_cwd"
+    isolated_root.mkdir(parents=True, exist_ok=True)
+    test_lecture_websocket_workflow(isolated_root, monkeypatch)
+
+    generated = list((isolated_root / "obsidian_vault" / "10 - Lectures").rglob("*.md"))
+    assert len(generated) >= 1

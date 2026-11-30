@@ -651,6 +651,11 @@ pub async fn try_execute_study_fast_path(
             let raw_stored = doc
                 .get("stored_path")
                 .and_then(Value::as_str)
+                .or_else(|| {
+                    doc.get("metadata")
+                        .and_then(|m| m.get("file_path"))
+                        .and_then(Value::as_str)
+                })
                 .unwrap_or_default()
                 .trim();
             let filename = doc

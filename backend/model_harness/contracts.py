@@ -320,6 +320,7 @@ class ModelResponse:
     tool_calls: tuple[ToolCall, ...] = ()
     warnings: tuple[str, ...] = ()
     errors: tuple[Mapping[str, Any], ...] = ()
+    provider_metadata: Mapping[str, Any] = field(default_factory=dict)
     provider_exception: Exception | None = field(
         default=None,
         repr=False,
@@ -341,4 +342,5 @@ class ModelResponse:
             "tool_calls": [asdict(item) for item in self.tool_calls],
             "warnings": list(self.warnings),
             "errors": [dict(item) for item in self.errors],
+            "provider_metadata": dict(self.provider_metadata),
         }

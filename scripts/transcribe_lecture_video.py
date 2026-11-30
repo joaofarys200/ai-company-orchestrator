@@ -222,9 +222,11 @@ def main():
     print(f"\n[SUCESSO] Transcrição guardada em: {doc_file}")
 
     # 2. Guardar em Obsidian Vault
+    from workspace_policy import ensure_path_outside_readonly_vault
     obsidian_dir = Path("obsidian_vault/10 - Lectures/Metodologia de Investigacao")
-    obsidian_dir.mkdir(parents=True, exist_ok=True)
     obsidian_file = obsidian_dir / "2026-10-03 - Predicting the Performance of Online Consumer Reviews - Transcrição Integral.md"
+    ensure_path_outside_readonly_vault(obsidian_file)
+    obsidian_dir.mkdir(parents=True, exist_ok=True)
     with open(obsidian_file, "w", encoding="utf-8") as f:
         f.write(full_transcript_str)
     print(f"[SUCESSO] Transcrição no Obsidian Vault: {obsidian_file}")

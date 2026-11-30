@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 import os
 from typing import Any, Callable
 
@@ -138,12 +139,20 @@ class ModelExecutionService:
         user_prompt: str,
         conversation_messages: list[dict] | None = None,
         output_format: OutputFormat = OutputFormat.TEXT,
+        output_schema: Mapping[str, Any] | None = None,
         temperature: float = 0.0,
         max_output_tokens: int = 512,
         timeout_seconds: float = 30.0,
         max_context_tokens: int | None = None,
         streaming: bool | None = None,
+        thinking: bool = False,
+        allow_recovery: bool = False,
+        max_attempts: int = 1,
+        stop_on_no_progress: bool = False,
+        readiness_timeout: float | None = None,
+        extra_metadata: Mapping[str, Any] | None = None,
         cancellation_check: Callable[[], bool] | None = None,
+        event_callback: Callable[[str, Mapping[str, Any], str], None] | None = None,
     ) -> ModelResponse:
         profile = (
             "STRUCTURED_EXTRACTION"
@@ -163,39 +172,49 @@ class ModelExecutionService:
             else (provider == "ollama" and output_format != OutputFormat.TOOL_CALLS)
         )
         provider_payload = (
-            OllamaExecutionOptions(cancellation_check=cancellation_check)
-            if provider == "ollama" and cancellation_check is not None
+            OllamaExecutionOptions(
+                readiness_timeout=readiness_timeout,
+                event_callback=event_callback,
+                cancellation_check=cancellation_check,
+            )
+            if provider == "ollama"
+            and (
+                cancellation_check is not None
+                or readiness_timeout is not None
+                or event_callback is not None
+            )
             else None
+        )
+        request_metadata = dict(extra_metadata or ())
+        request_metadata.setdefault("consumer", "server")
+        request_metadata["operation"] = operation
+        request_metadata["conversation_messages"] = list(
+            conversation_messages or ()
         )
         request = ModelRequest(
             task_profile=profile,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             expected_output=ExpectedOutput(
-                format=output_format
+                format=output_format,
+                schema=output_schema,
             ),
             temperature=temperature,
             max_context_tokens=effective_num_ctx,
             max_output_tokens=max_output_tokens,
-            metadata={
-                "consumer": "server",
-                "operation": operation,
-                "conversation_messages": list(
-                    conversation_messages or ()
-                ),
-            },
+            metadata=request_metadata,
             model_preferences=ModelPreferences(
                 providers=(provider,),
                 models=(model,),
                 mode="chat",
             ),
             execution_constraints=ExecutionConstraints(
-                max_attempts=1,
+                max_attempts=max_attempts,
                 timeout_seconds=timeout_seconds,
                 streaming=effective_streaming,
-                thinking=False,
-                allow_recovery=False,
-                stop_on_no_progress=False,
+                thinking=thinking,
+                allow_recovery=allow_recovery,
+                stop_on_no_progress=stop_on_no_progress,
                 provider_payload=provider_payload,
             ),
         )
@@ -224,10 +243,42 @@ class ModelExecutionService:
         user_prompt: str,
         conversation_messages: list[dict] | None = None,
         output_format: OutputFormat = OutputFormat.TEXT,
+        output_schema: Mapping[str, Any] | None = None,
         temperature: float = 0.0,
         max_output_tokens: int = 512,
         timeout_seconds: float = 30.0,
+        streaming: bool | None = None,
+        thinking: bool = False,
+        allow_recovery: bool = False,
+        max_attempts: int = 1,
+        stop_on_no_progress: bool = False,
+        readiness_timeout: float | None = None,
+        extra_metadata: Mapping[str, Any] | None = None,
+        cancellation_check: Callable[[], bool] | None = None,
+        event_callback: Callable[[str, Mapping[str, Any], str], None] | None = None,
     ) -> ModelResponse:
+        optional_kwargs: dict[str, Any] = {}
+        if output_schema is not None:
+            optional_kwargs["output_schema"] = output_schema
+        if streaming is not None:
+            optional_kwargs["streaming"] = streaming
+        if thinking:
+            optional_kwargs["thinking"] = thinking
+        if allow_recovery:
+            optional_kwargs["allow_recovery"] = allow_recovery
+        if max_attempts != 1:
+            optional_kwargs["max_attempts"] = max_attempts
+        if stop_on_no_progress:
+            optional_kwargs["stop_on_no_progress"] = stop_on_no_progress
+        if readiness_timeout is not None:
+            optional_kwargs["readiness_timeout"] = readiness_timeout
+        if extra_metadata is not None:
+            optional_kwargs["extra_metadata"] = extra_metadata
+        if cancellation_check is not None:
+            optional_kwargs["cancellation_check"] = cancellation_check
+        if event_callback is not None:
+            optional_kwargs["event_callback"] = event_callback
+
         mode = os.getenv("ORCHESTRATOR_MODE", "local").strip().lower()
         if mode in ("gemini", "cloud") and os.getenv("GEMINI_API_KEY"):
             gemini_model = os.getenv("GEMINI_CREW_MODEL", "gemini-2.5-flash").replace("gemini/", "").strip()
@@ -242,6 +293,7 @@ class ModelExecutionService:
                 temperature=temperature,
                 max_output_tokens=max_output_tokens,
                 timeout_seconds=timeout_seconds,
+                **optional_kwargs,
             )
 
         try:
@@ -256,6 +308,7 @@ class ModelExecutionService:
                 temperature=temperature,
                 max_output_tokens=max_output_tokens,
                 timeout_seconds=timeout_seconds,
+                **optional_kwargs,
             )
         except Exception as e:
             fallback_enabled = os.getenv("ALLOW_EXTERNAL_FALLBACK", "false").strip().lower() in ("true", "1", "yes")
@@ -272,6 +325,7 @@ class ModelExecutionService:
                     temperature=temperature,
                     max_output_tokens=max_output_tokens,
                     timeout_seconds=timeout_seconds,
+                    **optional_kwargs,
                 )
             raise RuntimeError(
                 f"Erro no modelo local: {e}. O fallback para fornecedores externos está bloqueado por política de segurança e privacidade."
