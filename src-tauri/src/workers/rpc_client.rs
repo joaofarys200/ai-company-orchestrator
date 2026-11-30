@@ -94,6 +94,7 @@ pub enum WorkerStreamEvent {
         progress: f64,
         message: String,
         eta_seconds: Option<f64>,
+        metadata: Option<Value>,
     },
 }
 
@@ -102,10 +103,12 @@ pub struct ReverseRequest {
     pub id: String,
     pub method: String,
     pub params: Value,
+    pub caller_role: String,
 }
 
 pub type ReverseRpcFuture = Pin<Box<dyn Future<Output = Result<Value, RpcRemoteError>> + Send>>;
 pub type ReverseRpcHandler = Arc<dyn Fn(ReverseRequest) -> ReverseRpcFuture + Send + Sync>;
+pub type WorkerEventHandler = Arc<dyn Fn(Value) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerHealth {
@@ -162,11 +165,59 @@ pub struct WorkerRpcClient {
 impl WorkerRpcClient {
     /// Connects the RPC client to piped worker `stdin` and `stdout` handles.
     pub fn start<W, R>(
+        stdin: W,
+        stdout: R,
+        heartbeat_interval: Duration,
+        heartbeat_timeout: Duration,
+        reverse_handler: Arc<RwLock<Option<ReverseRpcHandler>>>,
+    ) -> Self
+    where
+        W: AsyncWrite + Unpin + Send + 'static,
+        R: AsyncRead + Unpin + Send + 'static,
+    {
+        Self::start_with_event_handler(
+            stdin,
+            stdout,
+            heartbeat_interval,
+            heartbeat_timeout,
+            reverse_handler,
+            Arc::new(RwLock::new(None)),
+        )
+    }
+
+    /// Connects the RPC client with an unsolicited worker event notification handler.
+    pub fn start_with_event_handler<W, R>(
+        stdin: W,
+        stdout: R,
+        heartbeat_interval: Duration,
+        heartbeat_timeout: Duration,
+        reverse_handler: Arc<RwLock<Option<ReverseRpcHandler>>>,
+        event_handler: Arc<RwLock<Option<WorkerEventHandler>>>,
+    ) -> Self
+    where
+        W: AsyncWrite + Unpin + Send + 'static,
+        R: AsyncRead + Unpin + Send + 'static,
+    {
+        Self::start_with_event_handler_and_role(
+            stdin,
+            stdout,
+            heartbeat_interval,
+            heartbeat_timeout,
+            reverse_handler,
+            event_handler,
+            "unknown".to_string(),
+        )
+    }
+
+    /// Connects the RPC client with an authoritative server-bound `caller_role` for Reverse-RPC.
+    pub fn start_with_event_handler_and_role<W, R>(
         mut stdin: W,
         stdout: R,
         heartbeat_interval: Duration,
         heartbeat_timeout: Duration,
         reverse_handler: Arc<RwLock<Option<ReverseRpcHandler>>>,
+        event_handler: Arc<RwLock<Option<WorkerEventHandler>>>,
+        caller_role: String,
     ) -> Self
     where
         W: AsyncWrite + Unpin + Send + 'static,
@@ -203,6 +254,7 @@ impl WorkerRpcClient {
         let reader_hb = Arc::clone(&heartbeat_state);
         let reader_health_tx = health_tx.clone();
         let reader_writer_tx = writer_tx.clone();
+        let reader_caller_role = caller_role;
         let reader_handle = tokio::spawn(async move {
             let mut reader = BufReader::with_capacity(64 * 1024, stdout);
             let mut ready_slot = Some(ready_tx);
@@ -223,7 +275,9 @@ impl WorkerRpcClient {
                             &reader_pending,
                             &reader_hb,
                             &reverse_handler,
+                            &event_handler,
                             &reader_writer_tx,
+                            &reader_caller_role,
                         )
                         .await;
                     }
@@ -639,7 +693,9 @@ async fn dispatch_inbound_frame(
     pending: &Arc<Mutex<HashMap<String, PendingCall>>>,
     heartbeat_state: &Arc<Mutex<HeartbeatState>>,
     reverse_handler: &Arc<RwLock<Option<ReverseRpcHandler>>>,
+    event_handler: &Arc<RwLock<Option<WorkerEventHandler>>>,
     writer_tx: &mpsc::Sender<String>,
+    caller_role: &str,
 ) {
     // 1. Reverse RPC requests MUST be spawned asynchronously so the reader keeps draining
     // heartbeats and other responses while waiting on HITL approval or other slow operations.
@@ -661,6 +717,7 @@ async fn dispatch_inbound_frame(
         let params = frame.get("params").cloned().unwrap_or_else(|| json!({}));
         let handler_opt = reverse_handler.read().await.clone();
         let reply_tx = writer_tx.clone();
+        let bound_caller_role = caller_role.to_string();
 
         tokio::spawn(async move {
             let outcome = match handler_opt {
@@ -669,6 +726,7 @@ async fn dispatch_inbound_frame(
                         id: rev_id.clone(),
                         method,
                         params,
+                        caller_role: bound_caller_role,
                     })
                     .await
                 }
@@ -792,6 +850,7 @@ async fn dispatch_inbound_frame(
                 .unwrap_or("")
                 .to_string();
             let eta_seconds = params.get("eta_seconds").and_then(Value::as_f64);
+            let metadata = params.get("metadata").cloned();
             let guard = pending.lock().await;
             if let Some(call) = guard.get(req_id) {
                 if let Some(tx) = &call.stream_tx {
@@ -801,8 +860,15 @@ async fn dispatch_inbound_frame(
                         progress,
                         message,
                         eta_seconds,
+                        metadata,
                     });
                 }
+            }
+        }
+        "worker.event" => {
+            let ev = params.get("event").cloned().unwrap_or(params);
+            if let Some(handler) = event_handler.read().await.as_ref() {
+                handler(ev);
             }
         }
         _ => {}

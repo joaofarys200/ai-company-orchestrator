@@ -93,6 +93,7 @@ pub struct RuntimeServices {
     pub sentinel: Arc<SentinelScheduler>,
     pub sentinel_watchdog: Arc<SentinelWatchdog>,
     pub workflows: Arc<crate::workflows::WorkflowEngine>,
+    pub action_bus: Arc<crate::workers::action_bus::ActionBus>,
     pub study_imports: Arc<crate::commands::study_import::StudyImportRegistry>,
     pub ollama: Arc<crate::process::ollama_manager::OllamaManager>,
     pub active_dispatches: Arc<Mutex<HashMap<String, ActiveDispatch>>>,

@@ -13,6 +13,7 @@ use crate::commands::storage::{
 };
 use crate::permissions::gateway::PermissionGateway;
 use crate::storage::sqlite::SqliteDatabase;
+use crate::workers::action_bus::{handle_settings_get, handle_settings_set, ActionBus};
 use crate::workers::rpc_client::{ReverseRequest, ReverseRpcHandler, RpcRemoteError};
 
 fn invalid_params(message: impl Into<String>) -> RpcRemoteError {
@@ -79,8 +80,38 @@ pub async fn handle_composite_reverse_request(
     permissions: &PermissionGateway,
     req: ReverseRequest,
 ) -> Result<Value, RpcRemoteError> {
+    handle_composite_reverse_request_with_bus(db, permissions, None, req).await
+}
+
+/// Dispatches one inbound worker `reverse_request` with optional [`ActionBus`] support.
+pub async fn handle_composite_reverse_request_with_bus(
+    db: &SqliteDatabase,
+    permissions: &PermissionGateway,
+    action_bus: Option<&Arc<ActionBus>>,
+    req: ReverseRequest,
+) -> Result<Value, RpcRemoteError> {
     if req.method.starts_with("permission.") {
         return permissions.handle_reverse_request(req).await;
+    }
+
+    if req.method == "settings.get" {
+        return handle_settings_get(db, &req).await;
+    }
+    if req.method == "settings.set" {
+        return handle_settings_set(db, &req).await;
+    }
+    if req.method.starts_with("action.") || req.method == "ui.emit_event" {
+        return match action_bus {
+            Some(bus) => bus.handle_reverse_request(req).await,
+            None => Err(RpcRemoteError {
+                code: -32003,
+                message: format!(
+                    "Action Bus unavailable for reverse RPC method: {}",
+                    req.method
+                ),
+                data: None,
+            }),
+        };
     }
 
     let p = &req.params;
@@ -304,10 +335,23 @@ pub fn build_composite_reverse_rpc_handler(
     db: Arc<SqliteDatabase>,
     permissions: Arc<PermissionGateway>,
 ) -> ReverseRpcHandler {
+    build_composite_reverse_rpc_handler_with_bus(db, permissions, None)
+}
+
+/// Builds a composite Reverse-RPC callback wired to [`ActionBus`], [`SqliteDatabase`], and [`PermissionGateway`].
+pub fn build_composite_reverse_rpc_handler_with_bus(
+    db: Arc<SqliteDatabase>,
+    permissions: Arc<PermissionGateway>,
+    action_bus: Option<Arc<ActionBus>>,
+) -> ReverseRpcHandler {
     Arc::new(move |req| {
         let db = Arc::clone(&db);
         let permissions = Arc::clone(&permissions);
-        Box::pin(async move { handle_composite_reverse_request(&db, &permissions, req).await })
+        let action_bus = action_bus.clone();
+        Box::pin(async move {
+            handle_composite_reverse_request_with_bus(&db, &permissions, action_bus.as_ref(), req)
+                .await
+        })
     })
 }
 
@@ -322,6 +366,7 @@ mod tests {
             id: "rev-test-1".to_string(),
             method: method.to_string(),
             params,
+            caller_role: "ai".to_string(),
         }
     }
 

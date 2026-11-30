@@ -67,12 +67,14 @@ pub fn run() {
             );
 
             let app_handle_for_perm = app.handle().clone();
+            let app_handle_for_worker_ev = app.handle().clone();
+            let app_handle_for_action_bus = app.handle().clone();
             let db_for_setup = Arc::clone(&db);
             let gateway_for_setup = Arc::clone(&permission_gateway);
             let workers_for_setup = Arc::clone(&worker_supervisor);
             let root_for_loopback = project_root.clone();
             let resource_for_loopback = resource_root.clone();
-            let (loopback, preview) = tauri::async_runtime::block_on(async move {
+            let (action_bus_ref, loopback, preview) = tauri::async_runtime::block_on(async move {
                 gateway_for_setup
                     .set_notifier(Arc::new(move |record| {
                         let _ = app_handle_for_perm.emit("permission.requested", record);
@@ -85,11 +87,35 @@ pub fn run() {
                         );
                     }))
                     .await;
+                let action_bus_sink: workers::rpc_client::WorkerEventHandler = Arc::new(move |ev| {
+                    let _ = app_handle_for_action_bus.emit(
+                        commands::dispatch::JARVIS_EVENT_NAME,
+                        &ev,
+                    );
+                });
+                let action_bus = workers::action_bus::ActionBus::new(
+                    Arc::downgrade(&workers_for_setup),
+                    Arc::clone(&db_for_setup),
+                    Some(Arc::clone(&gateway_for_setup)),
+                    Some(action_bus_sink),
+                );
+                let action_bus_for_ret = Arc::clone(&action_bus);
                 workers_for_setup
-                    .set_reverse_handler(workers::reverse_rpc::build_composite_reverse_rpc_handler(
-                        db_for_setup,
-                        gateway_for_setup,
-                    ))
+                    .set_reverse_handler(
+                        workers::reverse_rpc::build_composite_reverse_rpc_handler_with_bus(
+                            db_for_setup,
+                            gateway_for_setup,
+                            Some(action_bus),
+                        ),
+                    )
+                    .await;
+                workers_for_setup
+                    .set_event_handler(Arc::new(move |ev| {
+                        let _ = app_handle_for_worker_ev.emit(
+                            commands::dispatch::JARVIS_EVENT_NAME,
+                            &ev,
+                        );
+                    }))
                     .await;
                 let loopback = protocol::loopback::LoopbackHandle::start_with_roots(
                     root_for_loopback,
@@ -102,7 +128,7 @@ pub fn run() {
                 )
                 .await
                 .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)?;
-                Ok::<_, Box<dyn std::error::Error>>((loopback, preview))
+                Ok::<_, Box<dyn std::error::Error>>((action_bus_for_ret, loopback, preview))
             })?;
 
             let sentinel_watchdog = sentinel::watchdog_store::SentinelWatchdog::open(
@@ -164,6 +190,7 @@ pub fn run() {
                 sentinel: sentinel_scheduler,
                 sentinel_watchdog,
                 workflows: workflow_engine,
+                action_bus: action_bus_ref,
                 study_imports,
                 ollama: ollama_manager,
                 active_dispatches: Arc::new(Mutex::new(HashMap::new())),
