@@ -714,30 +714,43 @@ pub async fn dispatch_client_message(
     )
     .await?
     {
+        for ev in &events {
+            let ev_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
+            let success = ev.get("success").and_then(Value::as_bool).unwrap_or(false);
+            if success && (ev_type == "permission_request_approved" || ev_type == "permission_request_denied") {
+                if let Some(req_id) = ev.get("request_id").and_then(Value::as_str) {
+                    let approved = ev_type == "permission_request_approved";
+                    let decider = ev.get("user").and_then(Value::as_str).unwrap_or("operator");
+                    let note = ev.get("reason").and_then(Value::as_str).map(String::from);
+                    let _ = services
+                        .workflows
+                        .resolve_approval_and_resume(req_id, approved, decider, note)
+                        .await;
+                }
+            }
+        }
         emit_fast_path_events(&app, events, client_request_id.as_deref());
         return Ok(Value::Null);
     }
 
-    if let Some(events) = crate::storage::study_catalog_ops::try_execute_study_fast_path(
-        &services.project_root,
-        &services.study_store,
-        &msg_type,
-        &message,
-    )
-    .await?
-    {
-        emit_fast_path_events(&app, events, client_request_id.as_deref());
-        return Ok(Value::Null);
-    }
-
-    if let Some(events) = crate::storage::study_modes_ops::try_execute_study_modes_fast_path(
-        &services.project_root,
-        &msg_type,
-        &message,
-    )
-    .await?
-    {
-        emit_fast_path_events(&app, events, client_request_id.as_deref());
+    if msg_type == "workflow_ai_generate" {
+        let correlation_key = client_request_id
+            .clone()
+            .unwrap_or_else(|| format!("wfgen-{}", uuid::Uuid::new_v4()));
+        let app_for_ev = app.clone();
+        let on_event: crate::workflows::dispatch::ProgressEventSink = Arc::new(move |ev| {
+            let _ = app_for_ev.emit(JARVIS_EVENT_NAME, &ev);
+        });
+        let _handle = dispatch_workflow_ai_generate_async(
+            Some(on_event),
+            Arc::clone(&services.workflows),
+            Arc::clone(&services.active_dispatches),
+            message,
+            correlation_key,
+            None,
+            None,
+        )
+        .await?;
         return Ok(Value::Null);
     }
 
@@ -916,6 +929,16 @@ pub async fn trigger_initial_sync(
             None,
         );
     }
+
+    let active_ops = services.action_bus.list_operations_snapshot().await;
+    emit_jarvis_event(
+        &app,
+        json!({
+            "type": "action_operations_list",
+            "operations": active_ops,
+        }),
+        None,
+    );
 
     let proj = project_id.unwrap_or_else(|| "ALL".to_string());
     for role in [

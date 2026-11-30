@@ -866,10 +866,31 @@ export interface StateMessage {
   value: RuntimeState;
 }
 
+export type VoiceCaptureMode = 'hands_free' | 'single' | 'off';
+export type VoiceLanguage = 'auto' | 'pt' | 'en';
+
 export interface VoiceStatusMessage {
   type: 'voice_status';
   status: string;
+  engine?: string;
   text?: string;
+  mode?: VoiceCaptureMode | string;
+  language?: VoiceLanguage | string;
+  detected_language?: string;
+  model?: string;
+  vad_backend?: string;
+  capture_backend?: string;
+  tts_available?: boolean;
+  tts_backend?: string;
+  device_name?: string;
+  level?: number;
+  error_code?: string;
+  error?: string;
+  auto_send?: boolean;
+  hands_free?: boolean;
+  speaking?: boolean;
+  interrupted?: boolean;
+  session_resumable?: boolean;
 }
 
 export interface FileMessage {
@@ -1645,6 +1666,166 @@ export interface PermissionPendingListMessage {
   data: PermissionRequestData[];
 }
 
+export type ActionBusState =
+  | 'ACCEPTED'
+  | 'RUNNING'
+  | 'WAITING_APPROVAL'
+  | 'SUCCEEDED'
+  | 'FAILED'
+  | 'REJECTED'
+  | 'UNAVAILABLE'
+  | 'NOT_IMPLEMENTED'
+  | 'CANCELLED';
+
+export interface ActionBusErrorData {
+  code: string;
+  message: string;
+  details?: Record<string, unknown> | null;
+}
+
+export interface ActionStatusData {
+  request_id: string;
+  action: string;
+  state: ActionBusState;
+  target_role?: string | null;
+  caller_role?: string | null;
+  operation_id?: string | null;
+  timestamp: string;
+  hop_count?: number;
+  error?: ActionBusErrorData | null;
+  result?: Record<string, unknown> | null;
+}
+
+export interface ActionStatusMessage extends ActionStatusData {
+  type: 'action_status';
+}
+
+export interface ActionOperationsListMessage {
+  type: 'action_operations_list';
+  operations: ActionStatusData[];
+}
+
+export interface ActionCancelResultMessage {
+  type: 'action_cancel_result';
+  success: boolean;
+  operation_id?: string;
+  operation?: ActionStatusData;
+  error?: string;
+}
+
+export interface OrchestrationStepData {
+  step_id: string;
+  title: string;
+  owner_agent: string;
+  module: string;
+  action: string;
+  status: string;
+  depends_on: string[];
+  mutating: boolean;
+  risk_level: string;
+  attempt_count: number;
+  started_at?: string | null;
+  finished_at?: string | null;
+  permission_request_id?: string | null;
+  authorizer?: string | null;
+  executor?: string | null;
+  verification?: Record<string, unknown> | null;
+  error?: string | null;
+  recovery_note?: string | null;
+}
+
+export interface OrchestrationRunData {
+  run_id: string;
+  operation_id?: string | null;
+  plan?: {
+    plan_id?: string;
+    goal?: string;
+    steps?: Record<string, unknown>[];
+    proposer?: string;
+  };
+  status: string;
+  progress_percentage: number;
+  proposer?: string;
+  caller_role?: string;
+  steps: OrchestrationStepData[];
+  checkpoints?: Record<string, unknown>[];
+  recovery_events?: Record<string, unknown>[];
+  environment_snapshot?: ComputerEnvironmentContextData | null;
+  created_at?: string;
+  updated_at?: string;
+  error?: string | null;
+}
+
+export interface ComputerObservedState {
+  surface: string;
+  capture_method: string;
+  capture_available: boolean;
+  input_available: boolean;
+  active_window_title: string;
+  browser_url: string;
+  browser_title: string;
+  screen_size?: { width: number; height: number };
+  frame_sha256?: string | null;
+  frame_delta_score?: number;
+  last_observed_iso?: string;
+  stale: boolean;
+  unavailable_reason?: string | null;
+  ui_elements?: Record<string, unknown>[];
+  dom_elements?: Record<string, unknown>[];
+}
+
+export interface ComputerInferredState {
+  active_context_kind: string;
+  interactive_targets_count: number;
+  surface_ready_for_interaction: boolean;
+  confidence: number;
+  uncertainty: number;
+  limitations: string[];
+  summary: string;
+}
+
+export interface ComputerExpectedState {
+  expected_window_title_contains?: string | null;
+  expected_url_contains?: string | null;
+  expected_element_present?: string | null;
+  expected_text_present?: string | null;
+  expected_visual_change?: boolean;
+  verification_status: string;
+  divergences: string[];
+  checked_at?: string | null;
+}
+
+export interface ComputerEnvironmentContextData {
+  observed_state: ComputerObservedState;
+  inferred_state: ComputerInferredState;
+  expected_state: ComputerExpectedState;
+  perception_loop?: {
+    running: boolean;
+    paused: boolean;
+    interval_ms: number;
+    frames_captured_total: number;
+    history_count: number;
+  };
+  recent_observations?: Record<string, unknown>[];
+  recent_actions?: Record<string, unknown>[];
+}
+
+export interface OrchestrationStatusMessage {
+  type: 'orchestration_status';
+  run_id: string;
+  operation_id?: string | null;
+  status: string;
+  progress_percentage: number;
+  run: OrchestrationRunData;
+  timestamp?: string;
+}
+
+export interface ComputerContextUpdatedMessage {
+  type: 'computer_context_updated';
+  context: ComputerEnvironmentContextData;
+  timestamp?: string;
+}
+
 export interface MissionSubDagHistoryMessage {
   type: 'mission_subdag_history';
   mission_id: string;
@@ -1900,6 +2081,8 @@ export type NormalizedServerMessage =
   | SentinelActionsListMessage
   | SentinelReviewResultMessage
   | SentinelShadowTelemetryMessage
+  | OrchestrationStatusMessage
+  | ComputerContextUpdatedMessage
   | ActionConfirmRequestMessage
   | PermissionRequestCreatedMessage
   | PermissionRequestApprovedMessage
@@ -1984,14 +2167,19 @@ export type NormalizedServerMessage =
   | { type: 'study_operation_status'; operation: StudyOperationStatusPayload; request_id?: string }
   | { type: 'study_navigate'; navigation: StudyNavigatePayload }
   | { type: 'study_video_context_result'; document_id: string; timestamp: number; context: Record<string, unknown>; request_id?: string }
-  | { type: 'study_explain_video_moment_result'; document_id: string; timestamp: number; [key: string]: unknown }
-  | { type: 'study_explain_video_visual_result'; document_id: string; timestamp: number; [key: string]: unknown }
+  | { type: 'study_explain_video_moment_result'; document_id: string; timestamp: number;[key: string]: unknown }
+  | { type: 'study_explain_video_visual_result'; document_id: string; timestamp: number;[key: string]: unknown }
   | { type: 'study_search_video_transcript_result'; document_id: string; query: string; occurrences: number; results: unknown[]; request_id?: string }
-  | { type: 'study_ask_video_result'; document_id: string; question: string; [key: string]: unknown }
+  | { type: 'study_ask_video_result'; document_id: string; question: string;[key: string]: unknown }
   | { type: 'study_video_note_saved'; document_id: string; note: Record<string, unknown>; request_id?: string }
   | { type: 'study_video_progress_updated'; document_id: string; progress: Record<string, unknown>; request_id?: string }
-  | { type: 'study_progress_updated'; document_id?: string; [key: string]: unknown }
-  | { type: 'study_document_retried'; document_id?: string; [key: string]: unknown }
+  | { type: 'study_progress_updated'; document_id?: string;[key: string]: unknown }
+  | { type: 'study_document_retried'; document_id?: string;[key: string]: unknown }
+  | ActionStatusMessage
+  | ActionOperationsListMessage
+  | ActionCancelResultMessage
+  | OrchestrationStatusMessage
+  | ComputerContextUpdatedMessage
   | { type: `workflow_${string}`;[key: string]: unknown }
   | ErrorProtocolMessage
   | UnknownServerMessage;
@@ -2149,6 +2337,13 @@ export type ClientMessage =
   | { type: 'permission_deny'; request_id: string; reason?: string; user?: string; session_id?: string; project_id?: string; mission_id?: string }
   | { type: 'permission_rollback'; request_id: string; user?: string; session_id?: string }
   | { type: 'permission_resolve_choice'; request_id: string; action: string; user?: string; session_id?: string }
+  | { type: 'action_get_operations'; request_id?: string }
+  | { type: 'action_cancel'; operation_id: string; reason?: string; request_id?: string }
+  | { type: 'orchestration_plan'; goal: string; steps: Record<string, unknown>[]; proposer?: string; run_id?: string; request_id?: string }
+  | { type: 'orchestration_query'; operation?: 'list' | 'get' | 'capabilities'; run_id?: string; limit?: number; request_id?: string }
+  | { type: 'orchestration_execute'; run_id?: string; goal?: string; steps?: Record<string, unknown>[]; resume?: boolean; permission_grants?: Record<string, string>; permission_request_id?: string; start_continuous_perception?: boolean; async?: boolean; request_id?: string }
+  | { type: 'orchestration_cancel'; run_id: string; reason?: string; request_id?: string }
+  | { type: 'computer_perceive'; surface?: 'auto' | 'browser_dom' | 'windows_uia' | 'desktop_win32'; url?: string; continuous?: boolean; interval_ms?: number; request_id?: string }
   | { type: `workflow_${string}`;[key: string]: unknown }
   | MissionClientOperation;
 
@@ -2174,6 +2369,131 @@ const asStringArray = (value: unknown): string[] => {
 
 const asRecordArray = (value: unknown): Record<string, unknown>[] => {
   return Array.isArray(value) ? value.filter(isRecord) : [];
+};
+
+export const VALID_ACTION_STATES = new Set<ActionBusState>([
+  'ACCEPTED',
+  'RUNNING',
+  'WAITING_APPROVAL',
+  'SUCCEEDED',
+  'FAILED',
+  'REJECTED',
+  'UNAVAILABLE',
+  'NOT_IMPLEMENTED',
+  'CANCELLED',
+]);
+
+export const FORBIDDEN_PRIVILEGE_OVERRIDE_KEYS = new Set<string>([
+  'caller_role',
+  'source_role',
+  'risk_level',
+  'permission_decision',
+  'user_decision',
+  'decision_evidence',
+  'capability_status',
+  'approved_override',
+  'execute_action',
+  'ui_action',
+]);
+
+export const FORBIDDEN_UI_EVENT_COMMAND_KEYS = new Set<string>([
+  'execute',
+  'execute_action',
+  'execute_tool',
+  'execute_immediately',
+  'bypass_permissions',
+  'command',
+  'run_command',
+  'ui_action',
+  'permission_decision',
+  'user_decision',
+  'approved_override',
+  'pre_approved',
+  'risk_level',
+]);
+
+/**
+ * Strips client-supplied privilege, identity, or risk override fields from outgoing
+ * messages before transport dispatch so UI forms cannot spoof authority or risk.
+ */
+export const sanitizeOutgoingClientMessage = <T extends Record<string, unknown>>(message: T): T => {
+  const msgType = typeof message.type === 'string' ? message.type : '';
+  const sanitized: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(message)) {
+    if (FORBIDDEN_PRIVILEGE_OVERRIDE_KEYS.has(key)) {
+      continue;
+    }
+    if (
+      key === 'payload' &&
+      msgType !== 'workflow_custom_node_register' &&
+      isRecord(value)
+    ) {
+      const cleanedNested: Record<string, unknown> = {};
+      for (const [nk, nv] of Object.entries(value)) {
+        if (!FORBIDDEN_PRIVILEGE_OVERRIDE_KEYS.has(nk)) {
+          cleanedNested[nk] = nv;
+        }
+      }
+      sanitized[key] = cleanedNested;
+      continue;
+    }
+    sanitized[key] = value;
+  }
+
+  return sanitized as T;
+};
+
+/** Returns true if a state notification event attempts to inject UI commands or permission overrides. */
+export const hasForbiddenUiEventCommandFields = (raw: Record<string, unknown>): boolean => {
+  for (const key of Object.keys(raw)) {
+    if (FORBIDDEN_UI_EVENT_COMMAND_KEYS.has(key)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export const normalizeActionStatusData = (value: unknown): ActionStatusData | null => {
+  if (!isRecord(value) || hasForbiddenUiEventCommandFields(value)) {
+    return null;
+  }
+  const requestId = asString(value.request_id).trim();
+  const operationId = typeof value.operation_id === 'string' && value.operation_id.trim()
+    ? value.operation_id.trim()
+    : null;
+  const action = asString(value.action).trim();
+  const state = asString(value.state).trim() as ActionBusState;
+
+  if ((!requestId && !operationId) || !action || !VALID_ACTION_STATES.has(state)) {
+    return null;
+  }
+
+  const rawError = value.error;
+  const normalizedError: ActionBusErrorData | null = isRecord(rawError)
+    ? {
+        code: asString(rawError.code, 'ACTION_ERROR'),
+        message: asString(rawError.message, 'Erro ao executar ação.'),
+        details: isRecord(rawError.details) ? rawError.details : null,
+      }
+    : typeof rawError === 'string' && rawError.trim()
+    ? { code: 'ACTION_ERROR', message: rawError.trim(), details: null }
+    : null;
+
+  return {
+    request_id: requestId || operationId || '',
+    action,
+    state,
+    target_role: value.target_role ? asString(value.target_role) : null,
+    caller_role: value.caller_role ? asString(value.caller_role) : null,
+    operation_id: operationId,
+    timestamp: asString(value.timestamp),
+    hop_count: typeof value.hop_count === 'number' && Number.isFinite(value.hop_count)
+      ? value.hop_count
+      : undefined,
+    error: normalizedError,
+    result: isRecord(value.result) ? value.result : null,
+  };
 };
 
 const normalizeAgents = (value: unknown): Agent[] => {
@@ -2620,11 +2940,115 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
         content: asString(raw.content),
         audio: raw.audio ? asString(raw.audio) : undefined,
         study_card: isRecord(raw.study_card) ? (raw.study_card as unknown as StudyChatCard) : undefined,
+        rag_sources: normalizedRagSources && normalizedRagSources.length > 0 ? normalizedRagSources : undefined,
+        web_sources: normalizedWebSources && normalizedWebSources.length > 0 ? normalizedWebSources : undefined,
       };
+    }
+    case 'web_research_status': {
+      const rawPages = Array.isArray(raw.pages_consulted) ? raw.pages_consulted : [];
+      const pages: WebPageConsultedItem[] = rawPages
+        .filter((p): p is Record<string, unknown> => isRecord(p))
+        .map((p) => ({
+          url: asString(p.url),
+          domain: asString(p.domain),
+          title: asString(p.title, asString(p.url)),
+          status: asString(p.status, 'fetching'),
+          published_at: p.published_at ? asString(p.published_at) : null,
+          error: p.error ? asString(p.error) : null,
+        }));
+      return {
+        type: 'web_research_status',
+        operation_id: asString(raw.operation_id),
+        status: asString(raw.status, 'SEARCHING'),
+        stage: asString(raw.stage, asString(raw.status, 'SEARCHING')),
+        query: raw.query ? asString(raw.query) : undefined,
+        message: raw.message ? asString(raw.message) : undefined,
+        pages_consulted: pages,
+        sources_count: asNumber(raw.sources_count, 0),
+        error: raw.error ? asString(raw.error) : null,
+        correlation_id: raw.correlation_id ? asString(raw.correlation_id) : undefined,
+        updated_at: raw.updated_at ? asString(raw.updated_at) : undefined,
+      };
+    }
+    case 'web_search_result': {
+      const rawHits = Array.isArray(raw.hits) ? raw.hits : [];
+      const hits: WebSourceCitation[] = rawHits
+        .filter((item): item is Record<string, unknown> => isRecord(item) && Boolean(asString(item.url)))
+        .map((item) => ({
+          title: asString(item.title, asString(item.url)),
+          url: asString(item.url),
+          domain: asString(item.domain),
+          excerpt: asString(item.excerpt),
+          published_at: item.published_at ? asString(item.published_at) : null,
+          provider: asString(item.provider, 'web'),
+          fetched: asBoolean(item.fetched),
+        }));
+      return {
+        type: 'web_search_result',
+        operation_id: asString(raw.operation_id),
+        query: asString(raw.query),
+        hits,
+        cancelled: typeof raw.cancelled === 'boolean' ? raw.cancelled : undefined,
+        error: raw.error ? asString(raw.error) : undefined,
+      };
+    }
+    case 'web_fetch_page_result': {
+      const p = isRecord(raw.page) ? raw.page : null;
+      return {
+        type: 'web_fetch_page_result',
+        ok: asBoolean(raw.ok),
+        url: raw.url ? asString(raw.url) : undefined,
+        error: raw.error ? asString(raw.error) : undefined,
+        page: p
+          ? {
+            title: asString(p.title),
+            url: asString(p.url),
+            domain: asString(p.domain),
+            published_at: p.published_at ? asString(p.published_at) : null,
+            excerpt: asString(p.excerpt),
+            content_text: asString(p.content_text),
+            injection_filtered: typeof p.injection_filtered === 'boolean' ? p.injection_filtered : undefined,
+          }
+          : undefined,
+      };
+    }
     case 'state':
       return { type, value: asString(raw.value, 'idle') };
     case 'voice_status':
-      return { type, status: asString(raw.status, 'offline'), text: raw.text ? asString(raw.text) : undefined };
+      return {
+        type,
+        status: asString(raw.status, 'offline'),
+        engine: raw.engine !== undefined && raw.engine !== null ? asString(raw.engine) : undefined,
+        text: raw.text !== undefined && raw.text !== null ? asString(raw.text) : undefined,
+        mode: raw.mode !== undefined && raw.mode !== null ? asString(raw.mode) : undefined,
+        language: raw.language !== undefined && raw.language !== null ? asString(raw.language) : undefined,
+        detected_language:
+          raw.detected_language !== undefined && raw.detected_language !== null
+            ? asString(raw.detected_language)
+            : undefined,
+        model: raw.model !== undefined && raw.model !== null ? asString(raw.model) : undefined,
+        vad_backend:
+          raw.vad_backend !== undefined && raw.vad_backend !== null ? asString(raw.vad_backend) : undefined,
+        capture_backend:
+          raw.capture_backend !== undefined && raw.capture_backend !== null
+            ? asString(raw.capture_backend)
+            : undefined,
+        tts_available: typeof raw.tts_available === 'boolean' ? raw.tts_available : undefined,
+        tts_backend:
+          raw.tts_backend !== undefined && raw.tts_backend !== null ? asString(raw.tts_backend) : undefined,
+        device_name:
+          raw.device_name !== undefined && raw.device_name !== null ? asString(raw.device_name) : undefined,
+        level: typeof raw.level === 'number' ? raw.level : undefined,
+        error_code:
+          raw.error_code !== undefined && raw.error_code !== null ? asString(raw.error_code) : undefined,
+        error: raw.error !== undefined && raw.error !== null ? asString(raw.error) : undefined,
+        auto_send: typeof raw.auto_send === 'boolean' ? raw.auto_send : undefined,
+        hands_free: typeof raw.hands_free === 'boolean' ? raw.hands_free : undefined,
+        speaking: typeof raw.speaking === 'boolean' ? raw.speaking : undefined,
+        interrupted: typeof raw.interrupted === 'boolean' ? raw.interrupted : undefined,
+        session_resumable:
+          typeof raw.session_resumable === 'boolean' ? raw.session_resumable : undefined,
+      };
     case 'file':
       return { type, filename: asString(raw.filename), content: asString(raw.content) };
     case 'kanban':
@@ -3050,11 +3474,16 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
         type,
         data: asRecordArray(raw.data).map(normalizeSentinelAction),
       };
-    case 'action_confirm_request':
+    case 'action_confirm_request': {
+      const reqId = asString(raw.request_id).trim();
+      const toolName = asString(raw.tool_name).trim();
+      if (!reqId || !toolName) {
+        return null;
+      }
       return {
         type,
-        request_id: asString(raw.request_id),
-        tool_name: asString(raw.tool_name),
+        request_id: reqId,
+        tool_name: toolName,
         reason: asString(raw.reason),
         risk_level: asString(raw.risk_level, 'LOW_RISK_MUTATION') as PermissionRiskLevel,
         required_privileges: asString(raw.required_privileges),
@@ -3065,11 +3494,129 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
         reversible: asBoolean(raw.reversible),
         rollback: raw.rollback ? asString(raw.rollback) : null,
       };
-    case 'permission_request_created':
+    }
+    case 'permission_request_created': {
+      if (!isRecord(raw.request)) {
+        return null;
+      }
+      const req = normalizePermissionRequest(raw.request);
+      if (!req.request_id.trim() || !req.tool_name.trim()) {
+        return null;
+      }
       return {
         type,
-        request: normalizePermissionRequest(raw.request),
+        request: req,
       };
+    }
+    case 'action_status': {
+      const parsed = normalizeActionStatusData(raw);
+      if (!parsed) {
+        return null;
+      }
+      return {
+        type: 'action_status',
+        ...parsed,
+      };
+    }
+    case 'action_operations_list': {
+      if (!Array.isArray(raw.operations)) {
+        return null;
+      }
+      const operations = raw.operations
+        .map(normalizeActionStatusData)
+        .filter((item): item is ActionStatusData => item !== null);
+      return {
+        type: 'action_operations_list',
+        operations,
+      };
+    }
+    case 'action_cancel_result':
+      return {
+        type: 'action_cancel_result',
+        success: asBoolean(raw.success, false),
+        operation_id: raw.operation_id ? asString(raw.operation_id) : undefined,
+        operation: raw.operation ? normalizeActionStatusData(raw.operation) ?? undefined : undefined,
+        error: raw.error ? asString(raw.error) : undefined,
+      };
+    case 'orchestration_status': {
+      if (!isRecord(raw.run) || !asString(raw.run.run_id || raw.run_id).trim()) {
+        return null;
+      }
+      const runRaw = raw.run;
+      const runId = asString(runRaw.run_id || raw.run_id).trim();
+      const status = asString(runRaw.status || raw.status, 'RUNNING');
+      return {
+        type: 'orchestration_status',
+        run_id: runId,
+        operation_id: runRaw.operation_id
+          ? asString(runRaw.operation_id)
+          : (raw.operation_id ? asString(raw.operation_id) : undefined),
+        status,
+        progress_percentage: asNumber(runRaw.progress_percentage ?? raw.progress_percentage, 0),
+        run: {
+          run_id: runId,
+          operation_id: runRaw.operation_id ? asString(runRaw.operation_id) : null,
+          plan: isRecord(runRaw.plan) ? (runRaw.plan as OrchestrationRunData['plan']) : undefined,
+          status,
+          progress_percentage: asNumber(runRaw.progress_percentage, 0),
+          proposer: runRaw.proposer ? asString(runRaw.proposer) : undefined,
+          caller_role: runRaw.caller_role ? asString(runRaw.caller_role) : undefined,
+          steps: Array.isArray(runRaw.steps)
+            ? (runRaw.steps.filter(isRecord) as unknown as OrchestrationStepData[])
+            : [],
+          checkpoints: asRecordArray(runRaw.checkpoints),
+          recovery_events: asRecordArray(runRaw.recovery_events),
+          environment_snapshot: isRecord(runRaw.environment_snapshot)
+            ? (runRaw.environment_snapshot as unknown as ComputerEnvironmentContextData)
+            : null,
+          created_at: runRaw.created_at ? asString(runRaw.created_at) : undefined,
+          updated_at: runRaw.updated_at ? asString(runRaw.updated_at) : undefined,
+          error: runRaw.error ? asString(runRaw.error) : null,
+        },
+        timestamp: raw.timestamp ? asString(raw.timestamp) : undefined,
+      };
+    }
+    case 'computer_context_updated': {
+      if (!isRecord(raw.context)) {
+        return null;
+      }
+      const ctx = raw.context as unknown as ComputerEnvironmentContextData;
+      if (!isRecord(ctx.observed_state) || !isRecord(ctx.inferred_state) || !isRecord(ctx.expected_state)) {
+        return null;
+      }
+      return {
+        type: 'computer_context_updated',
+        context: ctx,
+        timestamp: raw.timestamp ? asString(raw.timestamp) : undefined,
+      };
+    }
+    case 'orchestration_status': {
+      const runObj = isRecord(raw.run) ? (raw.run as unknown as OrchestrationRunData) : null;
+      const runId = asString(raw.run_id || runObj?.run_id);
+      if (!runObj || !runId) {
+        return null;
+      }
+      return {
+        type: 'orchestration_status',
+        run_id: runId,
+        operation_id: typeof raw.operation_id === 'string' ? raw.operation_id : runObj.operation_id ?? null,
+        status: asString(raw.status || runObj.status || 'UNKNOWN'),
+        progress_percentage: asNumber(raw.progress_percentage ?? runObj.progress_percentage, 0),
+        run: runObj,
+        timestamp: raw.timestamp ? asString(raw.timestamp) : undefined,
+      };
+    }
+    case 'computer_context_updated': {
+      const ctxObj = isRecord(raw.context) ? (raw.context as unknown as ComputerEnvironmentContextData) : null;
+      if (!ctxObj || !isRecord(ctxObj.observed_state) || !isRecord(ctxObj.inferred_state) || !isRecord(ctxObj.expected_state)) {
+        return null;
+      }
+      return {
+        type: 'computer_context_updated',
+        context: ctxObj,
+        timestamp: raw.timestamp ? asString(raw.timestamp) : undefined,
+      };
+    }
     case 'permission_request_approved':
       return {
         type,
@@ -3896,9 +4443,23 @@ const normalizeServerPayload = (type: string, raw: Record<string, unknown>): Nor
   }
 };
 
+const STATE_NOTIFICATION_EVENT_TYPES = new Set([
+  'system',
+  'state',
+  'voice_status',
+  'action_status',
+  'study_operation_status',
+  'mission_understanding',
+  'orchestration_status',
+  'computer_context_updated',
+]);
+
 export const normalizeServerMessage = (raw: unknown): ServerMessage | null => {
   if (!isRecord(raw)) return null;
   const type = asString(raw.type, 'unknown');
+  if (STATE_NOTIFICATION_EVENT_TYPES.has(type) && hasForbiddenUiEventCommandFields(raw)) {
+    return null;
+  }
   const normalized = normalizeServerPayload(type, raw) as ServerMessage | null;
   if (!normalized) return null;
   const requestId =

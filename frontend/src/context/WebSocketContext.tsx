@@ -2,6 +2,12 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import { missionRuntimeStore } from '../features/missions/stores/missionRuntimeStore';
 import { usePermissionStore } from '../features/permissions/PermissionStore';
 import {
+  operationSyncStore,
+  useOperationSyncStore,
+  type ActionOperationRecord,
+  type SyncMetrics,
+} from '../features/sync/operationSyncStore';
+import {
   createDefaultTransport,
   useOptionalTransport,
   type JarvisTransport,
@@ -9,6 +15,10 @@ import {
 } from '../transport';
 import {
   normalizeServerMessage,
+  type ActionStatusData,
+  type ComputerEnvironmentContextData,
+  type OrchestrationRunData,
+  type PermissionRequestData,
   type ServerMessage,
   type ActiveTemplate,
   type ArenaState,
@@ -151,12 +161,40 @@ export type {
   NoteImprovementItem,
   NoteQualityAuditMessage,
   NoteEnrichmentResultMessage,
+  VoiceCaptureMode,
+  VoiceLanguage,
 } from '../protocol/websocket';
+
+export interface VoiceDiagnosticsState {
+  engine?: string;
+  model?: string;
+  vad_backend?: string;
+  capture_backend?: string;
+  tts_backend?: string;
+  tts_available?: boolean;
+  device_name?: string;
+  detected_language?: string;
+  session_resumable?: boolean;
+}
+
+export interface PermissionDecisionResult {
+  ok: boolean;
+  status?: string;
+  request?: PermissionRequestData;
+  error?: string;
+}
 
 interface WebSocketContextType {
   isConnected: boolean;
   systemStatus: SystemStatus;
   voiceStatus: string;
+  voiceMode: VoiceCaptureMode;
+  voiceLanguage: VoiceLanguage;
+  voiceError: string | null;
+  voiceLastTranscript: string | null;
+  voiceTtsEnabled: boolean;
+  voiceDiagnostics: VoiceDiagnosticsState;
+  clearVoiceError: () => void;
   chatMessages: ChatMessage[];
   systemLogs: SystemLogEntry[];
   clearSystemLogs: () => void;
@@ -450,11 +488,20 @@ interface WebSocketContextType {
   openSpatialBoard: (domain?: SpatialBoardDomain, query?: string) => void;
   closeSpatialBoard: () => void;
   focusSpatialCard: (cardIdOrQuery: string | null) => void;
-  approvePermissionRequest: (requestId: string, projectId?: string, missionId?: string) => void;
-  denyPermissionRequest: (requestId: string, reason?: string, projectId?: string, missionId?: string) => void;
+  approvePermissionRequest: (requestId: string, projectId?: string, missionId?: string) => Promise<PermissionDecisionResult>;
+  denyPermissionRequest: (requestId: string, reason?: string, projectId?: string, missionId?: string) => Promise<PermissionDecisionResult>;
   rollbackPermissionRequest: (requestId: string) => void;
   getPendingPermissions: () => void;
-  sendClientMessage: (msg: any) => void;
+  actionOperations: ActionOperationRecord[];
+  actionSyncMetrics: SyncMetrics;
+  orchestrationRuns: OrchestrationRunData[];
+  computerContext: ComputerEnvironmentContextData | null;
+  cancelActionOperation: (operationId: string, reason?: string) => Promise<{ ok: boolean; error?: string }>;
+  syncActionOperations: () => void;
+  refreshComputerContext: (surface?: 'auto' | 'browser_dom' | 'windows_uia' | 'desktop_win32', url?: string, continuous?: boolean) => void;
+  queryOrchestrationRuns: (runId?: string) => void;
+  cancelOrchestrationRun: (runId: string, reason?: string) => void;
+  sendClientMessage: (msg: any) => boolean;
 }
 
 const WebSocketContext = createContext<WebSocketContextType | undefined>(undefined);
@@ -476,7 +523,46 @@ export const useWebSocket = () => {
 export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isConnected, setIsConnected] = useState(false);
   const [systemStatus, setSystemStatus] = useState<SystemStatus>('OFFLINE');
+  const operationSyncState = useOperationSyncStore();
   const [voiceStatus, setVoiceStatus] = useState('offline');
+  const [voiceMode, setVoiceModeState] = useState<VoiceCaptureMode>(() => {
+    try {
+      const saved = localStorage.getItem('jarvis_voice_mode');
+      return saved === 'single' ? 'single' : 'hands_free';
+    } catch {
+      return 'hands_free';
+    }
+  });
+  const [voiceLanguage, setVoiceLanguageState] = useState<VoiceLanguage>(() => {
+    try {
+      const saved = localStorage.getItem('jarvis_voice_language');
+      return saved === 'pt' || saved === 'en' ? saved : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [voiceTtsEnabled, setVoiceTtsEnabledState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('jarvis_voice_tts_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceLastTranscript, setVoiceLastTranscript] = useState<string | null>(null);
+  const [voiceDiagnostics, setVoiceDiagnostics] = useState<VoiceDiagnosticsState>({});
+
+  const voiceStatusRef = useRef('offline');
+  const voiceModeRef = useRef<VoiceCaptureMode>(voiceMode);
+  const voiceLanguageRef = useRef<VoiceLanguage>(voiceLanguage);
+  const voiceTtsEnabledRef = useRef<boolean>(voiceTtsEnabled);
+  const pendingVoiceReplyRef = useRef<{
+    active: boolean;
+    spoke: boolean;
+    handsFree: boolean;
+    language: VoiceLanguage;
+  }>({ active: false, spoke: false, handsFree: true, language: 'auto' });
+  const voiceIdleResumeTimerRef = useRef<number | null>(null);
   const [chatSessions, setChatSessions] = useState<ChatSession[]>(() => {
     const loaded = loadStoredChatSessions();
     return loaded.length > 0 ? loaded : [createDefaultSession()];
@@ -1077,14 +1163,105 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setSystemStatus('PROCESSING');
         } else {
           setSystemStatus('ONLINE');
+          if (pendingVoiceReplyRef.current.active && !pendingVoiceReplyRef.current.spoke) {
+            if (voiceIdleResumeTimerRef.current !== null) {
+              window.clearTimeout(voiceIdleResumeTimerRef.current);
+            }
+            voiceIdleResumeTimerRef.current = window.setTimeout(() => {
+              voiceIdleResumeTimerRef.current = null;
+              if (pendingVoiceReplyRef.current.active && !pendingVoiceReplyRef.current.spoke) {
+                const shouldResume =
+                  pendingVoiceReplyRef.current.handsFree && voiceStatusRef.current !== 'offline';
+                pendingVoiceReplyRef.current.active = false;
+                if (shouldResume && isReady()) {
+                  sendClientMessage({ type: 'voice_resume_listening' });
+                }
+              }
+            }, 180);
+          }
         }
         break;
-      case 'voice_status':
-        setVoiceStatus(msg.status);
-        if (msg.status === 'transcribed' && msg.text) {
-          addSystemMessage(`Transcrição de Voz: ${msg.text}`);
+      case 'voice_status': {
+        const nextStatus = msg.status || 'offline';
+        setVoiceStatus(nextStatus);
+        voiceStatusRef.current = nextStatus;
+        if (msg.mode === 'hands_free' || msg.mode === 'single') {
+          setVoiceModeState(msg.mode);
+          voiceModeRef.current = msg.mode;
+        }
+        if (msg.language === 'auto' || msg.language === 'pt' || msg.language === 'en') {
+          setVoiceLanguageState(msg.language);
+          voiceLanguageRef.current = msg.language;
+        }
+        if (
+          msg.engine ||
+          msg.model ||
+          msg.vad_backend ||
+          msg.capture_backend ||
+          msg.tts_backend ||
+          msg.device_name ||
+          msg.detected_language ||
+          typeof msg.tts_available === 'boolean' ||
+          typeof msg.session_resumable === 'boolean'
+        ) {
+          setVoiceDiagnostics((prev) => ({
+            ...prev,
+            ...(msg.engine ? { engine: msg.engine } : {}),
+            ...(msg.model ? { model: msg.model } : {}),
+            ...(msg.vad_backend ? { vad_backend: msg.vad_backend } : {}),
+            ...(msg.capture_backend ? { capture_backend: msg.capture_backend } : {}),
+            ...(msg.tts_backend ? { tts_backend: msg.tts_backend } : {}),
+            ...(typeof msg.tts_available === 'boolean' ? { tts_available: msg.tts_available } : {}),
+            ...(msg.device_name ? { device_name: msg.device_name } : {}),
+            ...(msg.detected_language ? { detected_language: msg.detected_language } : {}),
+            ...(typeof msg.session_resumable === 'boolean'
+              ? { session_resumable: msg.session_resumable }
+              : {}),
+          }));
+        }
+        if (msg.engine === 'gemini_live') {
+          pendingVoiceReplyRef.current.active = false;
+        }
+        if (nextStatus === 'error') {
+          const errMsg = msg.error || 'Erro no sistema de voz Gemini Live.';
+          setVoiceError(errMsg);
+          pendingVoiceReplyRef.current.active = false;
+        } else if (
+          nextStatus === 'listening' ||
+          nextStatus === 'capturing' ||
+          nextStatus === 'preparing' ||
+          nextStatus === 'connecting' ||
+          nextStatus === 'offline'
+        ) {
+          setVoiceError(null);
+          if (nextStatus === 'offline') {
+            pendingVoiceReplyRef.current.active = false;
+          }
+        }
+        if (nextStatus === 'transcribed' && msg.text) {
+          const spokenText = msg.text.trim();
+          setVoiceLastTranscript(spokenText);
+          addSystemMessage(`Transcrição de Voz: ${spokenText}`);
+          const lowered = spokenText.toLowerCase().replace(/[.!?,]+$/g, '').trim();
+          if (['silêncio', 'silencio', 'para de falar', 'calar', 'stop speaking'].includes(lowered)) {
+            if (isReady()) {
+              sendClientMessage({ type: 'voice_stop_speaking' });
+            }
+          } else if (msg.auto_send !== false && spokenText) {
+            pendingVoiceReplyRef.current = {
+              active: true,
+              spoke: false,
+              handsFree: msg.mode !== 'single' && msg.hands_free !== false,
+              language:
+                msg.detected_language === 'pt' || msg.detected_language === 'en'
+                  ? msg.detected_language
+                  : voiceLanguageRef.current,
+            };
+            sendDirective(spokenText);
+          }
         }
         break;
+      }
       case 'template_changed':
         handleTemplateChanged(msg);
         break;
@@ -1781,6 +1958,25 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           addSystemMessage(`[AUTORIZAÇÃO NECESSÁRIA] ${msg.request.tool_name}: ${msg.request.reason}`);
         }
         break;
+      case 'action_status':
+        operationSyncStore.ingestActionStatus(msg as ActionStatusData);
+        if (msg.state === 'FAILED' && msg.error?.message) {
+          addSystemMessage(`[Ação ${msg.action} falhou] ${msg.error.message}`);
+        }
+        break;
+      case 'action_operations_list':
+        operationSyncStore.reconcileOperations((msg.operations || []) as ActionStatusData[]);
+        break;
+      case 'orchestration_status':
+        if (msg.run) {
+          operationSyncStore.ingestOrchestrationStatus(msg.run);
+        }
+        break;
+      case 'computer_context_updated':
+        if (msg.context) {
+          operationSyncStore.ingestComputerContext(msg.context);
+        }
+        break;
       case 'action_confirm_request': {
         const store = usePermissionStore.getState();
         const existing = store.pendingRequests.find((r) => r.request_id === msg.request_id);
@@ -1810,15 +2006,27 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       case 'permission_request_approved':
         if (msg.request_id) {
-          usePermissionStore.getState().markApproved(msg.request_id, msg.request);
-          addSystemMessage(`[AUTORIZAÇÃO CONCEDIDA] Pedido ${msg.request_id} aprovado.`);
+          if (msg.success === false) {
+            const errText = msg.error || `Autorização do pedido ${msg.request_id} falhou no servidor.`;
+            usePermissionStore.getState().markDecisionFailed(msg.request_id, errText);
+            addSystemMessage(`[AUTORIZAÇÃO FALHOU] ${errText}`);
+          } else {
+            usePermissionStore.getState().markApproved(msg.request_id, msg.request);
+            addSystemMessage(`[AUTORIZAÇÃO CONCEDIDA] Pedido ${msg.request_id} aprovado.`);
+          }
         }
         break;
       case 'permission_request_denied':
         if (msg.request_id) {
-          usePermissionStore.getState().markDenied(msg.request_id, msg.request);
-          const fbMsg = msg.fallback_available ? ` — fallback aplicado: ${msg.fallback_description || 'alternativa ativada'}` : '';
-          addSystemMessage(`[AUTORIZAÇÃO RECUSADA] Pedido ${msg.request_id} recusado${fbMsg}.`);
+          if (msg.success === false) {
+            const errText = msg.reason || `Recusa do pedido ${msg.request_id} falhou no servidor.`;
+            usePermissionStore.getState().markDecisionFailed(msg.request_id, errText);
+            addSystemMessage(`[RECUSA FALHOU] ${errText}`);
+          } else {
+            usePermissionStore.getState().markDenied(msg.request_id, msg.request);
+            const fbMsg = msg.fallback_available ? ` — fallback aplicado: ${msg.fallback_description || 'alternativa ativada'}` : '';
+            addSystemMessage(`[AUTORIZAÇÃO RECUSADA] Pedido ${msg.request_id} recusado${fbMsg}.`);
+          }
         }
         break;
       case 'permission_request_expired':
@@ -1927,21 +2135,27 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const connected = snapshot.status === 'CONNECTED';
       setIsConnected(connected);
       setSystemStatus(connected ? 'ONLINE' : 'OFFLINE');
-      missionRuntimeStore.setConnectionState(
-        connected
-          ? 'CONNECTED'
-          : snapshot.status === 'RECONNECTING'
-          ? 'RECONNECTING'
-          : 'OFFLINE'
-      );
+      const syncStatus = connected
+        ? 'CONNECTED'
+        : snapshot.status === 'RECONNECTING'
+        ? 'RECONNECTING'
+        : 'OFFLINE';
+      missionRuntimeStore.setConnectionState(syncStatus);
+      operationSyncStore.setConnectionStatus(syncStatus);
       if (!connected) {
         setVoiceStatus('offline');
+        voiceStatusRef.current = 'offline';
+        pendingVoiceReplyRef.current.active = false;
         setIsProjectRunning(false);
       }
     });
 
     const unsubConnected = transport.onConnected(scheduleInitialSync);
     const unsubMessages = transport.subscribeAny((msg) => {
+      if (msg === null) {
+        operationSyncStore.recordMalformedEvent();
+        return;
+      }
       handleServerMessageRef.current(msg);
     });
 
@@ -4243,24 +4457,143 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setMissionIntentResult(null);
   }, []);
 
-  const approvePermissionRequest = useCallback((requestId: string, projectId?: string, missionId?: string) => {
-    sendClientMessage({
-      type: 'permission_approve',
-      request_id: requestId,
-      project_id: projectId,
-      mission_id: missionId,
-    });
-  }, [sendClientMessage]);
+  const approvePermissionRequest = useCallback(async (
+    requestId: string,
+    projectId?: string,
+    missionId?: string
+  ): Promise<PermissionDecisionResult> => {
+    if (!transport.system.isReady()) {
+      const msg = 'Sem ligação ativa ao runtime JARVIS para confirmar autorização.';
+      usePermissionStore.getState().markDecisionFailed(requestId, msg);
+      return { ok: false, error: msg };
+    }
+    try {
+      const reply = await transport.invoke<ServerMessage>(
+        {
+          type: 'permission_approve',
+          request_id: requestId,
+          project_id: projectId,
+          mission_id: missionId,
+        },
+        {
+          requestId,
+          timeoutMs: 25000,
+          matchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (msg.type === 'permission_request_approved' || msg.type === 'permission_request_expired') {
+              return { kind: 'resolve', value: msg };
+            }
+            if (msg.type === 'error') {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+          legacyMatchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (
+              (msg.type === 'permission_request_approved' || msg.type === 'permission_request_expired') &&
+              (msg as { request_id?: string }).request_id === requestId
+            ) {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+        }
+      );
 
-  const denyPermissionRequest = useCallback((requestId: string, reason = 'Recusado pelo operador humano', projectId?: string, missionId?: string) => {
-    sendClientMessage({
-      type: 'permission_deny',
-      request_id: requestId,
-      reason,
-      project_id: projectId,
-      mission_id: missionId,
-    });
-  }, [sendClientMessage]);
+      if (reply.type === 'permission_request_expired') {
+        const err = 'Pedido de autorização expirou antes de ser confirmado.';
+        usePermissionStore.getState().markExpired(requestId);
+        return { ok: false, status: 'EXPIRED', error: err };
+      }
+      if (reply.type === 'error') {
+        const err = reply.message || 'Erro no servidor ao aprovar autorização.';
+        usePermissionStore.getState().markDecisionFailed(requestId, err);
+        return { ok: false, error: err };
+      }
+      if (reply.type === 'permission_request_approved') {
+        if (reply.success === false) {
+          const err = reply.error || 'O PermissionGateway rejeitou a aprovação.';
+          usePermissionStore.getState().markDecisionFailed(requestId, err);
+          return { ok: false, error: err, request: reply.request };
+        }
+        return {
+          ok: true,
+          status: reply.request?.status || 'APPROVED',
+          request: reply.request,
+        };
+      }
+      return { ok: false, error: 'Resposta inesperada do servidor ao aprovar autorização.' };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      usePermissionStore.getState().markDecisionFailed(requestId, errMsg);
+      return { ok: false, error: errMsg };
+    }
+  }, [transport]);
+
+  const denyPermissionRequest = useCallback(async (
+    requestId: string,
+    reason = 'Recusado pelo operador humano',
+    projectId?: string,
+    missionId?: string
+  ): Promise<PermissionDecisionResult> => {
+    if (!transport.system.isReady()) {
+      const msg = 'Sem ligação ativa ao runtime JARVIS para registar recusa.';
+      usePermissionStore.getState().markDecisionFailed(requestId, msg);
+      return { ok: false, error: msg };
+    }
+    try {
+      const reply = await transport.invoke<ServerMessage>(
+        {
+          type: 'permission_deny',
+          request_id: requestId,
+          reason,
+          project_id: projectId,
+          mission_id: missionId,
+        },
+        {
+          requestId,
+          timeoutMs: 25000,
+          matchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (msg.type === 'permission_request_denied' || msg.type === 'error') {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+          legacyMatchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (
+              msg.type === 'permission_request_denied' &&
+              (msg as { request_id?: string }).request_id === requestId
+            ) {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+        }
+      );
+
+      if (reply.type === 'error') {
+        const err = reply.message || 'Erro no servidor ao recusar pedido.';
+        usePermissionStore.getState().markDecisionFailed(requestId, err);
+        return { ok: false, error: err };
+      }
+      if (reply.type === 'permission_request_denied') {
+        if (reply.success === false) {
+          const err = reply.reason || 'O PermissionGateway não confirmou a recusa.';
+          usePermissionStore.getState().markDecisionFailed(requestId, err);
+          return { ok: false, error: err, request: reply.request };
+        }
+        return {
+          ok: true,
+          status: reply.request?.status || 'DENIED',
+          request: reply.request,
+        };
+      }
+      return { ok: false, error: 'Resposta inesperada do servidor ao recusar autorização.' };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      usePermissionStore.getState().markDecisionFailed(requestId, errMsg);
+      return { ok: false, error: errMsg };
+    }
+  }, [transport]);
 
   const rollbackPermissionRequest = useCallback((requestId: string) => {
     sendClientMessage({
@@ -4275,12 +4608,88 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, [sendClientMessage]);
 
+  const cancelActionOperation = useCallback(async (
+    operationId: string,
+    reason = 'user_cancelled'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!operationId.trim()) {
+      return { ok: false, error: 'Identificador de operação inválido.' };
+    }
+    if (!transport.system.isReady()) {
+      return { ok: false, error: 'Sem ligação ativa para cancelar operação.' };
+    }
+    try {
+      const reply = await transport.invoke<ServerMessage>(
+        {
+          type: 'action_cancel',
+          operation_id: operationId,
+          reason,
+        },
+        {
+          timeoutMs: 15000,
+          matchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (msg.type === 'action_cancel_result' || msg.type === 'error') {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+        }
+      );
+      if (reply.type === 'error') {
+        return { ok: false, error: reply.message };
+      }
+      if (reply.type === 'action_cancel_result') {
+        return { ok: reply.success, error: reply.error };
+      }
+      return { ok: false, error: 'Resposta inesperada ao cancelar operação.' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [transport]);
+
+  const syncActionOperations = useCallback(() => {
+    sendClientMessage({ type: 'action_get_operations' });
+  }, [sendClientMessage]);
+
+  const refreshComputerContext = useCallback((
+    surface: 'auto' | 'browser_dom' | 'windows_uia' | 'desktop_win32' = 'auto',
+    url?: string,
+    continuous?: boolean
+  ) => {
+    sendClientMessage({
+      type: 'computer_perceive',
+      surface,
+      ...(url ? { url } : {}),
+      ...(continuous !== undefined ? { continuous } : {}),
+    });
+  }, [sendClientMessage]);
+
+  const queryOrchestrationRuns = useCallback((runId?: string) => {
+    if (runId) {
+      sendClientMessage({ type: 'orchestration_query', operation: 'get', run_id: runId });
+    } else {
+      sendClientMessage({ type: 'orchestration_query', operation: 'list', limit: 20 });
+    }
+  }, [sendClientMessage]);
+
+  const cancelOrchestrationRun = useCallback((runId: string, reason = 'Cancelamento solicitado pelo operador') => {
+    if (!runId.trim()) return;
+    sendClientMessage({ type: 'orchestration_cancel', run_id: runId.trim(), reason });
+  }, [sendClientMessage]);
+
   return (
     <WebSocketContext.Provider
       value={{
         isConnected,
         systemStatus,
         voiceStatus,
+        voiceMode,
+        voiceLanguage,
+        voiceError,
+        voiceLastTranscript,
+        voiceTtsEnabled,
+        voiceDiagnostics,
+        clearVoiceError,
         chatMessages,
         systemLogs,
         clearSystemLogs,
@@ -4507,6 +4916,15 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         denyPermissionRequest,
         rollbackPermissionRequest,
         getPendingPermissions,
+        actionOperations: operationSyncState.operations,
+        actionSyncMetrics: operationSyncState.metrics,
+        orchestrationRuns: operationSyncState.orchestrationRuns,
+        computerContext: operationSyncState.computerContext,
+        cancelActionOperation,
+        syncActionOperations,
+        refreshComputerContext,
+        queryOrchestrationRuns,
+        cancelOrchestrationRun,
         sendClientMessage,
       }}
     >

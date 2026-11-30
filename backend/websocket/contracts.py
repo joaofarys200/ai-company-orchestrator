@@ -317,6 +317,14 @@ EXPECTED_MESSAGE_TYPES = frozenset(
         "web_search_query",
         "web_fetch_page",
         "web_research_cancel",
+        # Phase 5 & Phase 6 — Action Bus, Orchestration & Computer Agent
+        "action_get_operations",
+        "action_cancel",
+        "computer_perceive",
+        "orchestration_plan",
+        "orchestration_query",
+        "orchestration_execute",
+        "orchestration_cancel",
     }
 )
 
