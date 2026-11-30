@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/React_19-TypeScript_6-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="React 19 and TypeScript 6" />
   <img src="https://img.shields.io/badge/Tauri_2-Rust_Desktop_HUD-FFC131?style=for-the-badge&logo=tauri&logoColor=black" alt="Tauri 2 Rust Desktop HUD" />
   <img src="https://img.shields.io/badge/Local_AI-Ollama_qwen3.5%3A9b-a855f7?style=for-the-badge" alt="Local Ollama qwen3.5:9b" />
-  <img src="https://img.shields.io/badge/Test_Suite-266_Modules_%2F_2417_Tests-22c55e?style=for-the-badge&logo=pytest&logoColor=white" alt="266 Test Modules / 2417 Collected Tests" />
+  <img src="https://img.shields.io/badge/Test_Suite-277_Modules_%2F_2512_Tests-22c55e?style=for-the-badge&logo=pytest&logoColor=white" alt="277 Test Modules / 2512 Collected Tests" />
   <img src="https://img.shields.io/badge/Study_Engine-Phases_2--7-f59e0b?style=for-the-badge" alt="Study Engine Phases 2-7" />
   <img src="https://img.shields.io/badge/License-MIT-0ea5e9?style=for-the-badge" alt="MIT License" />
 </p>
@@ -299,7 +299,7 @@ ai-company-orchestrator/
 │   ├── study_modes/               # Phase 6 SM-2 flashcards, Cornell, quizzes, active recall & sessions
 │   ├── study_integration/         # Phase 7 coordinator, context manager, async op manager & router
 │   └── *.py                       # Document Intelligence, Reasoning, Editorial, Folder Sync, Workflow AI
-├── tests/                         # 266 pytest test modules (2,417 collected tests) across subsystems & stdio worker E2E
+├── tests/                         # 277 pytest test modules (2,512 collected tests) across subsystems & stdio worker E2E
 └── workspace/                     # Isolated sandbox projects
 ```
 
@@ -364,7 +364,7 @@ Run targeted domain suites, worker E2E checks, frontend tests, or documentation 
 # Documentation, SVG blueprints, ADRs & relative link integrity
 .\venv\Scripts\python.exe -m pytest tests/test_documentation_integrity.py -v
 
-# Core IPC protocol contracts, 5-role stdio worker E2E, chat routing & security
+# Core IPC protocol contracts, 4-role stdio worker E2E (ai, study, mission, voice), chat routing & security
 .\venv\Scripts\python.exe -m pytest `
   tests/test_e2e_workers_all_roles.py `
   tests/test_protocol_contracts.py `

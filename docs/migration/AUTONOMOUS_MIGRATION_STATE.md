@@ -4,7 +4,7 @@
 - **Repositório:** `joaofarys200/ai-company-orchestrator`
 - **Branch de Trabalho:** `fix/workflow-interview-engine`
 - **Baseline `main` (Preservada Intacta):** `3ec75390e0d439c3b3548b438527394d3b9b6019`
-- **Estado Global:** **Fases 1–7 do Roadmap Gemini Live / ActionBus, Workflow Studio e Trilhos Core concluídos na branch (`READY FOR PR` sujeito a validação final CI Windows no GitHub Actions).**
+- **Estado Global:** **Fases 1–7 do Roadmap Gemini Live / ActionBus, Workflow Studio e Trilhos Core concluídos e validados na branch (`READY FOR PR` — Run #44 `46514931072` `success` em `a1580f9`).**
 
 ---
 
@@ -46,4 +46,5 @@ Documentos históricos de fase mantidos como referência complementar em [GEMINI
 - **Contrato de Mensagens WebSocket/IPC:** **`300`** `CLIENT_MESSAGE_TYPES` / `EXPECTED_MESSAGE_TYPES` e **`352`** `SERVER_MESSAGE_TYPES` sincronizados entre `websocket_schema.py`, `backend/websocket/contracts.py`, handlers Python e `frontend/src/protocol/websocket.ts`.
 - **Pipeline GitHub Actions ([`.github/workflows/tauri-windows-validation.yml`](../../.github/workflows/tauri-windows-validation.yml)):**
   - Dispara em `push` para `main`, `stage2.1/**`, `migration/**`, `fix/**`, `feat/**` e `pull_request` para `main`.
-  - Valida frontend (`test` + `build`), instalação Playwright Chromium + 3 passes Python (incluindo Fase 7 E2E + UI WebView2/Chromium + Study/Lectures/Video/Fases 1–6), `cargo check --locked --all-targets`, `cargo test --locked`, build MSI/NSIS e smoke E2E em máquina limpa.
+  - Valida frontend (`test` + `build`), instalação Playwright Chromium + 3 passes Python (incluindo Fase 7 E2E + UI WebView2/Chromium + Study/Lectures/Video/Fases 1–6), `cargo check --locked --all-targets`, `cargo test --locked`, build MSI/NSIS, smoke E2E em máquina limpa e upload de artefactos (`ci-logs/**` + instaladores `.msi` / `*-setup.exe` quando `success()`).
+  - **Validação CI concluída em `a1580f9`:** Run #44 ([`46514931072`](https://github.com/joaofarys200/ai-company-orchestrator/actions/runs/46514931072)) aprovado (`conclusion=success` em todos os passos do job Windows Tauri 2 + Rust + Frontend Build).

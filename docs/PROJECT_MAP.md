@@ -55,7 +55,7 @@ JARVIS OS (ai-company-orchestrator)
   - `src-tauri/src/workers/{supervisor,rpc_client}.rs`: Win32 Job Object worker supervisor and JSON-RPC 2.0 pipe client.
   - `src-tauri/src/storage/{sqlite,study_store,atomic_fs}.rs`: Single-writer SQLite engine, `StudyStore`, and atomic file storage.
   - `workers/worker_boot.py` & `workers/common/{stdio_rpc,domain_bridge}.py`: Stdio FD-isolated JSON-RPC 2.0 runtime for production workers (`ai`, `study`, `mission`, `voice`) — with `knowledge`, `sentinel`, `permissions`, and `workflows` served natively in `src-tauri/`.
-  - `backend/runtime_bridge.py`: Decoupled bridge connecting `agents/` and legacy callers without circular `import server` cycles.
+  - `backend/runtime_bridge.py`: Decoupled bridge connecting `agents/` and runtime callers without circular legacy `server.py` cycles (retired in Phase 7).
   - `backend/agents/__init__.py`: Dynamic alias finder/loader forwarding imports cleanly to canonical `agents/`.
   - `backend/websocket/{dispatcher,contracts}.py`: Message router and protocol contracts shared across Python workers and Rust IPC.
   - `backend/model_harness/{harness,router,validation,recovery}.py`: Multi-provider execution engine with profile routing and 7-stage validation.
