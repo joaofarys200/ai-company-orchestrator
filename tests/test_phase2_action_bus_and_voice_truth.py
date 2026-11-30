@@ -290,9 +290,15 @@ def test_voice_worker_runtime_wires_gemini_live_callbacks_to_action_bus():
     asyncio.run(_run())
 
 
-def test_local_app_string_and_dict_contract_unification_and_security():
+def test_local_app_string_and_dict_contract_unification_and_security(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     norm_str = normalize_local_app_request("excel")
     assert norm_str is not None and norm_str["id"] == "excel"
+
+    project_dir = tmp_path / "workspace" / "projects" / "dina"
+    project_dir.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
 
     norm_folder = normalize_local_app_request("pasta dina")
     assert norm_folder is not None and norm_folder["source"] == "folder"
