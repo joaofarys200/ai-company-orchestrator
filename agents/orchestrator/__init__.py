@@ -54,6 +54,7 @@ EVALUATION_TOOLS = {"verificar_qualidade"}
 STRATEGIC_TOOLS = {"criar_agente_especialista", "start_autonomous_plan", "chamar_swarm_dominio"}
 EXTERNAL_TOOLS = {
     "obsidian_list_notes", "obsidian_read_note", "obsidian_write_note", "obsidian_search_notes",
+    "web_search", "fetch_web_page",
     "firecrawl_scrape_url", "browserbase_load_page", "youtube_get_transcript",
     "apify_run_actor", "composio_execute_action", "frontend_ui_command",
     "list_active_windows", "capture_screen",
@@ -1029,6 +1030,13 @@ Sê honesto. Se não tiveres a certeza de algo, diz-o. Uma resposta honesta com 
                 elif tool_name == "obsidian_search_notes":
                     q = tool_input.get("query")
                     result_str = await obs_tools.run_obsidian_search_notes(q)
+                elif tool_name == "web_search":
+                    q = tool_input.get("query")
+                    mr = tool_input.get("max_results", 6)
+                    result_str = await ag_tools.run_web_search(q, max_results=mr)
+                elif tool_name == "fetch_web_page":
+                    u = tool_input.get("url")
+                    result_str = await ag_tools.run_web_fetch_page(u)
                 elif tool_name == "firecrawl_scrape_url":
                     url = tool_input.get("url")
                     result_str = await ag_tools.run_firecrawl_scrape(url)
@@ -2442,14 +2450,33 @@ async def run_jarvis_orchestration(
                     pe = PatchEngine()
                     result_str = pe.apply_patch(fp, sn, nc)
                 elif tool_name == "list_active_windows":
-                    result_str = ag_tools.get_visible_windows_text()
+                    result_str = json.dumps(ag_tools.get_window_titles_observation(), ensure_ascii=False)
                 elif tool_name == "capture_screen":
                     path, b64 = await ag_tools.run_capture_screen()
                     if path:
-                        windows = ag_tools.get_visible_windows_text()
-                        result_str = f"Screenshot guardada com sucesso em '{path}'. Janelas abertas detetadas:\n{windows}"
+                        win_obs = ag_tools.get_window_titles_observation()
+                        result_str = json.dumps(
+                            {
+                                "observation_type": "screen_capture",
+                                "source": "pil_imagegrab_primary_monitor",
+                                "saved": True,
+                                "path": path,
+                                "visual_image_attached": bool(b64),
+                                "window_titles_metadata": win_obs,
+                            },
+                            ensure_ascii=False,
+                        )
                     else:
-                        result_str = "Erro ao capturar ecrã."
+                        result_str = json.dumps(
+                            {
+                                "observation_type": "screen_capture",
+                                "source": "pil_imagegrab_primary_monitor",
+                                "saved": False,
+                                "visual_image_attached": False,
+                                "error": "Erro ao capturar ecrã.",
+                            },
+                            ensure_ascii=False,
+                        )
                 # ECC Pattern 6: Verification Loop handler
                 elif tool_name == "verificar_qualidade":
                     pronto = tool_input.get("pronto_para_entrega", False)
@@ -2546,6 +2573,13 @@ async def run_jarvis_orchestration(
                 elif tool_name == "obsidian_search_notes":
                     q = tool_input.get("query")
                     result_str = await obs_tools.run_obsidian_search_notes(q)
+                elif tool_name == "web_search":
+                    q = tool_input.get("query")
+                    mr = tool_input.get("max_results", 6)
+                    result_str = await ag_tools.run_web_search(q, max_results=mr)
+                elif tool_name == "fetch_web_page":
+                    u = tool_input.get("url")
+                    result_str = await ag_tools.run_web_fetch_page(u)
                 elif tool_name == "firecrawl_scrape_url":
                     url = tool_input.get("url")
                     result_str = await ag_tools.run_firecrawl_scrape(url)
