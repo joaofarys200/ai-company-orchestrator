@@ -36,7 +36,7 @@ const MAX_SETTINGS_VALUE_BYTES: usize = 512;
 const MAX_UI_EVENT_BYTES: usize = 65_536;
 const MAX_PROMPT_CHARS: usize = 32_768;
 
-const KNOWN_WORKER_CALLERS: &[&str] = &["voice", "ai", "study", "mission", "knowledge", "echo"];
+const KNOWN_WORKER_CALLERS: &[&str] = &["voice", "ai", "study", "mission", "echo"];
 
 /// Canonical Phase 2 execution lifecycle state for Action Bus operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

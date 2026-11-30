@@ -63,6 +63,13 @@ function defaultNormalizeMessage(raw: unknown): ServerMessage | null {
   return rec as unknown as ServerMessage;
 }
 
+/**
+ * Non-Tauri WebSocket transport adapter preserved exclusively for browser preview
+ * and Chromium Playwright E2E test harnesses.
+ *
+ * Production Tauri 2 Desktop builds always select `TauriTransportAdapter` via
+ * `createDefaultTransport()` when `isTauriRuntime()` is true.
+ */
 export class WebSocketTransportAdapter implements JarvisTransport {
   private readonly wsUrl: string;
   private readonly httpBaseUrl?: string;

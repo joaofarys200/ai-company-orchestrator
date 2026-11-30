@@ -38,7 +38,6 @@ pub enum WorkerPoolRole {
     Echo,
     Ai,
     Study,
-    Knowledge,
     Mission,
     Voice,
 }
@@ -49,7 +48,6 @@ impl WorkerPoolRole {
             Self::Echo => "echo",
             Self::Ai => "ai",
             Self::Study => "study",
-            Self::Knowledge => "knowledge",
             Self::Mission => "mission",
             Self::Voice => "voice",
         }
@@ -64,7 +62,6 @@ impl WorkerPoolRole {
             Self::Echo,
             Self::Ai,
             Self::Study,
-            Self::Knowledge,
             Self::Mission,
             Self::Voice,
         ]
@@ -1996,7 +1993,7 @@ mod tests {
         let db = Arc::new(
             crate::storage::sqlite::SqliteDatabase::open(&canon_db).expect("open sqlite db"),
         );
-        db.add_compounding_rule("RUST_OWNED_RULE", "desc", "Always route via Rust")
+        db.add_compounding_rule("rust_owned_rule", "desc", "Always route via Rust")
             .await
             .expect("seed rule");
         let permissions = Arc::new(crate::permissions::gateway::PermissionGateway::new(
@@ -2016,33 +2013,40 @@ mod tests {
             )
             .await;
 
-        // Real production Knowledge worker triggers synchronous `database.get_compounding_rules()`
+        // Real production AI worker triggers synchronous `database.get_compounding_rules()`
         // and `database.delete_compounding_rule()` inside its event loop thread, transparently
         // bridged over stdio Reverse-RPC to Rust's single-writer SqliteDatabase.
         let get_res = supervisor
             .call(
-                WorkerPoolRole::Knowledge,
+                WorkerPoolRole::Ai,
                 "domain.dispatch",
-                json!({ "message": { "type": "get_rules" } }),
+                json!({ "message": { "type": "directive", "text": "/rules" } }),
                 Duration::from_secs(30),
             )
             .await
-            .expect("knowledge worker get_rules via reverse RPC");
+            .expect("ai worker /rules via reverse RPC");
         assert_eq!(get_res["status"], "ok");
         let events = get_res["events"].as_array().expect("events array");
-        assert_eq!(events[0]["type"], "rules_list");
-        assert_eq!(events[0]["rules"].as_array().unwrap().len(), 1);
-        assert_eq!(events[0]["rules"][0]["rule_key"], "RUST_OWNED_RULE");
+        assert!(
+            events.iter().any(|ev| {
+                ev["type"] == "chat"
+                    && ev["content"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("rust_owned_rule")
+            }),
+            "expected /rules chat response containing rust_owned_rule, got: {events:?}"
+        );
 
         let del_res = supervisor
             .call(
-                WorkerPoolRole::Knowledge,
+                WorkerPoolRole::Ai,
                 "domain.dispatch",
-                json!({ "message": { "type": "delete_rule", "key": "RUST_OWNED_RULE" } }),
+                json!({ "message": { "type": "directive", "text": "/forget rust_owned_rule" } }),
                 Duration::from_secs(15),
             )
             .await
-            .expect("knowledge worker delete_rule via reverse RPC");
+            .expect("ai worker /forget via reverse RPC");
         assert_eq!(del_res["status"], "ok");
         assert!(db.get_compounding_rules().await.unwrap().is_empty());
 
@@ -2299,19 +2303,20 @@ mod tests {
         assert!(!echo_env.contains_key("GEMINI_API_KEY"));
         assert!(!echo_env.contains_key("OLLAMA_MODEL"));
 
-        // Knowledge receives OLLAMA runtime vars without external LLM/cloud keys
-        let know_env = build_worker_environment_from_iter(
-            WorkerPoolRole::Knowledge,
+        // Study receives OLLAMA runtime vars while scrubbing GitHub/AWS/loopback secrets
+        let study_env = build_worker_environment_from_iter(
+            WorkerPoolRole::Study,
             &workspace,
             &db,
             fake_parent.clone(),
         );
         assert_eq!(
-            know_env.get("OLLAMA_MODEL").map(String::as_str),
+            study_env.get("OLLAMA_MODEL").map(String::as_str),
             Some("qwen3.5:9b")
         );
-        assert!(!know_env.contains_key("GEMINI_API_KEY"));
-        assert!(!know_env.contains_key("GITHUB_TOKEN"));
+        assert!(!study_env.contains_key("GITHUB_TOKEN"));
+        assert!(!study_env.contains_key("AWS_SECRET_ACCESS_KEY"));
+        assert!(!study_env.contains_key("JARVIS_HTTP_TOKEN"));
 
         // AI receives allowlisted LLM keys while scrubbing GitHub/AWS/loopback secrets
         let ai_env =

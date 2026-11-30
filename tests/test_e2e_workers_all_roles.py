@@ -1,4 +1,4 @@
-"""End-to-end stdio JSON-RPC 2.0 tests across all 5 production Python domain workers."""
+"""End-to-end stdio JSON-RPC 2.0 tests across all 4 production Python domain workers."""
 
 from __future__ import annotations
 
@@ -18,9 +18,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKER_CASES: list[tuple[str, dict[str, Any], str]] = [
     ("ai", {"type": "get_planner_state"}, "planner_state"),
     ("study", {"type": "study_list_documents"}, "study_documents_list"),
-    ("knowledge", {"type": "get_queue_status"}, "queue_worker_status"),
     ("mission", {"type": "sentinel_get_status"}, "sentinel_status"),
-    ("voice", {"type": "get_lecture_status"}, "lecture_status_response"),
+    ("voice", {"type": "voice_get_status"}, "voice_status"),
 ]
 
 

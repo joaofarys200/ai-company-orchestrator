@@ -1,6 +1,6 @@
 """Shared stdio JSON-RPC domain dispatcher bridge for Python sidecar workers.
 
-Connects each specialized worker role (`ai`, `study`, `knowledge`, `mission`, `voice`) to
+Connects each specialized worker role (`ai`, `study`, `mission`, `voice`) to
 its existing domain handlers (`WebSocketDispatcher` + `ApplicationServices`) over
 authenticated Rust <-> Python NDJSON pipes without opening TCP sockets or WebSocket ports.
 """
@@ -43,9 +43,8 @@ from workers.common.stdio_rpc import TaskCancelledError, WorkerContext, WorkerRp
 WORKER_ROLE_DOMAINS: dict[str, tuple[str, ...]] = {
     "ai": ("chat", "coding", "project", "system"),
     "study": ("study", "lecture"),
-    "knowledge": ("knowledge",),
     "mission": ("mission", "sentinel", "permissions"),
-    "voice": ("voice", "lecture"),
+    "voice": ("voice",),
 }
 
 _active_ctx_var: ContextVar[WorkerContext | None] = ContextVar(
@@ -384,7 +383,7 @@ class DomainWorkerRuntime:
                     return None
                 if raw_mode == "local":
                     self.logger.info(
-                        "voice_mode_local_ignored_using_gemini_live"
+                        "local_voice_removed_using_gemini_live"
                     )
                 api_key = str(os.getenv("GEMINI_API_KEY") or "").strip()
                 if not api_key:
@@ -420,7 +419,7 @@ class DomainWorkerRuntime:
                     directive_svc = self._voice_directive_service
 
                     async def _on_voice_directive(prompt: str) -> Any:
-                        from backend.services.voice_service import normalize_voice_prompt
+                        from backend.services.voice_runtime import normalize_voice_prompt
 
                         return await directive_svc.handle_candidate_result(
                             normalize_voice_prompt(prompt),
@@ -595,7 +594,6 @@ class DomainWorkerRuntime:
             self._dispatcher = dispatcher
 
         elif self.worker_type == "voice":
-            from backend.websocket.handlers.lectures import LectureWebSocketHandler
             from backend.websocket.handlers.voice import VoiceWebSocketHandler
 
             services = SimpleNamespace(project_root=self.project_root)
@@ -607,44 +605,6 @@ class DomainWorkerRuntime:
             dispatcher.register_many(
                 VoiceWebSocketHandler(self.connections, callbacks).routes(),
                 domain="voice",
-            )
-            dispatcher.register_many(
-                LectureWebSocketHandler(
-                    connections=self.connections,
-                    logger=self.logger,
-                ).routes(),
-                domain="lecture",
-            )
-            self._services = services
-            self._dispatcher = dispatcher
-
-        elif self.worker_type == "knowledge":
-            from backend.websocket.handlers.knowledge import KnowledgeWebSocketHandler
-
-            database_mod = self._safe_import("database") or SimpleNamespace(
-                get_compounding_rules=lambda: [],
-                delete_compounding_rule=lambda _k: None,
-                delete_architecture_memory=lambda _m: None,
-                delete_engineering_decision=lambda _i: None,
-            )
-            agents_mod = self._safe_import("agents") or SimpleNamespace()
-            services = SimpleNamespace(
-                project_root=self.project_root,
-                database=database_mod,
-                agents=agents_mod,
-            )
-            dispatcher = WebSocketDispatcher(
-                services=services,
-                result_sender=self.connections.send,
-                result_broadcaster=self.connections.broadcast,
-            )
-            dispatcher.register_many(
-                KnowledgeWebSocketHandler(
-                    agents_mod,
-                    database_mod,
-                    self.connections,
-                ).routes(),
-                domain="knowledge",
             )
             self._services = services
             self._dispatcher = dispatcher
@@ -892,17 +852,12 @@ class DomainWorkerRuntime:
         token_ctx = _active_ctx_var.set(ctx)
         token_req = bind_response_request_id(request_id)
         self.connections.add_broadcast_hook(_broadcast_hook)
-        legacy_server_conn = getattr(sys.modules.get("server"), "connection_manager", None)
-        if legacy_server_conn is not None and legacy_server_conn is not self.connections:
-            legacy_server_conn.add_broadcast_hook(_broadcast_hook)
         tasks_before = set(self._pending_background_tasks)
         try:
             ctx.raise_if_cancelled()
             await dispatcher.dispatch(emitter, message, self.session_state)
             await self._await_pending_tasks_with_cancellation(ctx, tasks_before)
         finally:
-            if legacy_server_conn is not None and legacy_server_conn is not self.connections:
-                legacy_server_conn.remove_broadcast_hook(_broadcast_hook)
             self.connections.remove_broadcast_hook(_broadcast_hook)
             reset_response_request_id(token_req)
             _active_ctx_var.reset(token_ctx)
@@ -935,8 +890,6 @@ class DomainWorkerRuntime:
             sync_messages.extend(
                 [{"type": "study_list_documents"}, {"type": "study_list_collections"}]
             )
-        elif self.worker_type == "knowledge":
-            sync_messages.extend([{"type": "get_notes"}, {"type": "get_rules"}])
         elif self.worker_type == "mission":
             sync_messages.append(
                 {"type": "mission_list", "project_id": params.get("project_id") or "ALL"}

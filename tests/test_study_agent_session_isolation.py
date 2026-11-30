@@ -23,7 +23,7 @@ from backend.services.chat_mission_bridge import ChatMissionBridge
 from backend.services.orchestration_runtime import OrchestrationCallbacks, OrchestrationService
 from backend.websocket.context import WebSocketSessionState
 from backend.websocket.handlers.chat import ChatWebSocketHandler
-import server as server_mod
+import backend.runtime_bridge as runtime_bridge_mod
 from services.academic_reasoning_engine import (
     AcademicReasoningDossier,
     ConceptItem,
@@ -388,8 +388,8 @@ def _patch_agent_runtime(
     monkeypatch.setattr(orch_mod.obs_tools, "buscar_contexto_obsidian", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(orch_mod, "classify_task_complexity", AsyncMock(return_value="SIMPLE"))
     monkeypatch.setattr(
-        server_mod,
-        "_current_application_services",
+        runtime_bridge_mod,
+        "get_application_services",
         lambda: SimpleNamespace(study_service=svc),
     )
     monkeypatch.setattr(orch_mod, "query_ollama_with_tools", tool_script_fn)

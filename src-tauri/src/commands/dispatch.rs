@@ -1051,9 +1051,15 @@ mod tests {
                 "Knowledge route {retired_knowledge_msg} must stay native in Rust and never route to a Python worker"
             );
         }
-        assert!(
-            !WorkerPoolRole::production_roles().contains(&WorkerPoolRole::Knowledge),
-            "WorkerPoolRole::Knowledge must remain retired from production_roles()"
+        assert_eq!(
+            WorkerPoolRole::production_roles(),
+            &[
+                WorkerPoolRole::Ai,
+                WorkerPoolRole::Study,
+                WorkerPoolRole::Mission,
+                WorkerPoolRole::Voice,
+            ],
+            "Only ai, study, mission, and voice may remain active production roles"
         );
 
         for obsidian_rag_msg in [

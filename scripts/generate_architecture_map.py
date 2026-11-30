@@ -210,7 +210,7 @@ class MapBuilder:
         module_entity = {
             "id": module_id, "name": module_name(rel), "type": "module", "category": category,
             "layer": layer, "subsystem": rel.split("/")[0], "status": status, "path": rel,
-            "language": "Python", "runtime": "Python", "criticality": "high" if rel in {"server.py", "agents/orchestrator/__init__.py", "intelligence/project_context.py"} else "medium",
+            "language": "Python", "runtime": "Python", "criticality": "high" if rel in {"workers/worker_boot.py", "agents/orchestrator/__init__.py", "intelligence/project_context.py"} else "medium",
             "responsibilities": [f"Código Python em {rel}"], "evidence": [evidence(rel, 1, "ficheiro Python descoberto")],
         }
         self.add_entity(module_entity)
@@ -358,9 +358,8 @@ class MapBuilder:
             if component_id in by_id
         }
         entry_paths = {
-            "main.js",
-            "server.py",
-            "src/main.py",
+            "src-tauri/src/main.rs",
+            "workers/worker_boot.py",
             "frontend/src/main.tsx",
         }
         priority_paths = entry_paths | {
@@ -602,7 +601,7 @@ class MapBuilder:
                 "architecture_style": ["local monolith", "React/Vite frontend", "WebSocket gateway", "modular Python services", "evaluation harness separado"],
                 "languages": ["Python", "TypeScript", "TSX", "JavaScript", "JSON", "YAML"],
                 "frameworks": ["React", "Vite", "FastAPI/ASGI patterns", "WebSockets", "Ollama", "ChromaDB"],
-                "entry_points": ["server.py", "src/main.py", "main.js", "frontend/src/main.tsx"],
+                "entry_points": ["src-tauri/src/main.rs", "workers/worker_boot.py", "frontend/src/main.tsx"],
                 "component_counts": dict(sorted(component_counts.items())),
                 "relation_counts": dict(sorted(relation_counts.items())),
                 "risk_counts": dict(sorted(risk_counts.items())),
@@ -654,8 +653,8 @@ class MapBuilder:
 
     def build_workflows(self) -> list[dict[str, Any]]:
         definitions = [
-            ("startup", "Arranque da aplicação", ["server.py", "backend/startup.py", "frontend/src/main.tsx"], "process start", "initialization and WebSocket availability"),
-            ("project-open", "Seleção e abertura de projeto", ["server.py", "intelligence/project_context.py", "frontend/src/context/WebSocketContext.tsx"], "open_project", "ProjectContext, files, symbols"),
+            ("startup", "Arranque da aplicação", ["workers/worker_boot.py", "backend/startup.py", "frontend/src/main.tsx"], "process start", "initialization and Tauri IPC stdio worker readiness"),
+            ("project-open", "Seleção e abertura de projeto", ["workers/common/domain_bridge.py", "intelligence/project_context.py", "frontend/src/context/WebSocketContext.tsx"], "open_project", "ProjectContext, files, symbols"),
             ("mission-execution", "Criação e execução controlada de missão", ["agents/mission_state.py", "agents/mission_executor.py", "agents/executors/registry.py"], "mission operation", "MissionSnapshot and evidence"),
             ("coding-session", "Plano, diff, aplicação e rollback", ["intelligence/coding_session.py", "frontend/src/features/workspace/WorkspaceViewer.tsx"], "coding objective", "CodingSession and validation results"),
             ("model-harness", "Seleção de provider e validação estruturada", ["backend/model_harness/harness.py", "backend/model_harness/provider.py", "backend/model_harness/validation.py"], "model request", "structured response or recovery"),
@@ -682,8 +681,6 @@ class MapBuilder:
         for endpoint in endpoints:
             if endpoint["id"] not in production_targets:
                 risks.append({"id": f"risk:unconsumed:{endpoint['id']}", "severity": "low", "category": "contract", "component": endpoint["id"], "description": "Endpoint detetado sem consumidor estático confirmado.", "evidence": endpoint["evidence"], "recommendation": "Adicionar teste de contrato ou confirmar consumidor externo.", "confidence": "inferred"})
-        if any(entity["path"] == "server.py" for entity in components):
-            risks.append({"id": "risk:central-server", "severity": "high", "category": "architecture", "component": stable_id("module", "server.py"), "description": "server.py concentra gateway WebSocket, dispatch e integração de serviços.", "evidence": [evidence("server.py", 1, "entrada central observada")], "recommendation": "Manter contratos testados e considerar separação gradual por adapters.", "confidence": "confirmed"})
         return sorted(risks, key=lambda item: (item["severity"], item["id"]))
 
 

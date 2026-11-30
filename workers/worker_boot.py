@@ -43,7 +43,6 @@ import importlib  # noqa: E402
 _ROLE_WORKER_MODULES = {
     "ai": "workers.ai_worker",
     "study": "workers.study_worker",
-    "knowledge": "workers.knowledge_worker",
     "mission": "workers.mission_worker",
     "voice": "workers.voice_worker",
 }
@@ -99,9 +98,8 @@ def build_worker_server(worker_type: str, writer: ProtocolFrameWriter) -> Worker
         "echo": ["echo", "health", "reverse_rpc"],
         "ai": ["ollama", "model_harness", "chat", "coding", "reverse_rpc"],
         "study": ["pymupdf", "ocr", "ffmpeg", "docgen", "study_modes"],
-        "knowledge": ["obsidian", "chromadb", "rag", "vault"],
         "mission": ["agents", "missions", "reverse_rpc"],
-        "voice": ["whisper", "audio", "lectures", "sentinel"],
+        "voice": ["gemini_live", "audio", "directives", "action_bus", "reverse_rpc"],
     }
     caps = capabilities_map.get(worker_type, [worker_type])
     server = WorkerRpcServer(worker_type=worker_type, capabilities=caps, writer=writer)
@@ -119,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--worker",
         default="echo",
-        choices=["echo", "ai", "study", "knowledge", "mission", "voice"],
+        choices=["echo", "ai", "study", "mission", "voice"],
         help="Worker pool role identifier",
     )
     args = parser.parse_args(argv)

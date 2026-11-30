@@ -1,3 +1,9 @@
+"""Dispatcher & StdioTransportGateway contract tests across all active domain handler maps."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
 import inspect
 import json
 import unittest
@@ -5,7 +11,10 @@ from dataclasses import MISSING, fields
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from backend.application_services import ApplicationServices
+from backend.transport_gateway import StdioTransportGateway
 from backend.websocket.context import WebSocketSessionState
 from backend.websocket.contracts import (
     EXPECTED_MESSAGE_TYPES,
@@ -15,7 +24,6 @@ from backend.websocket.dispatcher import WebSocketDispatcher
 from backend.websocket.errors import UnknownWebSocketMessageError
 from backend.websocket.gateway import (
     ConnectionManager,
-    WebSocketGateway,
     serialize_server_message,
 )
 from backend.websocket.handlers.chat import (
@@ -63,7 +71,6 @@ from backend.websocket.handlers.voice import (
     VOICE_HANDLERS,
     VoiceWebSocketHandler,
 )
-from backend.websocket.registry import create_websocket_handlers
 from websocket_schema import CLIENT_MESSAGE_TYPES
 
 
@@ -131,43 +138,108 @@ def fake_callbacks() -> WebSocketRuntimeCallbacks:
     )
 
 
-class ScriptedWebSocket:
-    def __init__(self, messages, token):
-        self.request = SimpleNamespace(
-            path=f"/?token={token}",
-            headers={},
-        )
-        self._messages = [json.dumps(message) for message in messages]
-        self.sent = []
-        self.closed = None
+def _build_full_dispatcher(
+    services: ApplicationServices,
+    connections: ConnectionManager,
+    callbacks: WebSocketRuntimeCallbacks,
+) -> WebSocketDispatcher:
+    dispatcher = WebSocketDispatcher(
+        services=services,
+        result_sender=connections.send,
+        result_broadcaster=connections.broadcast,
+    )
+    responder = SimpleNamespace(connections=connections)
+    logger = SimpleNamespace()
+    dispatcher.register_many(
+        ChatWebSocketHandler(services.agents, services.database, connections, callbacks, logger).routes(),
+        domain="chat",
+    )
+    dispatcher.register_many(
+        VoiceWebSocketHandler(connections, callbacks).routes(),
+        domain="voice",
+    )
+    dispatcher.register_many(
+        ProjectWebSocketHandler(services.project_context, services.sandbox, responder, callbacks, logger).routes(),
+        domain="project",
+    )
+    dispatcher.register_many(
+        CodingSessionWebSocketHandler(
+            services.coding_sessions,
+            responder,
+            model_harness=services.model_harness,
+        ).routes(),
+        domain="coding",
+    )
+    dispatcher.register_many(
+        KnowledgeWebSocketHandler(services.agents, services.database, connections).routes(),
+        domain="knowledge",
+    )
+    dispatcher.register_many(
+        SystemWebSocketHandler(services.project_context, connections, callbacks).routes(),
+        domain="system",
+    )
+    dispatcher.register_many(
+        MissionWebSocketHandler(
+            services.mission_planner,
+            services.mission_executor,
+            services.mission_autonomy,
+            responder,
+        ).routes(),
+        domain="mission",
+    )
+    dispatcher.register_many(
+        LectureWebSocketHandler(connections=connections, logger=logger).routes(),
+        domain="lecture",
+    )
+    dispatcher.register_many(
+        StudyWebSocketHandler(
+            connections=connections,
+            study_service=services.study_service,
+            logger=logger,
+        ).routes(),
+        domain="study",
+    )
+    dispatcher.register_many(
+        SentinelWebSocketHandler(watchdog=services.sentinel_watchdog, connections=connections).routes(),
+        domain="sentinel",
+    )
+    dispatcher.register_many(
+        PermissionGatewayWebSocketHandler(
+            gateway=SimpleNamespace(register_broadcast_callback=lambda _cb: None),
+            connections=connections,
+        ).routes(),
+        domain="permissions",
+    )
+    return dispatcher
 
-    def __aiter__(self):
-        return self
 
-    async def __anext__(self):
-        if not self._messages:
-            raise StopAsyncIteration
-        return self._messages.pop(0)
+class _MemoryVirtualSocket:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
 
-    async def send(self, payload):
+    async def send(self, payload: str) -> None:
         self.sent.append(json.loads(payload))
-
-    async def close(self, code=None, reason=None):
-        self.closed = (code, reason)
 
 
 class WebSocketDispatcherStructureTest(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.services = fake_services()
         self.connections = ConnectionManager()
-        self.dispatcher, _ = create_websocket_handlers(
-            services=self.services,
-            connections=self.connections,
-            callbacks=fake_callbacks(),
-            logger=SimpleNamespace(),
+        self.dispatcher = _build_full_dispatcher(
+            self.services,
+            self.connections,
+            fake_callbacks(),
         )
 
-    def test_canonical_types_match_protocol_and_every_type_is_unique(self):
+    def test_legacy_server_registry_and_raw_ws_gateway_removed(self) -> None:
+        import backend.websocket.gateway as gw_mod
+
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module("backend.websocket.registry")
+        assert not hasattr(gw_mod, "WebSocketGateway")
+        assert not hasattr(gw_mod, "is_ws_authorized")
+
+    def test_canonical_types_match_protocol_and_every_type_is_unique(self) -> None:
         registered = [
             message_type
             for mapping in DOMAIN_HANDLER_MAPS.values()
@@ -175,34 +247,21 @@ class WebSocketDispatcherStructureTest(unittest.TestCase):
         ]
 
         self.assertEqual(len(registered), len(set(registered)))
-        self.assertEqual(
-            frozenset(registered),
-            EXPECTED_MESSAGE_TYPES,
-        )
-        self.assertEqual(
-            EXPECTED_MESSAGE_TYPES,
-            frozenset(CLIENT_MESSAGE_TYPES),
-        )
-        self.assertEqual(
-            self.dispatcher.message_types,
-            EXPECTED_MESSAGE_TYPES,
-        )
+        self.assertEqual(frozenset(registered), EXPECTED_MESSAGE_TYPES)
+        self.assertEqual(EXPECTED_MESSAGE_TYPES, frozenset(CLIENT_MESSAGE_TYPES))
+        self.assertEqual(self.dispatcher.message_types, EXPECTED_MESSAGE_TYPES)
 
-    def test_every_registered_handler_has_uniform_async_signature(self):
+    def test_every_registered_handler_has_uniform_async_signature(self) -> None:
         for message_type, handler in self.dispatcher.handlers.items():
             with self.subTest(message_type=message_type):
-                self.assertTrue(
-                    inspect.iscoroutinefunction(handler)
-                )
-                parameters = list(
-                    inspect.signature(handler).parameters.values()
-                )
+                self.assertTrue(inspect.iscoroutinefunction(handler))
+                parameters = list(inspect.signature(handler).parameters.values())
                 self.assertEqual(
                     [parameter.name for parameter in parameters],
                     ["context", "payload"],
                 )
 
-    def test_duplicate_registration_is_rejected(self):
+    def test_duplicate_registration_is_rejected(self) -> None:
         async def handler(_context, _payload):
             return None
 
@@ -213,46 +272,28 @@ class WebSocketDispatcherStructureTest(unittest.TestCase):
         )
         dispatcher.register("directive", handler, domain="chat")
 
-        with self.assertRaisesRegex(
-            ValueError,
-            "already registered",
-        ):
-            dispatcher.register(
-                "directive",
-                handler,
-                domain="system",
-            )
+        with self.assertRaisesRegex(ValueError, "already registered"):
+            dispatcher.register("directive", handler, domain="system")
 
-    def test_unknown_message_has_a_typed_dispatch_error(self):
+    def test_unknown_message_has_a_typed_dispatch_error(self) -> None:
         with self.assertRaises(UnknownWebSocketMessageError):
             self._run_dispatch({"type": "not_registered"})
 
-    def test_domain_handlers_receive_explicit_dependencies(self):
+    def test_domain_handlers_receive_explicit_dependencies(self) -> None:
         for handler_class in DOMAIN_HANDLER_CLASSES:
             with self.subTest(handler=handler_class.__name__):
-                parameters = inspect.signature(
-                    handler_class.__init__
-                ).parameters
+                parameters = inspect.signature(handler_class.__init__).parameters
                 self.assertNotIn("services", parameters)
 
         for service_field in fields(ApplicationServices):
             self.assertIs(service_field.default, MISSING)
             self.assertIs(service_field.default_factory, MISSING)
 
-    def test_messages_without_request_id_keep_the_existing_protocol(self):
-        payload = json.loads(
-            serialize_server_message(
-                {"type": "system", "content": "ok"}
-            )
-        )
-        self.assertEqual(
-            payload,
-            {"type": "system", "content": "ok"},
-        )
+    def test_messages_without_request_id_keep_the_existing_protocol(self) -> None:
+        payload = json.loads(serialize_server_message({"type": "system", "content": "ok"}))
+        self.assertEqual(payload, {"type": "system", "content": "ok"})
 
-    def _run_dispatch(self, message):
-        import asyncio
-
+    def _run_dispatch(self, message: dict) -> None:
         return asyncio.run(
             self.dispatcher.dispatch(
                 SimpleNamespace(),
@@ -262,10 +303,8 @@ class WebSocketDispatcherStructureTest(unittest.TestCase):
         )
 
 
-class WebSocketDispatcherRuntimeTest(
-    unittest.IsolatedAsyncioTestCase
-):
-    async def test_handler_result_preserves_request_id(self):
+class WebSocketDispatcherRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_handler_result_preserves_request_id(self) -> None:
         connections = ConnectionManager()
         dispatcher = WebSocketDispatcher(
             services=fake_services(),
@@ -276,115 +315,74 @@ class WebSocketDispatcherRuntimeTest(
         async def handler(context, payload):
             self.assertEqual(context.request_id, "request-42")
             self.assertEqual(payload["type"], "directive")
-            return HandlerResult(
-                "system",
-                {"content": "completed"},
-            )
+            return HandlerResult("system", {"content": "completed"})
 
         dispatcher.register("directive", handler, domain="chat")
-        websocket = ScriptedWebSocket([], "unused")
+        socket = _MemoryVirtualSocket()
         await dispatcher.dispatch(
-            websocket,
-            {
-                "type": "directive",
-                "text": "status",
-                "request_id": "request-42",
-            },
+            socket,
+            {"type": "directive", "text": "status", "request_id": "request-42"},
             WebSocketSessionState(),
         )
 
         self.assertEqual(
-            websocket.sent,
-            [
-                {
-                    "type": "system",
-                    "content": "completed",
-                    "request_id": "request-42",
-                }
-            ],
+            socket.sent,
+            [{"type": "system", "content": "completed", "request_id": "request-42"}],
         )
 
-    async def test_unknown_message_returns_normalized_error(self):
-        websocket, calls = await self._run_gateway(
-            [
-                {
-                    "type": "unknown_operation",
-                    "request_id": "unknown-request",
-                }
-            ]
+    async def test_unknown_message_returns_normalized_error_over_stdio_gateway(self) -> None:
+        sent, calls = await self._run_stdio_gateway(
+            [{"type": "unknown_operation", "request_id": "unknown-request"}]
         )
-
         self.assertEqual(calls, [])
-        self.assertIsNone(websocket.closed)
-        self.assertEqual(websocket.sent[0]["type"], "system")
-        self.assertIn(
-            "Mensagem WebSocket invalida",
-            websocket.sent[0]["content"],
-        )
-        self.assertEqual(
-            websocket.sent[0]["request_id"],
-            "unknown-request",
-        )
+        self.assertEqual(sent[0]["type"], "system")
+        self.assertIn("Mensagem IPC invalida", sent[0]["content"])
+        self.assertEqual(sent[0]["request_id"], "unknown-request")
 
-    async def test_handler_exception_does_not_close_connection(self):
-        websocket, calls = await self._run_gateway(
+    async def test_handler_exception_does_not_abort_stdio_gateway(self) -> None:
+        sent, calls = await self._run_stdio_gateway(
             [
                 {"type": "directive", "text": "fail"},
-                {
-                    "type": "directive",
-                    "text": "continue",
-                    "request_id": "request-after-error",
-                },
+                {"type": "directive", "text": "continue", "request_id": "request-after-error"},
             ]
         )
-
         self.assertEqual(calls, ["fail", "continue"])
-        self.assertIsNone(websocket.closed)
-        self.assertEqual(websocket.sent[0]["type"], "system")
+        self.assertEqual(sent[0]["type"], "system")
         self.assertEqual(
-            websocket.sent[-1],
-            {
-                "type": "system",
-                "content": "continue",
-                "request_id": "request-after-error",
-            },
+            sent[-1],
+            {"type": "system", "content": "continue", "request_id": "request-after-error"},
         )
 
-    async def _run_gateway(self, messages):
-        token = "contract-test-token"
+    async def _run_stdio_gateway(self, messages: list[dict]) -> tuple[list[dict], list[str]]:
         connections = ConnectionManager()
         dispatcher = WebSocketDispatcher(
             services=fake_services(),
             result_sender=connections.send,
             result_broadcaster=connections.broadcast,
         )
-        calls = []
+        calls: list[str] = []
 
         async def handler(_context, payload):
             text = payload.get("text")
             calls.append(text)
             if text == "fail":
                 raise RuntimeError("controlled handler failure")
-            return HandlerResult(
-                "system",
-                {"content": str(text)},
-            )
+            return HandlerResult("system", {"content": str(text)})
 
         dispatcher.register("directive", handler, domain="chat")
-
-        async def on_connect(_websocket, _session):
-            return None
-
-        gateway = WebSocketGateway(
-            auth_token=token,
-            connections=connections,
+        sent: list[dict] = []
+        gateway = StdioTransportGateway(
             dispatcher=dispatcher,
-            on_connect=on_connect,
             logger=Mock(),
         )
-        websocket = ScriptedWebSocket(messages, token)
-        await gateway.handle_client(websocket)
-        return websocket, calls
+
+        async def _capture(msg: dict) -> None:
+            sent.append(msg)
+
+        gateway.send_message = _capture  # type: ignore[method-assign]
+        for message in messages:
+            await gateway._handle_raw_line(json.dumps(message))
+        return sent, calls
 
 
 if __name__ == "__main__":

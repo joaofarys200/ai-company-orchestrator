@@ -29,7 +29,7 @@ def test_map_is_deterministic_and_references_are_valid():
     for bucket in generator.MAP_BUCKETS:
         ids.extend(item["id"] for item in first.get(bucket, []))
     assert len(ids) == len(set(ids))
-    assert any(item["path"] == "server.py" for item in first["components"])
+    assert any(item["path"] == "workers/worker_boot.py" for item in first["components"])
     assert any(item["path"] == "frontend/src/main.tsx" for item in first["components"])
 
 

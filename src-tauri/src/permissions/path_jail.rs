@@ -25,7 +25,7 @@ pub struct AppPaths {
 
 fn looks_like_project_root(dir: &Path) -> bool {
     dir.join("package.json").is_file()
-        && (dir.join("src-tauri").is_dir() || dir.join("server.py").is_file())
+        && (dir.join("src-tauri").is_dir() || dir.join("workers").join("worker_boot.py").is_file())
 }
 
 fn looks_like_resource_root(dir: &Path) -> bool {
