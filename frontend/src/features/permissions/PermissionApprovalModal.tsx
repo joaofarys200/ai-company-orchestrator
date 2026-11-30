@@ -1,5 +1,4 @@
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -12,15 +11,32 @@ import {
   HelpCircle,
   Info,
 } from 'lucide-react';
+import { Modal } from '../../components/Modal';
 import { usePermissionStore } from './PermissionStore';
 import { useAppSession } from '../../context/AppSessionContext';
 import type { PermissionRiskLevel } from '../../protocol/websocket';
 
 export const PermissionApprovalModal: React.FC = () => {
-  const { currentRequest, modalOpen, setModalOpen, markApproved, markDenied } = usePermissionStore();
+  const {
+    currentRequest,
+    modalOpen,
+    decisionErrors,
+    setModalOpen,
+    clearDecisionError,
+  } = usePermissionStore();
   const { approvePermissionRequest, denyPermissionRequest } = useAppSession();
   const [submitting, setSubmitting] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [criteriaWarning, setCriteriaWarning] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+
+  const currentReqId = currentRequest?.request_id ?? null;
+  useEffect(() => {
+    setLocalError(null);
+    setCriteriaWarning(null);
+    inFlightRef.current = false;
+    setSubmitting(false);
+  }, [currentReqId]);
 
   if (!modalOpen || !currentRequest) {
     return null;
@@ -34,43 +50,57 @@ export const PermissionApprovalModal: React.FC = () => {
   const isInstallationRequired =
     currentRequest.status === 'INSTALLATION_REQUIRED' ||
     currentRequest.installation_required;
+  const backendError = decisionErrors[currentRequest.request_id] || null;
+  const activeError = localError || backendError;
 
   const handleApprove = async () => {
-    if (submitting || isBlockedByPolicy) return;
+    if (inFlightRef.current || submitting || isBlockedByPolicy) return;
+    inFlightRef.current = true;
     setSubmitting(true);
     setCriteriaWarning(null);
+    setLocalError(null);
     const reqId = currentRequest.request_id;
+    clearDecisionError(reqId);
     try {
-      approvePermissionRequest(
+      const result = await approvePermissionRequest(
         reqId,
         currentRequest.project_id || undefined,
         currentRequest.mission_id || undefined
       );
+      if (!result.ok) {
+        setLocalError(result.error || 'O servidor não confirmou a autorização deste pedido.');
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
     } finally {
-      setTimeout(() => {
-        setSubmitting(false);
-        markApproved(reqId);
-      }, 500);
+      inFlightRef.current = false;
+      setSubmitting(false);
     }
   };
 
   const handleDeny = async () => {
-    if (submitting) return;
+    if (inFlightRef.current || submitting) return;
+    inFlightRef.current = true;
     setSubmitting(true);
     setCriteriaWarning(null);
+    setLocalError(null);
     const reqId = currentRequest.request_id;
+    clearDecisionError(reqId);
     try {
-      denyPermissionRequest(
+      const result = await denyPermissionRequest(
         reqId,
         'Recusado pelo operador humano',
         currentRequest.project_id || undefined,
         currentRequest.mission_id || undefined
       );
+      if (!result.ok) {
+        setLocalError(result.error || 'O servidor não confirmou a recusa deste pedido.');
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
     } finally {
-      setTimeout(() => {
-        setSubmitting(false);
-        markDenied(reqId);
-      }, 500);
+      inFlightRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -79,7 +109,7 @@ export const PermissionApprovalModal: React.FC = () => {
       setCriteriaWarning('A alternativa não cumpre todos os requisitos.');
       return;
     }
-    handleDeny();
+    void handleDeny();
   };
 
   const getRiskBadge = (risk: PermissionRiskLevel) => {
@@ -117,30 +147,20 @@ export const PermissionApprovalModal: React.FC = () => {
   };
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6">
-        {/* Backdrop escuro com blur */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.2 }}
-          className="fixed inset-0 bg-black/80 backdrop-blur-md"
-          onClick={() => {
-            if (isBlockedByPolicy) setModalOpen(false);
-          }}
-        />
-
-        {/* Modal centralizado */}
-        <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 12 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 12 }}
-          transition={{ type: 'spring', damping: 26, stiffness: 240 }}
-          className="relative w-full max-w-xl bg-[#0d0f17] border border-white/10 rounded-xl shadow-[0_25px_80px_rgba(0,0,0,0.85)] text-stone-200 overflow-hidden z-10 font-sans"
-        >
+    <Modal
+      isOpen={Boolean(modalOpen && currentRequest)}
+      onClose={() => {
+        if (isBlockedByPolicy) setModalOpen(false);
+      }}
+      title="Autorização JARVIS"
+      hideHeader
+      disableBackdropClose={!isBlockedByPolicy}
+      size="xl"
+      scrollable={false}
+    >
+      <div className="-m-5 text-slate-200 font-sans">
           {/* Header */}
-          <div className="flex items-center justify-between px-6 py-4.5 border-b border-white/10 bg-white/[0.02]">
+          <div className="flex items-center justify-between px-6 py-4.5 border-b border-slate-800/90 bg-[#080c12]/60">
             <div className="flex items-center gap-3">
               <div
                 className={`w-9 h-9 rounded-lg flex items-center justify-center border ${
@@ -162,8 +182,14 @@ export const PermissionApprovalModal: React.FC = () => {
                 <div className="text-xs text-amber-400/90 font-medium mt-0.5">
                   Esta alteração requer uma ferramenta externa.
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-stone-400 font-mono mt-0.5">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 font-mono mt-0.5">
                   <span>ID: {currentRequest.request_id}</span>
+                  {currentRequest.agent_id && (
+                    <>
+                      <span>•</span>
+                      <span>Origem: {currentRequest.agent_id}</span>
+                    </>
+                  )}
                   {currentRequest.project_id && (
                     <>
                       <span>•</span>
@@ -183,7 +209,7 @@ export const PermissionApprovalModal: React.FC = () => {
             {isBlockedByPolicy && (
               <button
                 onClick={() => setModalOpen(false)}
-                className="text-stone-400 hover:text-white p-1 rounded-md hover:bg-white/5 transition-colors"
+                className="text-slate-400 hover:text-white p-1 rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
                 title="Fechar"
               >
                 <X className="w-5 h-5" />
@@ -192,7 +218,25 @@ export const PermissionApprovalModal: React.FC = () => {
           </div>
 
           {/* Body */}
-          <div className="p-6 space-y-4 text-xs sm:text-sm">
+          <div className="max-h-[68vh] overflow-y-auto p-6 space-y-4 text-xs sm:text-sm">
+            {/* Erro real de confirmação no servidor */}
+            {activeError && (
+              <div
+                data-testid="permission-decision-error"
+                className="p-3.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-3"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold text-rose-300">
+                    Falha ao confirmar decisão de autorização
+                  </div>
+                  <p className="text-rose-200/90 leading-relaxed font-sans mt-0.5">
+                    {activeError}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Aviso de Bloqueio por Política */}
             {isBlockedByPolicy && (
               <div className="p-4 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex items-start gap-3">
@@ -343,12 +387,12 @@ export const PermissionApprovalModal: React.FC = () => {
           </div>
 
           {/* Actions / Buttons */}
-          <div className="px-6 py-4 border-t border-white/10 bg-white/[0.02] flex items-center justify-end gap-2 sm:gap-3 flex-wrap">
+          <div className="px-6 py-4 border-t border-slate-800/90 bg-[#080c12]/60 flex items-center justify-end gap-2 sm:gap-3 flex-wrap">
             {isBlockedByPolicy ? (
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-white/10 hover:bg-white/15 text-white transition-all cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0f1722] border border-slate-700 hover:bg-slate-800 text-white transition-all cursor-pointer"
               >
                 Compreendido
               </button>
@@ -358,7 +402,7 @@ export const PermissionApprovalModal: React.FC = () => {
                   type="button"
                   disabled={submitting}
                   onClick={handleDeny}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] text-stone-300 hover:text-white transition-all disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-700 bg-[#0f1722] hover:bg-slate-800 text-slate-300 hover:text-white transition-all disabled:opacity-50 cursor-pointer"
                 >
                   Cancelar
                 </button>
@@ -378,7 +422,7 @@ export const PermissionApprovalModal: React.FC = () => {
                   type="button"
                   disabled={submitting}
                   onClick={handleApprove}
-                  className="px-5 py-2 text-xs font-semibold rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black shadow-[0_0_20px_rgba(6,182,212,0.35)] transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 text-xs font-semibold rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
                   {submitting && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                   <span>Autorizar {currentRequest.tool_name}</span>
@@ -386,8 +430,7 @@ export const PermissionApprovalModal: React.FC = () => {
               </>
             )}
           </div>
-        </motion.div>
       </div>
-    </AnimatePresence>
+    </Modal>
   );
 };

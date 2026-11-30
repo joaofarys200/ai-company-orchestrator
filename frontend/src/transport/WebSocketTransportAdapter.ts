@@ -1,4 +1,4 @@
-import type { ClientMessage, ServerMessage } from '../protocol/websocket';
+import { sanitizeOutgoingClientMessage, type ClientMessage, type ServerMessage } from '../protocol/websocket.ts';
 import {
   buildMediaCandidateUrls,
   getWindowHttpToken,
@@ -381,7 +381,10 @@ export class WebSocketTransportAdapter implements JarvisTransport {
     }
     if (this.socket?.readyState === WS_READY_STATE_OPEN) {
       try {
-        this.socket.send(JSON.stringify(message));
+        const sanitized = sanitizeOutgoingClientMessage(
+          message as unknown as Record<string, unknown>
+        );
+        this.socket.send(JSON.stringify(sanitized));
         return true;
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : 'Serialization failure';

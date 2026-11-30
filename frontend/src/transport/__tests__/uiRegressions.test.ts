@@ -10,6 +10,15 @@ import {
   resolvePreviewIframeSandbox,
   shouldTriggerTreeRowKeyboardSelect,
 } from '../../features/uiGuards.ts';
+import {
+  buildCanonicalAgentDirective,
+  buildDomainContextSummary,
+  CANONICAL_AGENTS,
+  humanizeCodingErrorMessage,
+  RAIL_DOMAINS,
+  resolveDomainFromTab,
+  resolveInitialWorkspaceTab,
+} from '../../features/workspace/unifiedNavigation.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_ROOT = path.resolve(__dirname, '../..');
@@ -203,5 +212,385 @@ describe('Pre-Merge UI & Security Regression Guards', () => {
     assert.ok(videoViewSrc.includes('deriveVideoStreamUiState('));
     assert.ok(videoViewSrc.includes('data-testid="study-video-loading-state"'));
     assert.ok(videoViewSrc.includes('data-testid="study-video-retry-button"'));
+  });
+
+  it('Unified shell navigation resolves every domain without workflow tab flash and separates Missions from Code', () => {
+    assert.deepEqual(
+      RAIL_DOMAINS.map((d) => d.id),
+      ['dashboard', 'study', 'project', 'obsidian', 'workflow', 'missions', 'sentinel']
+    );
+    assert.equal(resolveInitialWorkspaceTab('dashboard'), 'dashboard');
+    assert.equal(resolveInitialWorkspaceTab('study'), 'study');
+    assert.equal(resolveInitialWorkspaceTab('project'), 'files');
+    assert.equal(resolveInitialWorkspaceTab('obsidian'), 'knowledge');
+    assert.equal(resolveInitialWorkspaceTab('workflow'), 'workflows');
+    assert.equal(resolveInitialWorkspaceTab('missions'), 'mission_control');
+    assert.equal(resolveInitialWorkspaceTab('sentinel'), 'sentinel');
+    assert.equal(resolveDomainFromTab('planner'), 'missions');
+    assert.equal(resolveDomainFromTab('debates'), 'missions');
+    assert.equal(resolveDomainFromTab('mission_control'), 'missions');
+    assert.equal(resolveDomainFromTab('coding'), 'project');
+    assert.equal(resolveDomainFromTab('workflows'), 'workflow');
+  });
+
+  it('Canonical specialist roster highlights Alex, Clara, Devon, and Quinn with context-aware directives', () => {
+    assert.deepEqual(
+      CANONICAL_AGENTS.map((a) => a.id),
+      ['alex', 'clara', 'devon', 'quinn']
+    );
+
+    const studyCtx = buildDomainContextSummary({
+      domain: 'study',
+      studyDocTitle: 'Gestão de Projetos Cap. 4',
+      studyPageNumber: 12,
+    });
+    assert.equal(studyCtx.domainLabel, 'Estudos');
+    assert.equal(studyCtx.activeEntityLabel, 'Gestão de Projetos Cap. 4');
+    assert.ok(studyCtx.contextHint.includes('12'));
+
+    const taggedPrompt = buildCanonicalAgentDirective('devon', 'Corrige o bug de layout', studyCtx);
+    assert.equal(
+      taggedPrompt,
+      '[DEVON] Corrige o bug de layout [Contexto: Estudos — Gestão de Projetos Cap. 4]'
+    );
+
+    // Explicit slash commands are passed verbatim without double tagging
+    assert.equal(buildCanonicalAgentDirective('quinn', '/review', studyCtx), '/review');
+
+    // Empty prompt with selected agent generates valid /spawn Name | Specialty | Task syntax
+    const spawnCmd = buildCanonicalAgentDirective('clara', '', studyCtx);
+    assert.ok(spawnCmd.startsWith('/spawn Clara | '));
+    assert.ok(spawnCmd.includes('Estudos — Gestão de Projetos Cap. 4'));
+  });
+
+  it('Unified design system enforces non-blur transitions, single assistant slot, and unified Modal usage', () => {
+    const viewerSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/WorkspaceViewer.tsx'),
+      'utf8'
+    );
+    assert.ok(!viewerSrc.includes("filter: 'blur(4px)'"), 'ViewFrame must not animate blur filter');
+    assert.ok(!viewerSrc.includes('toggle-spatial-overview'), 'Topbar must not render competing Vista Espacial button');
+    assert.ok(!viewerSrc.includes('open-global-chat-btn'), 'Topbar must use single toggle-context-assistant button');
+
+    const codeHudSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/CodeIntelligenceHud.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      !codeHudSrc.includes("bg-emerald-400 animate-pulse"),
+      'Static FRESH status dot must not pulse'
+    );
+
+    const studyLibSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/study/StudyLibraryView.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      !studyLibSrc.includes('fixed inset-0 z-50'),
+      'StudyLibraryView dialogs must use shared Modal component'
+    );
+
+    const sentinelSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/sentinel/SentinelDashboard.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      !sentinelSrc.includes('fixed inset-0'),
+      'SentinelDashboard dialogs must use shared Modal component'
+    );
+  });
+
+  it('Code domain humanizes internal ModelHarness errors and Mission barrel omits unmounted legacy views', () => {
+    const humanized = humanizeCodingErrorMessage('Plano rejeitado pelo contrato do ModelHarness: STOPPED');
+    assert.ok(!humanized.summary.includes('ModelHarness'));
+    assert.equal(humanized.detail, 'Plano rejeitado pelo contrato do ModelHarness: STOPPED');
+
+    const missionIndexSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/missions/index.ts'),
+      'utf8'
+    );
+    assert.ok(!missionIndexSrc.includes('CheckpointTimelineView'));
+    assert.ok(!missionIndexSrc.includes('RealUserMissionView'));
+  });
+
+  it('Obsidian, Sentinel, and Workflow Studio enforce clean hierarchy and non-wrapping actions', () => {
+    const obsidianSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/ObsidianVaultView.tsx'),
+      'utf8'
+    );
+    assert.ok(obsidianSrc.includes('whitespace-nowrap shrink-0'), 'Obsidian action buttons must not wrap onto two lines');
+
+    const sentinelSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/sentinel/SentinelDashboard.tsx'),
+      'utf8'
+    );
+    assert.ok(!sentinelSrc.includes('FASE S2: CONTINUOUS WATCHDOG'), 'Sentinel must not surface internal phase jargon in primary header');
+
+    const studioSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workflows/WorkflowStudioView.tsx'),
+      'utf8'
+    );
+    assert.ok(!studioSrc.includes('<OllamaStatusBadge'), 'WorkflowStudioView relies on single topbar OllamaStatusBadge');
+  });
+
+  it('Phase 1 visual clarity enforces non-overlapping ChatPanel header, native HologramCore sizing, and clean layer compositing', () => {
+    const chatPanelSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/chat/ChatPanel.tsx'),
+      'utf8'
+    );
+    assert.ok(chatPanelSrc.includes('data-testid="chat-panel-header"'));
+    assert.ok(!chatPanelSrc.includes('hidden lg:inline'), 'ChatPanel header controls must not depend on viewport breakpoints');
+    assert.ok(!chatPanelSrc.includes('backdrop-blur-sm'), 'ChatPanel header must remain crisp without backdrop-blur');
+
+    const dashboardSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/dashboard/UnifiedDashboardView.tsx'),
+      'utf8'
+    );
+    assert.ok(!dashboardSrc.includes('scale-[0.72]'), 'Dashboard must not fractally scale HologramCore HTML/text');
+
+    const hologramSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/HologramCore.tsx'),
+      'utf8'
+    );
+    assert.ok(hologramSrc.includes("embedded ? 'w-[228px] h-[228px]' : 'w-[360px] h-[360px]'"));
+    assert.ok(!hologramSrc.includes('backdrop-blur-md') && !hologramSrc.includes('backdrop-blur-xl'));
+
+    const indexCss = fs.readFileSync(path.join(SRC_ROOT, 'index.css'), 'utf8');
+    assert.ok(!indexCss.includes('will-change: opacity, transform'), 'Avoid persistent GPU layer promotion on static views');
+  });
+
+  it('Phase 2A ObsidianVaultView provides unconfigured, error, connected, and read-only vault states without write actions', () => {
+    const obsidianSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/ObsidianVaultView.tsx'),
+      'utf8'
+    );
+    assert.ok(obsidianSrc.includes('data-testid="obsidian-unconfigured-state"'));
+    assert.ok(obsidianSrc.includes('data-testid="obsidian-error-state"'));
+    assert.ok(obsidianSrc.includes('data-testid="obsidian-associate-vault-btn"'));
+    assert.ok(obsidianSrc.includes('data-testid="obsidian-change-vault-btn"'));
+    assert.ok(obsidianSrc.includes('data-testid="obsidian-remove-vault-btn"'));
+    assert.ok(!obsidianSrc.includes('onSaveNote('), 'Phase 2A must remain strictly read-only on original Vault files');
+    assert.ok(!obsidianSrc.includes('onEnrichNote('), 'Phase 2A must not mutate or send Vault notes to models');
+  });
+
+  it('Phase 3A normalizes chat rag_sources and obsidian_rag_* events and wires Obsidian RAG UI cleanly', async () => {
+    const { normalizeServerMessage } = await import('../../protocol/websocket.ts');
+
+    const chatWithSources = normalizeServerMessage({
+      type: 'chat',
+      sender: 'JARVIS',
+      role: 'Assistant',
+      content: 'Segundo a nota de arquitetura, usa SQLite WAL.',
+      rag_sources: [
+        {
+          note_title: 'Decisoes Arquitetura',
+          rel_path: 'Arquitetura/Decisoes.md',
+          section_heading: 'Persistência',
+          excerpt: 'Usar SQLite WAL.',
+          score: 0.91,
+          match_kind: 'hybrid',
+          source_origin: 'vault_associado',
+          line_start: 10,
+          line_end: 20,
+        },
+      ],
+    });
+    assert.ok(chatWithSources && chatWithSources.type === 'chat');
+    assert.strictEqual(chatWithSources.rag_sources?.length, 1);
+    assert.strictEqual(chatWithSources.rag_sources?.[0].rel_path, 'Arquitetura/Decisoes.md');
+
+    const ragStatusMsg = normalizeServerMessage({
+      type: 'obsidian_rag_status_result',
+      status: {
+        vault_state: 'connected',
+        vault_name: 'MeuVault',
+        display_location: 'D:\\Notas\\MeuVault',
+        vault_key: 'abc123',
+        index_status: 'indexed',
+        indexed_notes: 12,
+        total_vault_notes: 12,
+        indexed_chunks: 45,
+        embedding_mode: 'local_ngram_v1',
+        needs_reindex: false,
+        read_only: true,
+      },
+    });
+    assert.ok(ragStatusMsg && ragStatusMsg.type === 'obsidian_rag_status_result');
+    assert.strictEqual(ragStatusMsg.status.index_status, 'indexed');
+    assert.strictEqual(ragStatusMsg.status.indexed_chunks, 45);
+
+    const obsidianSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/ObsidianVaultView.tsx'),
+      'utf8'
+    );
+    assert.ok(obsidianSrc.includes('data-testid="obsidian-rag-panel"'));
+    assert.ok(obsidianSrc.includes('data-testid="obsidian-rag-reindex-btn"'));
+    assert.ok(obsidianSrc.includes('data-testid="obsidian-rag-search-input"'));
+
+    const chatSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/chat/ChatPanel.tsx'),
+      'utf8'
+    );
+    assert.ok(chatSrc.includes('ChatVaultSourcesCard'));
+    assert.ok(chatSrc.includes('openVaultNoteFromChat'));
+    assert.ok(!chatSrc.includes('hidden lg:inline'));
+    assert.ok(!chatSrc.includes('backdrop-blur-sm'));
+  });
+
+  it('Phase 3B normalizes web_sources, web_research_status, and renders ChatWebSourcesCard + cancel banner cleanly', async () => {
+    const { normalizeServerMessage } = await import('../../protocol/websocket.ts');
+
+    const chatCombined = normalizeServerMessage({
+      type: 'chat',
+      sender: 'JARVIS',
+      role: 'Assistant',
+      content: 'Conhecimento do Obsidian comparado com Web.',
+      rag_sources: [
+        {
+          note_title: 'Tauri Arquitetura',
+          rel_path: 'Arquitetura/Tauri.md',
+          excerpt: 'Base Tauri + Rust.',
+          score: 0.88,
+          match_kind: 'hybrid',
+          source_origin: 'vault_associado',
+        },
+      ],
+      web_sources: [
+        {
+          title: 'Tauri 2.0 Release Notes',
+          url: 'https://v2.tauri.app/start/',
+          domain: 'v2.tauri.app',
+          excerpt: 'Tauri 2.0 multiplatform documentation.',
+          published_at: '2026-11-18',
+          provider: 'bing_rss',
+          fetched: true,
+        },
+      ],
+    });
+    assert.ok(chatCombined && chatCombined.type === 'chat');
+    assert.strictEqual(chatCombined.rag_sources?.length, 1);
+    assert.strictEqual(chatCombined.web_sources?.length, 1);
+    assert.strictEqual(chatCombined.web_sources?.[0].domain, 'v2.tauri.app');
+    assert.strictEqual(chatCombined.web_sources?.[0].fetched, true);
+
+    const statusEv = normalizeServerMessage({
+      type: 'web_research_status',
+      operation_id: 'web_123',
+      status: 'FETCHING_PAGES',
+      stage: 'FETCHING_PAGES',
+      message: 'A consultar 2 páginas...',
+      pages_consulted: [
+        { url: 'https://v2.tauri.app/', domain: 'v2.tauri.app', title: 'Tauri', status: 'fetching' },
+      ],
+      sources_count: 1,
+    });
+    assert.ok(statusEv && statusEv.type === 'web_research_status');
+    assert.strictEqual(statusEv.operation_id, 'web_123');
+    assert.strictEqual(statusEv.pages_consulted.length, 1);
+
+    const chatSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/chat/ChatPanel.tsx'),
+      'utf8'
+    );
+    assert.ok(chatSrc.includes('ChatWebSourcesCard'));
+    assert.ok(chatSrc.includes('openPath'));
+    assert.ok(chatSrc.includes('chat-web-research-banner'));
+    assert.ok(chatSrc.includes('chat-web-research-cancel-btn'));
+    assert.ok(!chatSrc.includes('hidden lg:inline'));
+    assert.ok(!chatSrc.includes('backdrop-blur-sm'));
+
+    const cardSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/chat/ChatWebSourcesCard.tsx'),
+      'utf8'
+    );
+    assert.ok(cardSrc.includes('onOpenUrl'));
+    assert.ok(cardSrc.includes('handleOpenExternal'));
+
+    const indexHtml = fs.readFileSync(path.resolve(SRC_ROOT, '../index.html'), 'utf8');
+    assert.ok(indexHtml.includes('rel="icon"'));
+  });
+
+  it('Phase 4A normalizes rich voice_status events and wires Voice UI + controls cleanly', async () => {
+    const { normalizeServerMessage } = await import('../../protocol/websocket.ts');
+    const { getVoiceVisualMeta } = await import('../../features/workspace/voiceUi.ts');
+
+    const vs = normalizeServerMessage({
+      type: 'voice_status',
+      status: 'transcribed',
+      text: 'Verifica as minhas notas',
+      mode: 'hands_free',
+      language: 'auto',
+      detected_language: 'pt',
+      model: 'tiny',
+      vad_backend: 'webrtcvad',
+      tts_available: true,
+      tts_backend: 'winrt:Microsoft Helia',
+      device_name: 'Microfone',
+      auto_send: true,
+      hands_free: true,
+      speaking: false,
+    });
+    assert.ok(vs && vs.type === 'voice_status');
+    assert.strictEqual(vs.status, 'transcribed');
+    assert.strictEqual(vs.detected_language, 'pt');
+    assert.strictEqual(vs.vad_backend, 'webrtcvad');
+    assert.strictEqual(vs.tts_available, true);
+    assert.strictEqual(vs.auto_send, true);
+
+    for (const status of [
+      'offline',
+      'preparing',
+      'listening',
+      'capturing',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'error',
+    ]) {
+      const meta = getVoiceVisualMeta(status, status === 'error' ? 'Microfone indisponível' : null);
+      assert.ok(meta.label.length > 0);
+      assert.ok(meta.orbLabel.length > 0);
+      if (status === 'error') {
+        assert.ok(meta.label.includes('Microfone indisponível'));
+      }
+    }
+
+    const dashSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/dashboard/UnifiedDashboardView.tsx'),
+      'utf8'
+    );
+    assert.ok(dashSrc.includes('data-testid="voice-handsfree-btn"'));
+    assert.ok(dashSrc.includes('data-testid="voice-single-btn"'));
+    assert.ok(dashSrc.includes('data-testid="voice-error-banner"'));
+    assert.ok(dashSrc.includes('getVoiceVisualMeta'));
+  });
+
+  it('Phase 1 Gemini Live normalizes connecting, engine, capture_backend and session_resumable metadata', async () => {
+    const { normalizeServerMessage } = await import('../../protocol/websocket.ts');
+    const { getVoiceVisualMeta } = await import('../../features/workspace/voiceUi.ts');
+
+    const vs = normalizeServerMessage({
+      type: 'voice_status',
+      status: 'connecting',
+      engine: 'gemini_live',
+      mode: 'hands_free',
+      language: 'pt',
+      model: 'models/gemini-3.1-flash-live-preview',
+      vad_backend: 'webrtcvad+gemini_server_vad',
+      capture_backend: 'sounddevice',
+      tts_available: false,
+      tts_backend: 'gemini_live_native',
+      session_resumable: true,
+    });
+    assert.ok(vs && vs.type === 'voice_status');
+    assert.strictEqual(vs.status, 'connecting');
+    assert.strictEqual(vs.engine, 'gemini_live');
+    assert.strictEqual(vs.capture_backend, 'sounddevice');
+    assert.strictEqual(vs.tts_available, false);
+    assert.strictEqual(vs.session_resumable, true);
+
+    const meta = getVoiceVisualMeta('connecting');
+    assert.strictEqual(meta.label, 'A ligar ao Gemini Live...');
+    assert.strictEqual(meta.orbLabel, 'A LIGAR AO GEMINI LIVE...');
   });
 });
