@@ -16,13 +16,30 @@ class WebSocketStub:
 
 
 class BackendImportSmokeTest(unittest.TestCase):
-    def test_backend_imports_and_uses_local_websocket_host(self):
-        import server
+    def test_backend_runtime_health_and_stdio_workers_without_legacy_server(self):
+        import importlib
+        from backend.health import build_local_health_report
+        from backend.transport_gateway import StdioTransportGateway
+        from workers.common.domain_bridge import WORKER_ROLE_DOMAINS
 
-        self.assertEqual(server.WS_HOST, "127.0.0.1")
-        self.assertTrue(server.WS_AUTH_TOKEN)
-        component_names = {component["name"] for component in server.build_runtime_health()["components"]}
+        with self.assertRaises(ModuleNotFoundError):
+            importlib.import_module("server")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            sandbox_dir = os.path.join(tmp_dir, "sandbox_dir")
+            os.makedirs(sandbox_dir, exist_ok=True)
+            report = build_local_health_report(
+                project_root=tmp_dir,
+                websocket_host="127.0.0.1",
+                websocket_port=8001,
+                active_connections_count=0,
+                sandbox_dir=sandbox_dir,
+                sandbox_port=5174,
+            )
+        component_names = {component["name"] for component in report["components"]}
         self.assertEqual(component_names, {"backend", "websocket", "sandbox", "frontend_static"})
+        self.assertEqual(set(WORKER_ROLE_DOMAINS.keys()), {"ai", "study", "mission", "voice"})
+        self.assertIsNotNone(StdioTransportGateway)
 
 
 class WebSocketProtocolSmokeTest(unittest.TestCase):
@@ -62,19 +79,36 @@ class WebSocketProtocolSmokeTest(unittest.TestCase):
         raw_message = {"type": "future_message", "payload": {"ok": True}}
         self.assertEqual(normalize_ws_message(raw_message), raw_message)
 
-    def test_websocket_auth_accepts_query_and_header_tokens(self):
-        import server
+    def test_stdio_gateway_validates_payload_and_preserves_request_id(self):
+        import asyncio
+        import json
+        from backend.transport_gateway import StdioTransportGateway
 
-        token = server.WS_AUTH_TOKEN
-        self.assertTrue(server._is_ws_authorized(WebSocketStub(f"/?token={token}"), ()))
-        self.assertTrue(
-            server._is_ws_authorized(
-                WebSocketStub("/", {"Authorization": f"Bearer {token}"}),
-                (),
-            )
+        dispatched = []
+        sent = []
+
+        class _Dispatcher:
+            message_types = frozenset({"ping"})
+
+            async def dispatch(self, websocket, message, session=None):
+                dispatched.append(message)
+                await websocket.send({"type": "system", "content": "pong"})
+
+        gateway = StdioTransportGateway(
+            dispatcher=_Dispatcher(),
+            on_broadcast=lambda msg: sent.append(msg),
         )
-        self.assertFalse(server._is_ws_authorized(WebSocketStub("/"), ()))
-        self.assertFalse(server._is_ws_authorized(WebSocketStub("/?token=wrong-token"), ()))
+
+        async def _capture_send(msg):
+            sent.append(msg)
+
+        gateway.send_message = _capture_send  # type: ignore[method-assign]
+        asyncio.run(gateway._handle_raw_line(json.dumps({"type": "get_ast_state", "project_id": "demo", "request_id": "req-smoke-1"})))
+        self.assertEqual(dispatched[0]["request_id"], "req-smoke-1")
+        self.assertEqual(sent[-1]["request_id"], "req-smoke-1")
+
+        asyncio.run(gateway._handle_raw_line("{bad: json}"))
+        self.assertEqual(sent[-1]["type"], "error")
 
 
 class RuntimePolicySmokeTest(unittest.TestCase):
@@ -105,22 +139,22 @@ class RuntimePolicySmokeTest(unittest.TestCase):
 
 class LocalAppRoutingSmokeTest(unittest.TestCase):
     def test_excel_voice_prompt_maps_to_whitelisted_local_app(self):
-        import server
+        from backend.services.local_app_service import find_local_app_request
 
-        app = server.find_local_app_request("Tenta novamente abrir o Excel.")
+        app = find_local_app_request("Tenta novamente abrir o Excel.")
         self.assertIsNotNone(app)
         self.assertEqual(app["id"], "excel")
         self.assertEqual(app["command"], "Start-Process -FilePath excel.exe")
 
-        self.assertIsNone(server.find_local_app_request("Explica para que serve o Excel."))
+        self.assertIsNone(find_local_app_request("Explica para que serve o Excel."))
 
     def test_local_app_query_strips_voice_filler_words(self):
-        import server
+        from backend.services.local_app_service import extract_local_app_query
 
-        self.assertEqual(server.extract_local_app_query("Abre novamente o Spotify, por favor."), "spotify")
+        self.assertEqual(extract_local_app_query("Abre novamente o Spotify, por favor."), "spotify")
 
     def test_start_menu_shortcut_can_resolve_unknown_local_app(self):
-        import server
+        from backend.services.local_app_service import find_local_app_request
 
         previous_program_data = os.environ.get("PROGRAMDATA")
         previous_app_data = os.environ.get("APPDATA")
@@ -140,7 +174,7 @@ class LocalAppRoutingSmokeTest(unittest.TestCase):
                 with open(shortcut_path, "w", encoding="utf-8") as shortcut_file:
                     shortcut_file.write("")
 
-                app = server.find_local_app_request("abre o Spotify")
+                app = find_local_app_request("abre o Spotify")
                 self.assertIsNotNone(app)
                 self.assertEqual(app["source"], "start_menu")
                 self.assertEqual(app["label"], "Spotify")
@@ -157,9 +191,35 @@ class LocalAppRoutingSmokeTest(unittest.TestCase):
 
     def test_excel_open_request_is_classified_as_task_without_model_call(self):
         import asyncio
-        import server
+        import logging
+        from types import SimpleNamespace
+        from backend.services.orchestration_runtime import OrchestrationCallbacks, OrchestrationService
+        from backend.websocket.gateway import ConnectionManager
 
-        self.assertEqual(asyncio.run(server.classify_intent("abre o Excel")), "TASK")
+        svc = OrchestrationService(
+            services=SimpleNamespace(
+                mission_planner=None,
+                mission_executor=None,
+                mission_autonomy=None,
+                project_context=None,
+                study_service=None,
+            ),
+            models=SimpleNamespace(),  # type: ignore[arg-type]
+            connections=ConnectionManager(),
+            callbacks=OrchestrationCallbacks(
+                broadcast_state=lambda _v: None,
+                open_local_application=lambda _a: None,
+                run_in_main_loop=lambda _c: None,
+                on_agent_message=lambda *_a: None,
+                on_file_update=lambda *_a: None,
+                on_kanban_update=lambda *_a: None,
+                build_template_payload=lambda n: {"type": "template_changed", "template_name": n},
+            ),
+            conversation_history=[],
+            logger=logging.getLogger("test.smoke.intent"),
+        )
+        self.assertEqual(asyncio.run(svc.classify_intent("abre o Excel", binary=True)), "TASK")
+        self.assertIn(asyncio.run(svc.classify_intent("abre o Excel")), {"LOCAL_ACTION", "TASK"})
 
 
 class ObsidianToolPolicySmokeTest(unittest.TestCase):
@@ -182,9 +242,11 @@ class ObsidianToolPolicySmokeTest(unittest.TestCase):
         from agents import obsidian_tools
 
         previous_vault_path = os.environ.get("OBSIDIAN_VAULT_PATH")
+        previous_canonical_db = os.environ.get("JARVIS_CANONICAL_DB_PATH")
         try:
             with tempfile.TemporaryDirectory() as temp_dir:
                 os.environ["OBSIDIAN_VAULT_PATH"] = temp_dir
+                os.environ["JARVIS_CANONICAL_DB_PATH"] = str(Path(temp_dir, "isolated_test.db"))
 
                 result = asyncio.run(
                     obsidian_tools.run_obsidian_write_note(
@@ -203,6 +265,10 @@ class ObsidianToolPolicySmokeTest(unittest.TestCase):
                 os.environ.pop("OBSIDIAN_VAULT_PATH", None)
             else:
                 os.environ["OBSIDIAN_VAULT_PATH"] = previous_vault_path
+            if previous_canonical_db is None:
+                os.environ.pop("JARVIS_CANONICAL_DB_PATH", None)
+            else:
+                os.environ["JARVIS_CANONICAL_DB_PATH"] = previous_canonical_db
 
 
 class ToolRegistrySmokeTest(unittest.TestCase):
@@ -757,30 +823,32 @@ class OrchestratorRecoverySmokeTest(unittest.TestCase):
 
 class OrchestrationResultStatusSmokeTest(unittest.TestCase):
     def test_orchestration_result_error_markers_prevent_false_success_message(self):
-        import server
+        from backend.server_helpers import is_orchestration_result_error
 
-        self.assertTrue(server.is_orchestration_result_error("Fallback local interrompido: sem tool call valida."))
-        self.assertTrue(server.is_orchestration_result_error("Limite de passos atingido."))
-        self.assertTrue(server.is_orchestration_result_error("Recovery write_file falhou: sem tool_call."))
-        self.assertFalse(server.is_orchestration_result_error("Projeto concluido e validado."))
+        self.assertTrue(is_orchestration_result_error("Fallback local interrompido: sem tool call valida."))
+        self.assertTrue(is_orchestration_result_error("Limite de passos atingido."))
+        self.assertTrue(is_orchestration_result_error("Recovery write_file falhou: sem tool_call."))
+        self.assertFalse(is_orchestration_result_error("Projeto concluido e validado."))
 
     def test_empty_or_completed_persistent_plan_is_not_reported_as_active(self):
         import json
-        import server
+        import logging
+        from backend.server_helpers import read_persistent_plan_state
 
+        smoke_log = logging.getLogger("test.smoke.plan")
         with tempfile.TemporaryDirectory() as temp_dir:
             plan_path = os.path.join(temp_dir, ".jarvis_plan.json")
             with open(plan_path, "w", encoding="utf-8") as f:
                 json.dump({"goal": "", "steps": [], "status": "NONE"}, f)
-            self.assertIsNone(server.read_persistent_plan_state(plan_path))
+            self.assertIsNone(read_persistent_plan_state(plan_path, logger=smoke_log))
 
             with open(plan_path, "w", encoding="utf-8") as f:
                 json.dump({"goal": "antigo", "steps": [{"id": 1, "action": "x", "status": "DONE"}], "status": "DONE"}, f)
-            self.assertIsNone(server.read_persistent_plan_state(plan_path))
+            self.assertIsNone(read_persistent_plan_state(plan_path, logger=smoke_log))
 
             with open(plan_path, "w", encoding="utf-8") as f:
                 json.dump({"goal": "ativo", "steps": [{"id": 1, "action": "x", "status": "PENDING"}], "status": "PENDING"}, f)
-            self.assertEqual(server.read_persistent_plan_state(plan_path)["goal"], "ativo")
+            self.assertEqual(read_persistent_plan_state(plan_path, logger=smoke_log)["goal"], "ativo")
 
 
 class LocalHardeningSmokeTest(unittest.TestCase):

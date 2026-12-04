@@ -2,11 +2,11 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Status-Independent_Engineering_Project-3b82f6?style=for-the-badge&logo=rocket&logoColor=white" alt="Independent Project" />
-  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/Python-3.14-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.14" />
   <img src="https://img.shields.io/badge/React_19-TypeScript_6-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="React 19 and TypeScript 6" />
   <img src="https://img.shields.io/badge/Tauri_2-Rust_Desktop_HUD-FFC131?style=for-the-badge&logo=tauri&logoColor=black" alt="Tauri 2 Rust Desktop HUD" />
   <img src="https://img.shields.io/badge/Local_AI-Ollama_qwen3.5%3A9b-a855f7?style=for-the-badge" alt="Local Ollama qwen3.5:9b" />
-  <img src="https://img.shields.io/badge/Test_Suite-356_Modules_%2F_3341_Tests-22c55e?style=for-the-badge&logo=pytest&logoColor=white" alt="356 Test Modules / 3341 Collected Tests" />
+  <img src="https://img.shields.io/badge/Test_Suite-277_Modules_%2F_2512_Tests-22c55e?style=for-the-badge&logo=pytest&logoColor=white" alt="277 Test Modules / 2512 Collected Tests" />
   <img src="https://img.shields.io/badge/Study_Engine-Phases_2--7-f59e0b?style=for-the-badge" alt="Study Engine Phases 2-7" />
   <img src="https://img.shields.io/badge/License-MIT-0ea5e9?style=for-the-badge" alt="MIT License" />
 </p>
@@ -23,7 +23,7 @@
 | 🎓 **Study Engine (2–7)** | [Academic Study Engine](#-academic-study-engine-phases-27) | Local `qwen3.5:9b` document intelligence, SM-2 recall, PDF/DOCX & chat tools |
 | 🏛️ **Architecture** | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Deep technical specification & architectural invariants |
 | 📊 **Blueprints** | [`docs/diagrams/`](./docs/diagrams/) | 10 standalone vector SVG system blueprints |
-| 📐 **JSON Schemas** | [`schemas/README.md`](./schemas/README.md) | 11 canonical Draft-07 contracts for missions, tools, WS & security |
+| 📐 **JSON Schemas** | [`schemas/README.md`](./schemas/README.md) | 12 canonical Draft-07 contracts for missions, tools, IPC & security |
 | 🛡️ **Security Policy** | [`SECURITY.md`](./SECURITY.md) | Sentinel watchdog, approval gates & containment boundaries |
 | 🗺️ **Project Map** | [`docs/PROJECT_MAP.md`](./docs/PROJECT_MAP.md) | Directory, module & dependency map |
 | ⚖️ **ADRs** | [`docs/decisions/`](./docs/decisions/) | Architecture Decision Records (`ADR-001` to `ADR-006`) |
@@ -65,7 +65,7 @@ JARVIS OS centers around an interactive **Hologram Core Orb** that docks into a 
   <tr>
     <td width="50%">
       <strong>Obsidian Knowledge Vault (<code>Obsidian Vault</code>)</strong><br />
-      261 indexed Markdown notes with YAML provenance, Maps of Content (MOCs), wikilinks &amp; quality audit queue.<br /><br />
+      240+ indexed Markdown notes with YAML provenance, Maps of Content (MOCs), wikilinks &amp; quality audit queue.<br /><br />
       <img src="./docs/assets/spatial_board/05_obsidian_spatial_board.png" alt="JARVIS OS Obsidian Vault Spatial Board" />
     </td>
     <td width="50%">
@@ -96,7 +96,7 @@ To maintain factual transparency, all platform subsystems are categorized by cur
 | **Coding Agent 2.0 Engine** | `VALIDATED IN TRIALS` | `tree-sitter` AST symbol replacement, TypeScript `@/*` alias resolution, failure memory & checkpoint rollback across 4 empirical suites. |
 | **Model Harness & Profile Router** | `IMPLEMENTED & VERIFIED` | Multi-provider harness (`Ollama qwen3.5:9b`, OpenRouter Free, Gemini, Claude, OpenAI) with 7-stage schema validation & bounded repair loops. |
 | **Security Sentinel (EDR) & HITL** | `VALIDATED IN TRIALS` | Windows host collectors (processes, TCP/UDP sockets, Task Scheduler, FS), baseline drift scoring, HITL permission gateway & one-click rollback. |
-| **Obsidian Vault & Epistemic Graph** | `IMPLEMENTED & VERIFIED` | 261 Markdown notes, 0-orphan graph diagnostics, background `qwen3.5:9b` quality/enrichment worker, strict snapshots & rollback. |
+| **Obsidian Vault & Epistemic Graph** | `IMPLEMENTED & VERIFIED` | 240+ tracked Markdown notes, native Rust graph engine, background `qwen3.5:9b` enrichment worker, strict snapshots & rollback. |
 | **Real Browser DevTools QA** | `VALIDATED IN TRIALS` | Playwright / CDP visual inspection, DOM tree capture, console error trapping & HTTP/WS trace auditing. |
 | **Continuous Self-Improvement (ECC)** | `EXPERIMENTAL` | SQLite compounding rules repository learning constraints from user corrections across sessions. |
 | **Multi-Repo Enterprise Autonomy** | `PLANNED` | Cross-repository dependency orchestration & autonomous multi-repo release pipelines ([Roadmap](#-roadmap--next-additions)). |
@@ -105,7 +105,7 @@ To maintain factual transparency, all platform subsystems are categorized by cur
 
 ## 🏛️ System Architecture
 
-JARVIS OS decouples interactive desktop interfaces, real-time duplex WebSocket transport, multi-agent orchestration, local study/knowledge services, sandboxed code execution, and host security monitoring:
+JARVIS OS decouples the desktop UI, Tauri 2 IPC & Rust Core services, stdio JSON-RPC domain workers, local study/knowledge engines, sandboxed code execution, and host security monitoring:
 
 ![JARVIS OS System Architecture](./docs/diagrams/01-system-architecture.svg)
 
@@ -206,7 +206,7 @@ Obsidian Markdown Vault (261 notes) ──> Bi-Directional Wikilink & Epistemic 
 
 ![Knowledge Architecture](./docs/diagrams/07-knowledge-architecture.svg)
 
-- **Atomic Markdown Vault ([`obsidian_vault/`](./obsidian_vault/))**: 261 structured notes anchored by domain MOCs (`obsidian_vault/00 - MOC/`) with 0-orphan graph reconciliation ([`services/obsidian_graph_engine.py`](./services/obsidian_graph_engine.py)).
+- **Atomic Markdown Vault ([`obsidian_vault/`](./obsidian_vault/))**: 240+ structured notes anchored by domain MOCs (`obsidian_vault/00 - MOC/`) with native Rust graph reconciliation ([`src-tauri/src/knowledge/graph_engine.rs`](./src-tauri/src/knowledge/graph_engine.rs)).
 - **Autonomous Enrichment Worker**: Local `qwen3.5:9b` audits note quality and proposes structured enrichments backed by strict pre-edit snapshots.
 
 ---
@@ -276,29 +276,30 @@ ai-company-orchestrator/
 ├── agents/                        # Swarm personas (Clara, Alex, Devon, Quinn), orchestrator & study tools
 ├── backend/                       # Dispatcher, contracts, Model Harness, runtime_bridge, canonical agents/ alias
 ├── src-tauri/                     # Tauri 2 + Rust Core shell, SQLite writer, loopback media server, Job supervision
-├── workers/                       # Specialized stdio JSON-RPC Python workers (ai, study, knowledge, mission, voice)
+├── workers/                       # Specialized stdio JSON-RPC Python workers (`ai`, `study`, `mission`, `voice`)
 ├── config/                        # Runtime settings & model configuration
-├── diagnostics/                   # Environment health and telemetry scripts
+├── diagnostics/                   # Historical model harness benchmark outputs
 ├── docs/                          # Architectural specs, ADRs (decisions/), 10 SVG diagrams & forensic reports
-├── evidence/                      # Tracked QA screenshots & trace artifacts (spatial_board/, study/, sentinel/)
+│   └── assets/                    # Visual product screenshots linked in documentation
 ├── frontend/                      # React 19 + TypeScript 6 + Vite 8 + Tailwind 4 + Monaco + PDF.js HUD
 │   └── src/features/
-│       ├── board/                 # SpatialBoard 4-domain interactive canvas
+│       ├── board/                 # SpatialBoard interactive canvas
 │       ├── chat/                  # ChatPanel + ChatStudyResultCard structured cards
 │       ├── study/                 # Unified StudyContainer (Library, Reader, Cornell, Flashcards, Recall, Hub)
+│       ├── workflows/             # Workflow Studio & AI Interview builder
 │       └── workspace/             # HologramCore & WorkspaceViewer
-├── intelligence/                  # Coding Agent 2.0 (AST graph, semantic resolver, autonomous self-repair loop)
-├── obsidian_vault/                # 261 atomic Markdown notes & Maps of Content (00 - MOC/)
-├── persistence/                   # SQLite repositories & checkpoint stores
-├── schemas/                       # 11 canonical Draft-07 JSON Schemas
-├── security/                      # Security Sentinel EDR collectors & runtime safety classifier
+├── intelligence/                  # Coding Agent 2.0 (AST graph, semantic resolver, build pipeline)
+├── obsidian_vault/                # 240+ tracked atomic Markdown notes & Maps of Content (00 - MOC/)
+├── persistence/                   # Shared SQLite WAL database helpers
+├── schemas/                       # 12 canonical Draft-07 JSON Schemas
+├── security/                      # Security Sentinel baseline/models & runtime safety classifier
 ├── sentinel/                      # Sentinel quarantine store & response audit history
 ├── services/                      # Domain engines
 │   ├── study_document_generation/ # Phase 5 academic layout, PDF pagination & QA engine
 │   ├── study_modes/               # Phase 6 SM-2 flashcards, Cornell, quizzes, active recall & sessions
 │   ├── study_integration/         # Phase 7 coordinator, context manager, async op manager & router
-│   └── *.py                       # Document Intelligence, Reasoning, Editorial, Folder Sync, Obsidian Graph
-├── tests/                         # 356 pytest test modules (3,341 collected tests)
+│   └── *.py                       # Document Intelligence, Reasoning, Editorial, Folder Sync, Workflow AI
+├── tests/                         # 277 pytest test modules (2,512 collected tests) across subsystems & stdio worker E2E
 └── workspace/                     # Isolated sandbox projects
 ```
 
@@ -307,8 +308,9 @@ ai-company-orchestrator/
 ## 🚀 Getting Started
 
 ### 1. Prerequisites
-- **OS**: Windows 10/11 recommended for full Windows Security Sentinel collectors (core Study Engine & backend also run cross-platform on Python 3.11+).
-- **Python**: 3.11+
+- **OS**: Windows 10/11 recommended for full Windows Security Sentinel collectors & Tauri 2 WebView2 HUD (end users install via `.msi` / `.exe` with bundled standalone Python `3.14.7`, zero external setup required).
+- **Python**: `3.14` (development & standalone bundle generation)
+- **Rust**: Stable MSVC toolchain (`rustup`) for `src-tauri/`
 - **Node.js**: v20+ with `npm`
 - **Ollama**: Required for offline Study Engine (`qwen3.5:9b`) and local Obsidian quality workers.
 
@@ -318,12 +320,11 @@ ollama pull qwen3.5:9b
 ollama serve
 ```
 
-### 2. Backend & Playwright Setup
+### 2. Development Setup
 ```powershell
 python -m venv venv
 .\venv\Scripts\python.exe -m pip install --upgrade pip
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
-.\venv\Scripts\python.exe -m playwright install chromium
 
 Copy-Item .env.example .env
 ```
@@ -334,16 +335,14 @@ npm install
 npm install --prefix frontend
 ```
 
-### 4. Running JARVIS OS
+### 4. Running & Packaging JARVIS OS
 ```powershell
 # Launch full Desktop Application (Tauri 2 + Rust Core + Vite Dev + Python Workers)
 npm run dev
 
-# Or build native Tauri 2 Desktop installers / binary
-npm run tauri:build
-
-# Or run the headless Python IPC lifecycle entry point directly
-.\venv\Scripts\python.exe server.py
+# Rebuild bundled standalone Python 3.14.7 runtime & native MSI/NSIS installers
+.\venv\Scripts\python.exe scripts/prepare_python_runtime.py
+npm run tauri:build -- --bundles msi,nsis
 ```
 
 ---
@@ -365,7 +364,7 @@ Run targeted domain suites, worker E2E checks, frontend tests, or documentation 
 # Documentation, SVG blueprints, ADRs & relative link integrity
 .\venv\Scripts\python.exe -m pytest tests/test_documentation_integrity.py -v
 
-# Core IPC protocol contracts, 5-role stdio worker E2E, chat routing & security
+# Core IPC protocol contracts, 4-role stdio worker E2E (ai, study, mission, voice), chat routing & security
 .\venv\Scripts\python.exe -m pytest `
   tests/test_e2e_workers_all_roles.py `
   tests/test_protocol_contracts.py `

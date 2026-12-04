@@ -123,9 +123,16 @@ class CornellNoteSynthesizer:
     def __init__(self, vault_root: str = "obsidian_vault"):
         self.vault_root = Path(vault_root)
         self.lectures_dir = self.vault_root / "10 - Lectures"
-        self.lectures_dir.mkdir(parents=True, exist_ok=True)
         self.linker = VaultLinker(vault_root=vault_root)
         self.transcriber = LocalTranscriber()
+
+    def _assert_vault_writable(self) -> None:
+        from agents.obsidian_tools import is_external_vault_read_only, path_is_inside_configured_vault
+
+        if is_external_vault_read_only() or path_is_inside_configured_vault(self.vault_root):
+            raise PermissionError(
+                "[VAULT_READ_ONLY] O Vault externo do Obsidian está associado em modo só de leitura."
+            )
 
     def process_lecture(
         self,
@@ -133,6 +140,8 @@ class CornellNoteSynthesizer:
         language: Optional[str] = "pt",
     ) -> str:
         """Executa transcrição e gera a nota .md formatada no cofre."""
+        self._assert_vault_writable()
+        self.lectures_dir.mkdir(parents=True, exist_ok=True)
         session.status = "TRANSCRIBING"
 
         # 1. Transcrever áudio

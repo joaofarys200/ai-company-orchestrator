@@ -71,10 +71,6 @@ function formatTime(seconds: number): string {
 
 export const StudyVideoReaderView: React.FC<StudyVideoReaderViewProps> = ({
   document,
-  documents = [],
-  onSelectDocument,
-  onOpenGeneratedDocument,
-  onOpenSummary,
   onRetryDocument,
   onUpdateProgress,
   onSaveHighlight: _onSaveHighlight,
@@ -620,35 +616,19 @@ export const StudyVideoReaderView: React.FC<StudyVideoReaderViewProps> = ({
   );
 
   return (
-    <div data-testid="study-video-reader-view" className="flex h-full flex-col bg-[#0b1015] text-zinc-200 overflow-hidden">
+    <div data-testid="study-video-reader-view" className="flex h-full flex-col bg-[#080c12] text-slate-200 overflow-hidden">
       {/* 1. Header Bar */}
-      <div className="flex h-12 items-center justify-between border-b border-white/[0.08] bg-[#0e161c] px-4 shrink-0">
+      <div className="flex h-11 items-center justify-between border-b border-slate-800/80 bg-[#0b111a] px-4 shrink-0">
         <div className="flex items-center gap-3 overflow-hidden">
-          <span className="flex items-center gap-1.5 rounded bg-purple-500/10 px-2 py-0.5 text-xs font-semibold text-purple-300 border border-purple-500/20">
-            <span>VIDEO</span>
+          <span className="flex items-center gap-1.5 rounded bg-indigo-500/12 px-2 py-0.5 text-[11px] font-semibold text-indigo-300 border border-indigo-400/25 shrink-0">
+            <span>VÍDEO</span>
           </span>
-          {documents.length > 1 && onSelectDocument ? (
-            <select
-              aria-label="Selecionar material no leitor de vídeo"
-              data-testid="video-reader-document-switcher"
-              value={document.document_id}
-              onChange={(e) => onSelectDocument(e.target.value)}
-              className="max-w-[220px] sm:max-w-xs md:max-w-sm rounded-md border border-white/10 bg-[#0b1118] px-2.5 py-1 text-xs font-semibold text-white outline-none hover:border-cyan-400/40 focus:border-cyan-400/50 cursor-pointer"
-            >
-              {documents.map((docItem) => (
-                <option key={docItem.document_id} value={docItem.document_id}>
-                  [{docItem.source_type}] {docItem.title}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <h2 className="truncate text-xs font-semibold text-white sm:text-sm" title={document.title}>
-              {document.title}
-            </h2>
-          )}
+          <h2 className="truncate text-xs font-semibold text-slate-100 sm:text-sm" title={document.title}>
+            {document.title}
+          </h2>
           {currentChapter && (
-            <span className="hidden sm:inline-flex items-center gap-1 rounded bg-white/[0.04] px-2 py-0.5 text-xs text-zinc-400 border border-white/5 truncate max-w-xs">
-              <span className="text-zinc-500">Capítulo:</span> {currentChapter.title}
+            <span className="hidden sm:inline-flex items-center gap-1 rounded bg-[#0f1722] px-2 py-0.5 text-xs text-slate-400 border border-slate-800 truncate max-w-xs">
+              <span className="text-slate-500">Capítulo:</span> {currentChapter.title}
             </span>
           )}
         </div>
@@ -658,41 +638,23 @@ export const StudyVideoReaderView: React.FC<StudyVideoReaderViewProps> = ({
             <button
               type="button"
               onClick={() => onRetryDocument(document.document_id)}
-              className="hidden md:inline-flex items-center gap-1 rounded-lg border border-amber-400/25 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+              className="hidden md:inline-flex items-center gap-1 rounded-lg border border-amber-400/25 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/20 cursor-pointer whitespace-nowrap"
               title="Reprocessar OCR de diapositivos e áudio deste vídeo"
             >
               <span>Reprocessar OCR</span>
             </button>
           )}
-          {onOpenGeneratedDocument && (
-            <button
-              type="button"
-              onClick={onOpenGeneratedDocument}
-              className="hidden md:inline-flex items-center gap-1 rounded-lg border border-cyan-500/25 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
-            >
-              <span>Documento IA</span>
-            </button>
-          )}
-          {onOpenSummary && (
-            <button
-              type="button"
-              onClick={onOpenSummary}
-              className="hidden md:inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-white cursor-pointer"
-            >
-              <span>Síntese</span>
-            </button>
-          )}
           <button
             onClick={() => setAssistantPanelOpen(!assistantPanelOpen)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
               assistantPanelOpen
-                ? 'border-cyan-400/40 bg-cyan-400/10 text-cyan-200'
-                : 'border-white/10 bg-white/[0.04] text-zinc-400 hover:text-white'
+                ? 'border-sky-400/40 bg-sky-400/12 text-sky-200'
+                : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:text-white'
             }`}
-            title="Alternar Painel Jarvis"
+            title="Alternar Transcrição, Capítulos, Slides e Notas"
           >
             {assistantPanelOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
-            <span className="hidden sm:inline">Assistente Jarvis</span>
+            <span className="hidden sm:inline">Painel de Vídeo</span>
           </button>
         </div>
       </div>
@@ -700,7 +662,7 @@ export const StudyVideoReaderView: React.FC<StudyVideoReaderViewProps> = ({
       {/* 2. Main Content Split View */}
       <div className="flex flex-1 overflow-hidden">
         {/* Left Column: Video Player & Subtitles & Timeline (Dominant) */}
-        <div className="flex flex-1 flex-col gap-3 overflow-y-auto bg-[#06090e] p-4">
+        <div className="flex flex-1 flex-col gap-3 overflow-y-auto bg-[#080c12] p-4">
           {videoStreamUiState.showErrorBanner && (
             <div
               data-testid="study-video-error-banner"
@@ -770,7 +732,7 @@ export const StudyVideoReaderView: React.FC<StudyVideoReaderViewProps> = ({
             {/* In-Video Active Subtitle Overlay (Optional CC toggle) */}
             {showSubtitles && currentSegment && (
               <div className="pointer-events-none absolute bottom-14 left-0 right-0 flex justify-center px-6 z-10">
-                <p className="max-w-xl rounded-lg bg-black/85 px-4 py-1.5 text-center text-xs sm:text-sm font-medium text-white shadow-xl backdrop-blur-md border border-white/20 line-clamp-2">
+                <p className="max-w-xl rounded-lg bg-black/85 px-4 py-1.5 text-center text-xs sm:text-sm font-medium text-white shadow-xl backdrop-blur-sm border border-white/20 line-clamp-2">
                   {currentSegment.text}
                 </p>
               </div>

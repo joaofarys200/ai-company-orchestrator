@@ -23,7 +23,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useAppSession } from '../../context/AppSessionContext';
-import { motion, AnimatePresence } from 'framer-motion';
+import { Modal } from '../../components/Modal';
 
 export const SentinelDashboard: React.FC = () => {
   const {
@@ -134,41 +134,34 @@ export const SentinelDashboard: React.FC = () => {
 
   return (
     <div className="flex flex-col h-full bg-[#080c12] text-slate-200 overflow-hidden font-sans">
-      {/* Header Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 border-b border-slate-800/80 bg-[#0b111a]/95">
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-lg bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400">
-            <Shield className="w-5 h-5" />
+      {/* Compact Security Posture Bar (consolidated with Topbar) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 border-b border-slate-800/80 bg-[#0b111a]">
+        <div className="flex items-center gap-2.5">
+          <div className="h-7 w-7 rounded-md bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400">
+            <Shield className="w-4 h-4" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-lg font-bold text-white tracking-wide">JARVIS SECURITY SENTINEL</h2>
-              <span className="text-[10px] px-2 py-0.5 rounded-full border border-sky-400/30 bg-sky-500/10 text-sky-300 font-mono">
-                FASE S2: CONTINUOUS WATCHDOG
-              </span>
+              <h2 className="text-sm font-semibold text-slate-100">Monitorização & Segurança Sentinel</h2>
+              {sentinelStatus?.shadow_mode !== false && (
+                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md border border-slate-700 bg-[#0f1722] text-slate-300 font-medium">
+                  <Eye className="w-3 h-3 text-sky-400" />
+                  <span>Watchdog Read-Only</span>
+                </span>
+              )}
             </div>
-            <p className="text-xs text-slate-400">
-              Monitorização passiva 100% Read-Only e correlação determinística de ameaças no Windows.
-            </p>
           </div>
         </div>
 
-        {/* Action Button & Status Pill */}
-        <div className="flex items-center gap-3">
-          {sentinelStatus?.shadow_mode !== false && (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-purple-500/30 bg-purple-500/10 text-purple-300 text-xs font-semibold font-mono shadow-sm">
-              <Eye className="w-3.5 h-3.5 text-purple-400" />
-              <span>SHADOW MODE: 100% READ-ONLY</span>
-            </div>
-          )}
-
-          <div className={`flex items-center gap-2 px-3 py-1.5 rounded-md border text-xs font-semibold uppercase ${postureColor}`}>
+        {/* Status Pill & Audit Action */}
+        <div className="flex items-center gap-2">
+          <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold uppercase ${postureColor}`}>
             {posture === 'GOOD' ? (
-              <ShieldCheck className="w-4 h-4" />
+              <ShieldCheck className="w-3.5 h-3.5" />
             ) : posture === 'HIGH_RISK' ? (
-              <ShieldAlert className="w-4 h-4" />
+              <ShieldAlert className="w-3.5 h-3.5" />
             ) : (
-              <Activity className="w-4 h-4" />
+              <Activity className="w-3.5 h-3.5" />
             )}
             <span>Postura: {posture}</span>
           </div>
@@ -176,10 +169,10 @@ export const SentinelDashboard: React.FC = () => {
           <button
             onClick={() => runSentinelAudit()}
             disabled={isSentinelAuditing}
-            className="flex items-center gap-2 px-4 py-2 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-md cursor-pointer active:scale-98"
+            className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSentinelAuditing ? 'animate-spin' : ''}`} />
-            <span>{isSentinelAuditing ? 'A auditar...' : 'Executar Auditoria Agora'}</span>
+            <span>{isSentinelAuditing ? 'A auditar...' : 'Executar Auditoria'}</span>
           </button>
         </div>
       </div>
@@ -1134,285 +1127,284 @@ export const SentinelDashboard: React.FC = () => {
       </div>
 
       {/* Accept Known Good Modal */}
-      <AnimatePresence>
-        {knownGoodModalItem && (
-          <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[#0b0e18] border border-white/10 rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4"
+      <Modal
+        isOpen={Boolean(knownGoodModalItem)}
+        onClose={() => setKnownGoodModalItem(null)}
+        title={(
+          <span className="inline-flex items-center gap-2 text-emerald-300">
+            <CheckCircle className="w-4 h-4" />
+            <span className="text-slate-100">Aceitar como Known Good</span>
+          </span>
+        )}
+        size="md"
+        footer={(
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setKnownGoodModalItem(null)}
+              className="px-3.5 py-1.5 rounded-md bg-[#0f1722] border border-slate-700 hover:bg-slate-800 text-xs text-slate-300 cursor-pointer"
             >
-              <div className="flex items-center gap-3">
-                <div className="h-10 w-10 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                  <CheckCircle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">Aceitar como Known Good</h3>
-                  <p className="text-xs text-gray-400">Marca esta alteração como comportamento legítimo.</p>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs text-gray-300 font-medium">Motivo da Aprovação:</label>
-                <input
-                  type="text"
-                  placeholder="Ex: Atualização legítima do Chrome / VS Code..."
-                  value={knownGoodReason}
-                  onChange={(e) => setKnownGoodReason(e.target.value)}
-                  className="w-full px-3 py-2 bg-black/40 border border-white/10 rounded-md text-xs text-white placeholder-gray-500 outline-none focus:border-cyan-400"
-                />
-              </div>
-
-              <div className="flex justify-end gap-3 pt-2">
-                <button
-                  onClick={() => setKnownGoodModalItem(null)}
-                  className="px-4 py-2 rounded-md bg-white/[0.05] hover:bg-white/10 text-xs text-gray-300 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  onClick={handleConfirmKnownGood}
-                  className="px-4 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs cursor-pointer"
-                >
-                  Aprovar Alteração
-                </button>
-              </div>
-            </motion.div>
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmKnownGood}
+              className="px-4 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              Aprovar Alteração
+            </button>
           </div>
         )}
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-slate-400">Marca esta alteração como comportamento legítimo.</p>
+          <div className="space-y-1.5">
+            <label className="text-xs text-slate-300 font-medium block">Motivo da Aprovação:</label>
+            <input
+              type="text"
+              placeholder="Ex: Atualização legítima do Chrome / VS Code..."
+              value={knownGoodReason}
+              onChange={(e) => setKnownGoodReason(e.target.value)}
+              className="w-full px-3 py-2 bg-[#080c12] border border-slate-800 rounded-md text-xs text-white placeholder-slate-500 outline-none focus:border-sky-400"
+            />
+          </div>
+        </div>
+      </Modal>
 
-        {/* Action Confirmation & Human Approval Modal */}
+      {/* Action Confirmation & Human Approval Modal */}
+      <Modal
+        isOpen={Boolean(actionConfirmModal)}
+        onClose={() => setActionConfirmModal(null)}
+        title={(
+          <span className="inline-flex items-center gap-2 text-amber-300">
+            <ShieldAlert className="w-4 h-4" />
+            <span className="text-slate-100">Autorização de Resposta Defensiva</span>
+          </span>
+        )}
+        size="lg"
+        footer={actionConfirmModal && (
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setActionConfirmModal(null)}
+              className="px-3.5 py-1.5 rounded-md bg-[#0f1722] border border-slate-700 hover:bg-slate-800 text-xs text-slate-300 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                approveSentinelAction(
+                  actionConfirmModal.action_id,
+                  'human_operator',
+                  'web_session',
+                  actionConfirmModal.incident_id
+                );
+                setActionConfirmModal(null);
+              }}
+              className="px-4 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              Confirmar e Executar
+            </button>
+          </div>
+        )}
+      >
         {actionConfirmModal && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[#0c0f1d] border border-amber-500/40 rounded-xl p-6 max-w-lg w-full shadow-2xl space-y-5"
-            >
-              <div className="flex items-center gap-3">
-                <div className="h-10 w-10 rounded-lg bg-amber-500/10 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
-                  <ShieldAlert className="w-6 h-6" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">Autorização de Resposta Defensiva</h3>
-                  <span className="text-xs font-mono text-amber-300">Ação ID: {actionConfirmModal.action_id}</span>
-                </div>
-              </div>
+          <div className="space-y-4">
+            <div className="text-xs font-mono text-amber-300">
+              Ação ID: {actionConfirmModal.action_id}
+            </div>
+            <div className="p-3 rounded-lg bg-amber-500/12 border border-amber-500/35 text-amber-200 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>ESTA AÇÃO ALTERARÁ O SISTEMA (REQUER AUTORIZAÇÃO EXPLÍCITA)</span>
+            </div>
 
-              <div className="p-3.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-semibold flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>⚠️ ESTA AÇÃO ALTERARÁ O SISTEMA (REQUER AUTORIZAÇÃO EXPLÍCITA)</span>
+            <div className="space-y-2.5 bg-[#080c12] p-4 rounded-lg border border-slate-800 text-xs font-mono">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tipo de Ação:</span>
+                <span className="text-sky-300 font-bold">{actionConfirmModal.action_type}</span>
               </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Nível de Risco:</span>
+                <span className="text-amber-300">{actionConfirmModal.permission_level}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block mb-1">Alvo Identificado:</span>
+                <div className="bg-[#0f1722] p-2 rounded text-white break-all">{actionConfirmModal.target}</div>
+              </div>
+              <div>
+                <span className="text-slate-500 block mb-1">Racional Defensivo:</span>
+                <p className="text-slate-300 font-sans text-xs">{actionConfirmModal.rationale}</p>
+              </div>
+              {actionConfirmModal.rollback_available && (
+                <div className="pt-2 border-t border-slate-800 flex items-center gap-2 text-slate-400 font-sans text-[11px]">
+                  <RotateCcw className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Plano de Rollback: {actionConfirmModal.rollback_plan}</span>
+                </div>
+              )}
+            </div>
 
-              <div className="space-y-3 bg-black/40 p-4 rounded-lg border border-white/10 text-xs font-mono">
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Tipo de Ação:</span>
-                  <span className="text-cyan-300 font-bold">{actionConfirmModal.action_type}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Nível de Risco:</span>
-                  <span className="text-amber-300">{actionConfirmModal.permission_level}</span>
-                </div>
-                <div>
-                  <span className="text-gray-500 block mb-1">Alvo Identificado:</span>
-                  <div className="bg-black/60 p-2 rounded text-white break-all">{actionConfirmModal.target}</div>
-                </div>
-                <div>
-                  <span className="text-gray-500 block mb-1">Racional Defensivo:</span>
-                  <p className="text-gray-300 font-sans text-xs">{actionConfirmModal.rationale}</p>
-                </div>
-                {actionConfirmModal.rollback_available && (
-                  <div className="pt-2 border-t border-white/5 flex items-center gap-2 text-gray-400 font-sans text-[11px]">
-                    <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Plano de Rollback: {actionConfirmModal.rollback_plan}</span>
-                  </div>
-                )}
-              </div>
-
-              <div className="text-[11px] text-gray-400">
-                A aprovação será auditada e assinada com a identidade da sessão do operador humano.
-              </div>
-
-              <div className="flex justify-end gap-3 pt-1">
-                <button
-                  onClick={() => setActionConfirmModal(null)}
-                  className="px-4 py-2 rounded-md bg-white/[0.05] hover:bg-white/10 text-xs text-gray-300 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  onClick={() => {
-                    approveSentinelAction(
-                      actionConfirmModal.action_id,
-                      'human_operator',
-                      'web_session',
-                      actionConfirmModal.incident_id
-                    );
-                    setActionConfirmModal(null);
-                  }}
-                  className="px-5 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs cursor-pointer shadow-lg active:scale-98"
-                >
-                  Confirmar e Executar
-                </button>
-              </div>
-            </motion.div>
+            <div className="text-[11px] text-slate-400">
+              A aprovação será auditada e assinada com a identidade da sessão do operador humano.
+            </div>
           </div>
         )}
+      </Modal>
 
-        {/* Reject Reason Modal */}
-        {rejectReasonModal && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[#0c0f1d] border border-rose-500/30 rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4"
+      {/* Reject Reason Modal */}
+      <Modal
+        isOpen={Boolean(rejectReasonModal)}
+        onClose={() => {
+          setRejectReasonModal(null);
+          setRejectReasonText('');
+        }}
+        title={(
+          <span className="inline-flex items-center gap-2 text-rose-300">
+            <X className="w-4 h-4" />
+            <span className="text-slate-100">Rejeitar Proposta de Resposta</span>
+          </span>
+        )}
+        size="md"
+        footer={(
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setRejectReasonModal(null);
+                setRejectReasonText('');
+              }}
+              className="px-3.5 py-1.5 rounded-md bg-[#0f1722] border border-slate-700 hover:bg-slate-800 text-xs text-slate-300 cursor-pointer"
             >
-              <div className="flex items-center gap-3">
-                <div className="h-10 w-10 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400">
-                  <X className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">Rejeitar Proposta de Resposta</h3>
-                  <p className="text-xs text-gray-400">A ação será cancelada e registada como rejeitada.</p>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs text-gray-300 font-medium">Motivo da Rejeição:</label>
-                <input
-                  type="text"
-                  placeholder="Ex: Falso positivo / processo legítimo de manutenção..."
-                  value={rejectReasonText}
-                  onChange={(e) => setRejectReasonText(e.target.value)}
-                  className="w-full px-3 py-2 bg-black/40 border border-white/10 rounded-md text-xs text-white placeholder-gray-500 outline-none focus:border-rose-400"
-                />
-              </div>
-
-              <div className="flex justify-end gap-3 pt-2">
-                <button
-                  onClick={() => {
-                    setRejectReasonModal(null);
-                    setRejectReasonText('');
-                  }}
-                  className="px-4 py-2 rounded-md bg-white/[0.05] hover:bg-white/10 text-xs text-gray-300 cursor-pointer"
-                >
-                  Voltar
-                </button>
-                <button
-                  onClick={() => {
-                    if (rejectReasonModal) {
-                      rejectSentinelAction(rejectReasonModal, rejectReasonText || 'Rejeitado pelo operador');
-                      setRejectReasonModal(null);
-                      setRejectReasonText('');
-                    }
-                  }}
-                  className="px-4 py-2 rounded-md bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer"
-                >
-                  Confirmar Rejeição
-                </button>
-              </div>
-            </motion.div>
+              Voltar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (rejectReasonModal) {
+                  rejectSentinelAction(rejectReasonModal, rejectReasonText || 'Rejeitado pelo operador');
+                  setRejectReasonModal(null);
+                  setRejectReasonText('');
+                }
+              }}
+              className="px-4 py-1.5 rounded-md bg-rose-500 hover:bg-rose-400 text-white font-semibold text-xs cursor-pointer"
+            >
+              Confirmar Rejeição
+            </button>
           </div>
         )}
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-slate-400">A ação será cancelada e registada como rejeitada.</p>
+          <div className="space-y-1.5">
+            <label className="text-xs text-slate-300 font-medium block">Motivo da Rejeição:</label>
+            <input
+              type="text"
+              placeholder="Ex: Falso positivo / processo legítimo de manutenção..."
+              value={rejectReasonText}
+              onChange={(e) => setRejectReasonText(e.target.value)}
+              className="w-full px-3 py-2 bg-[#080c12] border border-slate-800 rounded-md text-xs text-white placeholder-slate-500 outline-none focus:border-rose-400"
+            />
+          </div>
+        </div>
+      </Modal>
 
-        {/* HUMAN REVIEW MODAL */}
+      {/* HUMAN REVIEW MODAL */}
+      <Modal
+        isOpen={Boolean(reviewModalEvent)}
+        onClose={() => {
+          setReviewModalEvent(null);
+          setReviewReason('');
+        }}
+        title={(
+          <span className="inline-flex items-center gap-2 text-sky-300">
+            <UserCheck className="w-4 h-4" />
+            <span className="text-slate-100">Revisão Humana de Incidente</span>
+          </span>
+        )}
+        size="lg"
+        footer={reviewModalEvent && (
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setReviewModalEvent(null);
+                setReviewReason('');
+              }}
+              className="px-3.5 py-1.5 rounded-md bg-[#0f1722] border border-slate-700 hover:bg-slate-800 text-xs text-slate-300 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                submitSentinelReview(
+                  reviewModalEvent.event_id,
+                  reviewClass,
+                  reviewReason || 'Revisão manual concluída pelo operador',
+                  'human_operator'
+                );
+                setReviewModalEvent(null);
+                setReviewReason('');
+              }}
+              className="px-4 py-1.5 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              Confirmar Revisão Humana
+            </button>
+          </div>
+        )}
+      >
         {reviewModalEvent && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-[#12141a] border border-purple-500/40 rounded-xl max-w-lg w-full p-6 shadow-2xl space-y-4"
-            >
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-lg bg-purple-500/20 text-purple-400">
-                  <UserCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">Revisão Humana de Incidente</h3>
-                  <p className="text-xs text-gray-400">Classificação e verificação manual por operador de segurança.</p>
-                </div>
-              </div>
+          <div className="space-y-4">
+            <p className="text-xs text-slate-400">Classificação e verificação manual por operador de segurança.</p>
 
-              <div className="p-3.5 rounded-lg bg-black/40 border border-white/5 space-y-1.5 font-mono text-xs">
-                <div className="flex justify-between text-gray-400">
-                  <span>ID do Incidente:</span>
-                  <span className="text-white font-bold">{reviewModalEvent.event_id}</span>
-                </div>
-                <div className="flex justify-between text-gray-400">
-                  <span>Classificação do Modelo:</span>
-                  <span className="text-amber-300 font-bold">{reviewModalEvent.model_classification || reviewModalEvent.severity}</span>
-                </div>
-                <div className="flex justify-between text-gray-400">
-                  <span>Categoria:</span>
-                  <span className="text-cyan-300">{reviewModalEvent.category}</span>
-                </div>
+            <div className="p-3.5 rounded-lg bg-[#080c12] border border-slate-800 space-y-1.5 font-mono text-xs">
+              <div className="flex justify-between text-slate-400">
+                <span>ID do Incidente:</span>
+                <span className="text-white font-bold">{reviewModalEvent.event_id}</span>
               </div>
+              <div className="flex justify-between text-slate-400">
+                <span>Classificação do Modelo:</span>
+                <span className="text-amber-300 font-bold">{reviewModalEvent.model_classification || reviewModalEvent.severity}</span>
+              </div>
+              <div className="flex justify-between text-slate-400">
+                <span>Categoria:</span>
+                <span className="text-sky-300">{reviewModalEvent.category}</span>
+              </div>
+            </div>
 
-              <div className="space-y-2">
-                <label className="text-xs text-gray-300 font-medium">Classificação Final do Operador:</label>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {['BENIGN', 'KNOWN_GOOD', 'SUSPICIOUS', 'HIGH_RISK', 'UNKNOWN'].map((cls) => (
-                    <button
-                      key={cls}
-                      type="button"
-                      onClick={() => setReviewClass(cls)}
-                      className={`px-3 py-2 rounded border text-xs font-bold font-mono transition-all cursor-pointer ${
-                        reviewClass === cls
-                          ? 'border-purple-400 bg-purple-500/20 text-purple-200 shadow-md'
-                          : 'border-white/10 bg-white/[0.02] text-gray-400 hover:border-white/20 hover:text-white'
-                      }`}
-                    >
-                      {cls}
-                    </button>
-                  ))}
-                </div>
+            <div className="space-y-2">
+              <label className="text-xs text-slate-300 font-medium block">Classificação Final do Operador:</label>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {['BENIGN', 'KNOWN_GOOD', 'SUSPICIOUS', 'HIGH_RISK', 'UNKNOWN'].map((cls) => (
+                  <button
+                    key={cls}
+                    type="button"
+                    onClick={() => setReviewClass(cls)}
+                    className={`px-3 py-2 rounded border text-xs font-bold font-mono transition-all cursor-pointer ${
+                      reviewClass === cls
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                        : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:border-slate-700 hover:text-white'
+                    }`}
+                  >
+                    {cls}
+                  </button>
+                ))}
               </div>
+            </div>
 
-              <div className="space-y-2">
-                <label className="text-xs text-gray-300 font-medium">Justificativa / Motivo da Decisão:</label>
-                <textarea
-                  rows={3}
-                  placeholder="Ex: Falso positivo verificado. Trata-se de script de build interno ou processo autorizado."
-                  value={reviewReason}
-                  onChange={(e) => setReviewReason(e.target.value)}
-                  className="w-full px-3 py-2 bg-black/40 border border-white/10 rounded-md text-xs text-white placeholder-gray-500 outline-none focus:border-purple-400 resize-none font-sans"
-                />
-              </div>
-
-              <div className="flex justify-end gap-3 pt-2">
-                <button
-                  onClick={() => {
-                    setReviewModalEvent(null);
-                    setReviewReason('');
-                  }}
-                  className="px-4 py-2 rounded-md bg-white/[0.05] hover:bg-white/10 text-xs text-gray-300 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  onClick={() => {
-                    submitSentinelReview(
-                      reviewModalEvent.event_id,
-                      reviewClass,
-                      reviewReason || 'Revisão manual concluída pelo operador',
-                      'human_operator'
-                    );
-                    setReviewModalEvent(null);
-                    setReviewReason('');
-                  }}
-                  className="px-4 py-2 rounded-md bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs cursor-pointer transition-all active:scale-98 shadow-md"
-                >
-                  Confirmar Revisão Humana
-                </button>
-              </div>
-            </motion.div>
+            <div className="space-y-1.5">
+              <label className="text-xs text-slate-300 font-medium block">Justificativa / Motivo da Decisão:</label>
+              <textarea
+                rows={3}
+                placeholder="Ex: Falso positivo verificado. Trata-se de script de build interno ou processo autorizado."
+                value={reviewReason}
+                onChange={(e) => setReviewReason(e.target.value)}
+                className="w-full px-3 py-2 bg-[#080c12] border border-slate-800 rounded-md text-xs text-white placeholder-slate-500 outline-none focus:border-sky-400 resize-none font-sans"
+              />
+            </div>
           </div>
         )}
-      </AnimatePresence>
+      </Modal>
     </div>
   );
 };

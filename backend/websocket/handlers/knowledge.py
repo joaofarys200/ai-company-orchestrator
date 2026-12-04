@@ -26,6 +26,19 @@ KNOWLEDGE_HANDLERS = {
     "pause_queue_worker": "pause_queue_worker",
     "resume_queue_worker": "resume_queue_worker",
     "start_improvement_batch": "start_improvement_batch",
+    "obsidian_get_vault_status": "obsidian_get_vault_status",
+    "obsidian_remove_vault": "obsidian_remove_vault",
+    "obsidian_rag_status": "obsidian_rag_status",
+    "obsidian_rag_reindex": "obsidian_rag_reindex",
+    "obsidian_rag_cancel": "obsidian_rag_cancel",
+    "obsidian_rag_search": "obsidian_rag_search",
+}
+
+OBSIDIAN_RAG_HANDLERS = {
+    "obsidian_rag_status": "obsidian_rag_status",
+    "obsidian_rag_reindex": "obsidian_rag_reindex",
+    "obsidian_rag_cancel": "obsidian_rag_cancel",
+    "obsidian_rag_search": "obsidian_rag_search",
 }
 
 
@@ -42,6 +55,9 @@ class KnowledgeWebSocketHandler:
 
     def routes(self) -> dict[str, MessageHandler]:
         return bind_handler_methods(self, KNOWLEDGE_HANDLERS)
+
+    def rag_routes(self) -> dict[str, MessageHandler]:
+        return bind_handler_methods(self, OBSIDIAN_RAG_HANDLERS)
 
     async def get_notes(
         self,
@@ -413,4 +429,156 @@ class KnowledgeWebSocketHandler:
                 "diagnostics": diagnostics,
             },
         )
+
+    async def obsidian_rag_status(
+        self,
+        websocket: Any,
+        message: dict,
+        _session: WebSocketSessionState,
+    ) -> None:
+        from services.obsidian_rag_service import get_obsidian_rag_service
+
+        svc = get_obsidian_rag_service()
+        scan_disk = bool(message.get("scan_disk", True))
+        status = await asyncio.to_thread(svc.get_status, scan_disk=scan_disk)
+        payload: dict[str, Any] = {
+            "type": "obsidian_rag_status_result",
+            "status": status.to_dict(),
+        }
+        if isinstance(message.get("request_id"), str):
+            payload["request_id"] = message["request_id"]
+        await self.connections.send(websocket, payload)
+
+    async def obsidian_rag_reindex(
+        self,
+        websocket: Any,
+        message: dict,
+        _session: WebSocketSessionState,
+    ) -> None:
+        from services.obsidian_rag_service import get_obsidian_rag_service
+
+        svc = get_obsidian_rag_service()
+        force = bool(message.get("force", False))
+        sync_out = await asyncio.to_thread(svc.sync_vault, force=force)
+        payload: dict[str, Any] = {
+            "type": "obsidian_rag_status_result",
+            "status": sync_out["status"],
+            "sync_summary": {
+                "ok": sync_out["ok"],
+                "cancelled": sync_out["cancelled"],
+                "added": sync_out["added"],
+                "updated": sync_out["updated"],
+                "unchanged": sync_out["unchanged"],
+                "deleted": sync_out["deleted"],
+                "skipped_invalid": sync_out["skipped_invalid"],
+                "duration_ms": sync_out["duration_ms"],
+            },
+        }
+        if sync_out.get("error"):
+            payload["error"] = sync_out["error"]
+        if isinstance(message.get("request_id"), str):
+            payload["request_id"] = message["request_id"]
+        await self.connections.send(websocket, payload)
+
+    async def obsidian_rag_cancel(
+        self,
+        websocket: Any,
+        message: dict,
+        _session: WebSocketSessionState,
+    ) -> None:
+        from services.obsidian_rag_service import get_obsidian_rag_service, request_cancel_vault_indexing
+
+        svc = get_obsidian_rag_service()
+        cur = await asyncio.to_thread(svc.get_status, scan_disk=False)
+        cancelled = request_cancel_vault_indexing(cur.vault_key)
+        payload: dict[str, Any] = {
+            "type": "obsidian_rag_status_result",
+            "status": cur.to_dict(),
+            "cancel_requested": cancelled,
+        }
+        if isinstance(message.get("request_id"), str):
+            payload["request_id"] = message["request_id"]
+        await self.connections.send(websocket, payload)
+
+    async def obsidian_rag_search(
+        self,
+        websocket: Any,
+        message: dict,
+        _session: WebSocketSessionState,
+    ) -> None:
+        from services.obsidian_rag_service import get_obsidian_rag_service
+
+        svc = get_obsidian_rag_service()
+        query = str(message.get("query") or "").strip()
+        try:
+            limit = min(max(int(message.get("limit", 8) or 8), 1), 20)
+        except (TypeError, ValueError):
+            limit = 8
+        out = await asyncio.to_thread(
+            svc.search,
+            query,
+            limit=limit,
+            auto_sync=True,
+            min_score=0.05,
+        )
+        payload: dict[str, Any] = {
+            "type": "obsidian_rag_search_result",
+            "query": query,
+            "hits": [h.to_citation_dict() for h in (out.get("hits") or [])],
+            "status": out["status"],
+            "latency_ms": out["latency_ms"],
+        }
+        if isinstance(message.get("request_id"), str):
+            payload["request_id"] = message["request_id"]
+        await self.connections.send(websocket, payload)
+
+    async def obsidian_get_vault_status(
+        self,
+        websocket: Any,
+        message: dict,
+        _session: WebSocketSessionState,
+    ) -> None:
+        from services.obsidian_rag_service import get_obsidian_rag_service
+
+        rag_status = await asyncio.to_thread(
+            get_obsidian_rag_service().get_status,
+            scan_disk=False,
+        )
+        configured = bool(getattr(rag_status, "configured", False))
+        vault_path = getattr(rag_status, "vault_path", None)
+        notes_count = int(getattr(rag_status, "notes_count", 0) or 0)
+        vault_name = getattr(rag_status, "vault_name", None)
+        payload: dict[str, Any] = {
+            "type": "obsidian_vault_status",
+            "status": {
+                "state": "connected" if configured else "unconfigured",
+                "configured": configured,
+                "source": getattr(rag_status, "source", None) or ("sqlite" if configured else "none"),
+                "vault_name": vault_name,
+                "display_location": vault_path,
+                "notes_count": notes_count,
+                "error_code": getattr(rag_status, "error_code", None),
+                "error_message": getattr(rag_status, "error", None),
+            },
+            "notes": [],
+        }
+        if isinstance(message.get("request_id"), str):
+            payload["request_id"] = message["request_id"]
+        await self.connections.send(websocket, payload)
+
+    async def obsidian_remove_vault(
+        self,
+        websocket: Any,
+        message: dict,
+        _session: WebSocketSessionState,
+    ) -> None:
+        # Canonical SQLite writes in `app_settings` are owned exclusively by Rust IPC (`obsidian_remove_vault`).
+        payload: dict[str, Any] = {
+            "type": "error",
+            "code": "VAULT_IPC_REQUIRED",
+            "message": "A desassociação do Obsidian Vault requer o comando nativo Tauri `obsidian_remove_vault`.",
+        }
+        if isinstance(message.get("request_id"), str):
+            payload["request_id"] = message["request_id"]
+        await self.connections.send(websocket, payload)
 

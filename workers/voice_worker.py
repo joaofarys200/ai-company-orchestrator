@@ -1,6 +1,6 @@
-"""JARVIS OS — Voice & Audio Pipeline Worker Role (`voice`).
+"""JARVIS OS — Gemini Live Voice Pipeline Worker Role (`voice`).
 
-Handles local microphone/Whisper voice service activation and lecture audio capture pipelines.
+Handles continuous duplex Gemini Live sessions, voice directives, and ActionBus bridging.
 """
 
 from __future__ import annotations

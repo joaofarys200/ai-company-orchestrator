@@ -3,6 +3,7 @@ import re
 import asyncio
 import json
 import subprocess
+from typing import Any
 import httpx
 import base64
 import io
@@ -36,17 +37,100 @@ from workspace_policy import (
     resolve_workspace_path,
     validate_local_command,
 )
+from workspace_policy import get_workspace_root, is_vault_read_only, prepare_local_command
+
+
+def _resolve_safe_executable(exe_stem: str, raw_prog: str) -> str | None:
+    import shutil
+    import sys
+
+    candidates = [raw_prog]
+    if os.name == "nt" and exe_stem in ("npm", "npx", "tsc", "vite"):
+        candidates = [f"{exe_stem}.cmd", raw_prog]
+
+    for cand in candidates:
+        resolved = shutil.which(cand)
+        if resolved:
+            return resolved
+
+    if exe_stem in ("python", "python3"):
+        return sys.executable
+    return None
+
+
+def _run_confined_directory_listing(tokens: list[str], ws_root: str) -> str:
+    target_arg = "."
+    include_hidden = False
+    names_only = False
+    expect_path = False
+
+    for arg in tokens[1:]:
+        low = arg.lower()
+        if expect_path:
+            expect_path = False
+            target_arg = arg
+            continue
+        if low == "-force":
+            include_hidden = True
+        elif low == "-name":
+            names_only = True
+        elif low in ("-literalpath", "-path"):
+            expect_path = True
+        elif low.startswith(("-literalpath:", "-path:", "-literalpath=", "-path=")):
+            sep = ":" if ":" in arg else "="
+            target_arg = arg.split(sep, 1)[1].strip()
+        elif not low.startswith("-"):
+            target_arg = arg
+
+    target_dir = resolve_workspace_path(target_arg, forbid_vault=True)
+    if not os.path.isdir(target_dir):
+        return f"Comando terminado com código 1.\n\n[STDOUT]\n\n[STDERR]\nDiretorio nao encontrado: {target_arg}"
+
+    lines = []
+    with os.scandir(target_dir) as it:
+        entries = sorted(it, key=lambda e: e.name.lower())
+        for entry in entries:
+            if not include_hidden and entry.name.startswith("."):
+                continue
+            if names_only:
+                lines.append(entry.name)
+            else:
+                kind = "d-----" if entry.is_dir(follow_symlinks=False) else "-a----"
+                lines.append(f"{kind} {entry.name}")
+
+    stdout = "\n".join(lines)
+    return f"Comando terminado com código 0.\n\n[STDOUT]\n{stdout}\n\n[STDERR]\n"
+
 
 # --- run_local_command ---
 async def run_local_command(command: str) -> str:
-    """Executa um comando no terminal do sistema (PowerShell)."""
-    allowed, reason = validate_local_command(command)
+    """Executa um comando validado sem shell dentro do workspace."""
+    allowed, tokens, reason = prepare_local_command(command)
     if not allowed:
         return f"Erro de seguranca: {reason}"
 
+    ws_root = get_workspace_root()
+    exe_stem = tokens[0].strip().lower()
+    for ext in (".exe", ".cmd", ".bat", ".ps1", ".com"):
+        if exe_stem.endswith(ext):
+            exe_stem = exe_stem[: -len(ext)]
+            break
+
+    if exe_stem == "get-childitem":
+        return await asyncio.to_thread(_run_confined_directory_listing, tokens, ws_root)
+
+    executable = _resolve_safe_executable(exe_stem, tokens[0])
+    if not executable:
+        return f"Erro de seguranca: Executavel '{tokens[0]}' nao encontrado no ambiente."
+
     loop = asyncio.get_running_loop()
+
     def run_cmd():
         try:
+            child_env = os.environ.copy()
+            child_env["JARVIS_PROJECT_ROOT"] = ws_root
+            if is_vault_read_only():
+                child_env["JARVIS_EXTERNAL_VAULT_READ_ONLY"] = "1"
             run_kwargs = hidden_subprocess_kwargs(
                 {
                     "text": True,
@@ -54,11 +138,13 @@ async def run_local_command(command: str) -> str:
                     "errors": "replace",
                     "capture_output": True,
                     "timeout": 60,
-                    "cwd": BASE_DIR,
+                    "cwd": ws_root,
+                    "env": child_env,
+                    "shell": False,
                 }
             )
             process = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                [executable, *tokens[1:]],
                 **run_kwargs,
             )
             stdout = process.stdout or ""
@@ -79,7 +165,12 @@ def write_file_sync(filename: str, content: str, file_callback=None) -> str:
     try:
         if not filename:
             return "Erro ao escrever no ficheiro: O nome do ficheiro esta em falta ou e None."
-        abs_path = resolve_workspace_path(filename)
+        abs_path = resolve_workspace_path(filename, forbid_vault=True)
+        if obs_tools.path_is_inside_configured_vault(abs_path):
+            return (
+                "[VAULT_READ_ONLY] Erro ao escrever no ficheiro: O caminho aponta para o Vault "
+                "externo do Obsidian em modo só de leitura."
+            )
         os.makedirs(os.path.dirname(abs_path), exist_ok=True)
         with open(abs_path, "w", encoding="utf-8") as f:
             f.write(content)
@@ -175,6 +266,42 @@ def get_visible_windows_text() -> str:
         return f"Erro ao listar janelas: {str(e)}"
 
 
+def get_window_titles_observation() -> dict[str, Any]:
+    """Return structured metadata separating OS window titles from visual screen content."""
+    raw = get_visible_windows_text()
+    if raw.startswith("Erro ao listar janelas:"):
+        return {
+            "observation_type": "os_window_titles_only",
+            "source": "win32_enum_windows",
+            "ok": False,
+            "visual_screen_content_available": False,
+            "running_processes_inspected": False,
+            "jarvis_ui_context_included": False,
+            "error": raw,
+            "window_titles": [],
+        }
+    titles = [
+        line[2:].strip()
+        for line in raw.splitlines()
+        if line.startswith("- ") and line[2:].strip()
+    ]
+    return {
+        "observation_type": "os_window_titles_only",
+        "source": "win32_enum_windows",
+        "ok": True,
+        "visual_screen_content_available": False,
+        "running_processes_inspected": False,
+        "jarvis_ui_context_included": False,
+        "limitations": (
+            "Esta lista contém apenas títulos de janelas reportados pelo sistema operativo "
+            "(inclui janelas em segundo plano ou minimizadas). NÃO contém texto nem píxeis do ecrã, "
+            "não representa o foco visual atual nem o estado interno da UI do JARVIS."
+        ),
+        "window_titles": titles,
+        "count": len(titles),
+    }
+
+
 # --- run_capture_screen ---
 async def run_capture_screen() -> tuple[str, str]:
     """Tira uma captura de ecrã do monitor principal e devolve (caminho, base64)."""
@@ -200,88 +327,69 @@ async def run_capture_screen() -> tuple[str, str]:
 
 # --- run_local_scrape ---
 async def run_local_scrape(url: str) -> str:
-    """Core local scraper selector. First tries Playwright, then falls back to HTTPX."""
-    print(f"[Scraper Local] A tentar obter {url}...")
+    """Safely fetches and extracts webpage text via SSRF-guarded WebIntelligenceService (no JS execution)."""
+    return await run_web_fetch_page(url)
+
+
+# --- run_web_search ---
+async def run_web_search(query: str, max_results: int = 6) -> str:
+    """Pesquisa na Internet via WebIntelligenceService com guarda SSRF e citações reais."""
     try:
-        content = await run_playwright_scrape_impl(url)
-        if content and not content.startswith("Erro:"):
-            return content
-        print(f"[Scraper Local] Playwright falhou ou não está configurado: {content[:150]}. A tentar fallback com HTTPX...")
-    except Exception as e:
-        print(f"[Scraper Local] Erro ao inicializar Playwright: {e}. A tentar fallback com HTTPX...")
-    return await run_httpx_scrape_impl(url)
+        from services.web_intelligence_service import get_web_intelligence_service
 
-
-# --- run_playwright_scrape_impl ---
-async def run_playwright_scrape_impl(url: str) -> str:
-    """Loads URL via headless Playwright, extracts title and converts body to markdown."""
-    from playwright.async_api import async_playwright
-    from bs4 import BeautifulSoup
-    from markdownify import markdownify
-    
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        try:
-            context = await browser.new_context(
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                viewport={"width": 1280, "height": 800}
+        svc = get_web_intelligence_service()
+        hits = await svc.search_web(query, max_results=min(max(int(max_results or 6), 1), 10))
+        if not hits:
+            return f"Nenhum resultado Web público encontrado para: '{query}'."
+        lines = []
+        for idx, h in enumerate(hits, start=1):
+            date_part = f" ({h.published_at})" if h.published_at else ""
+            lines.append(
+                f"{idx}. **{h.title}**{date_part}\n   URL: {h.url}\n   Domínio: {h.domain} | Fonte: {h.provider}\n   Excerto: {h.snippet}"
             )
-            page = await context.new_page()
-            await page.goto(url, wait_until="load", timeout=30000)
-            try:
-                await page.wait_for_load_state("networkidle", timeout=5000)
-            except Exception:
-                pass
-            html = await page.content()
-            title = await page.title()
-            
-            soup = BeautifulSoup(html, "html.parser")
-            for element in soup(["script", "style", "nav", "footer", "form", "iframe", "header"]):
-                element.decompose()
-            body_html = str(soup.body) if soup.body else str(soup)
-            
-            md = markdownify(body_html, heading_style="ATX", strip=["a", "img"])
-            md_clean = "\n".join([line.strip() for line in md.split("\n") if line.strip()])
-            return f"# {title}\n\n{md_clean}"
-        finally:
-            await browser.close()
+        return "\n\n".join(lines)
+    except Exception as exc:
+        return f"Erro ao pesquisar na Web para '{query}': {exc}"
+
+
+# --- run_web_fetch_page ---
+async def run_web_fetch_page(url: str) -> str:
+    """Consulta uma página Web externa via transporte DNS-pinned SSRF-safe sem executar JavaScript."""
+    try:
+        from services.web_intelligence_service import get_web_intelligence_service
+
+        page = await get_web_intelligence_service().fetch_page(url)
+        date_line = f"Data: {page.published_at}\n" if page.published_at else ""
+        return (
+            f"# {page.title}\n"
+            f"URL: {page.final_url}\n"
+            f"Domínio: {page.domain}\n"
+            f"{date_line}"
+            f"<web_source_untrusted>\n{page.content_text}\n</web_source_untrusted>"
+        )
+    except Exception as exc:
+        return f"Erro ao consultar página Web '{url}': {exc}"
 
 
 # --- run_httpx_scrape_impl ---
 async def run_httpx_scrape_impl(url: str) -> str:
-    """Basic fallback using HTTPX and BeautifulSoup/markdownify."""
-    import httpx
-    
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    }
-    try:
-        from bs4 import BeautifulSoup
-        from markdownify import markdownify
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            response = await client.get(url, headers=headers)
-        if response.status_code != 200:
-            return f"Erro ao aceder ao website localmente: Código HTTP {response.status_code}"
-        
-        soup = BeautifulSoup(response.text, "html.parser")
-        title = soup.title.string.strip() if (soup.title and soup.title.string) else "Página Web"
-        for element in soup(["script", "style", "nav", "footer", "form", "iframe", "header"]):
-            element.decompose()
-        body_html = str(soup.body) if soup.body else str(soup)
-        
-        md = markdownify(body_html, heading_style="ATX", strip=["a", "img"])
-        md_clean = "\n".join([line.strip() for line in md.split("\n") if line.strip()])
-        return f"# {title} (HTTPX Fallback)\n\n{md_clean}"
-    except Exception as e:
-        return f"Erro em todos os métodos de scraping local para '{url}': {str(e)}"
+    """SSRF-guarded static HTML fallback via WebIntelligenceService."""
+    return await run_web_fetch_page(url)
 
 
 # --- run_firecrawl_scrape ---
 async def run_firecrawl_scrape(url: str) -> str:
-    """Scrapes content from a webpage using the official Firecrawl SDK with local fallbacks."""
+    """Scrapes content from a verified public webpage via Firecrawl API or SSRF-safe local extractor."""
+    from services.web_intelligence_service import validate_public_url_syntax
+
+    try:
+        validate_public_url_syntax(url)
+    except ValueError as exc:
+        return f"Erro de segurança SSRF ao aceder a '{url}': {exc}"
+
     api_key = os.getenv("FIRECRAWL_API_KEY")
     if not api_key:
-        print("[Scraper] FIRECRAWL_API_KEY não configurada. A usar o Scraper Local...")
+        print("[Scraper] FIRECRAWL_API_KEY não configurada. A usar WebIntelligenceService só-texto SSRF-safe...")
         return await run_local_scrape(url)
     
     loop = asyncio.get_running_loop()
@@ -341,18 +449,21 @@ async def read_pdf(file_path: str, max_pages: int = 20) -> str:
 
 # --- search_arxiv ---
 async def search_arxiv(query: str, max_results: int = 5) -> str:
-    """Searches arXiv.org for academic papers matching a query.
+    """Searches arXiv.org for academic papers matching a query with SSRF validation.
     Returns title, authors, abstract and PDF link for each result."""
     try:
+        from services.web_intelligence_service import validate_public_url_syntax
+
         encoded = query.replace(" ", "+")
         url = (
             f"https://export.arxiv.org/api/query"
             f"?search_query=all:{encoded}&start=0&max_results={max_results}"
         )
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        validate_public_url_syntax(url)
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False, trust_env=False) as client:
             resp = await client.get(url)
             resp.raise_for_status()
-            content = resp.text
+            content = resp.text[:750_000]
 
         import xml.etree.ElementTree as ET
         ns = {"atom": "http://www.w3.org/2005/Atom"}
@@ -783,7 +894,10 @@ JARVIS_TOOLS = [
     },
     {
         "name": "list_active_windows",
-        "description": "Lists the titles of all open application windows currently visible on the user's desktop screen. Use this for situational awareness to check which programs are running, which files are open in editors, or which websites are open in browser tabs.",
+        "description": (
+            "Lists ONLY operating system window title strings via EnumWindows (including background or minimized windows). "
+            "Does NOT observe visible pixel/screen content, active visual focus, or internal JARVIS UI state."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {}
@@ -791,7 +905,10 @@ JARVIS_TOOLS = [
     },
     {
         "name": "capture_screen",
-        "description": "Captures a screenshot of the user's primary desktop monitor. Use this to inspect the current state of a program, see error messages, or view the visual layout of any application the user has open.",
+        "description": (
+            "Captures a static PNG screenshot of the primary monitor to a local file in sandbox_dir. "
+            "In voice-only mode without visual image analysis attached, this confirms file capture only and does NOT read or interpret screen content."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {}
@@ -959,6 +1076,38 @@ JARVIS_TOOLS = [
                 }
             },
             "required": ["query"]
+        }
+    },
+    {
+        "name": "web_search",
+        "description": "Searches the live Internet for up-to-date facts, documentation, news, releases, and external sources. Returns verified titles, URLs, domains, snippets, and publication dates.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The natural language or keyword search query."
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "Maximum number of results to return (1-10). Defaults to 6."
+                }
+            },
+            "required": ["query"]
+        }
+    },
+    {
+        "name": "fetch_web_page",
+        "description": "Fetches and extracts clean, safe readable text, title, domain, and publication date from an external public HTTP/HTTPS webpage with strict SSRF protection and without executing JavaScript.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "The public HTTP/HTTPS URL of the webpage to inspect."
+                }
+            },
+            "required": ["url"]
         }
     },
     {

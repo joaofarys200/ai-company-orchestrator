@@ -282,7 +282,7 @@ export const RuntimeContractDiscoveryPanel: React.FC<RuntimeContractDiscoveryPan
       {/* EPISTEMIC INVARIANT BANNER */}
       <div
         data-testid="runtime-evidence-explanation"
-        className="rounded-xl border border-cyan-500/30 bg-gradient-to-r from-cyan-950/40 via-[#0a1922] to-blue-950/40 p-5 backdrop-blur-md shadow-lg"
+        className="rounded-xl border border-cyan-500/30 bg-gradient-to-r from-cyan-950/50 via-[#0a1922] to-blue-950/50 p-5 shadow-lg"
       >
         <div className="flex items-start gap-4">
           <div className="rounded-lg bg-cyan-500/20 p-2 text-cyan-300">

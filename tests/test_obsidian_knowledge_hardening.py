@@ -428,3 +428,64 @@ def test_real_qwen_or_fallback_batch_execution(disposable_vault):
     assert len(results) > 0
     proposal = results[0]
     assert "proposal_id" in proposal or "status" in proposal
+
+
+def test_external_vault_readonly_blocks_python_obsidian_and_study_exports(tmp_path):
+    """When SQLite obsidian.vault_path or JARVIS_EXTERNAL_VAULT_READ_ONLY is set, Python Vault writers refuse mutation."""
+    import asyncio
+    import hashlib
+    import sqlite3
+    from agents import obsidian_tools, tools as agent_tools
+    from services.study_service import StudyService
+
+    ext_vault = tmp_path / "ExternalUserVault"
+    ext_vault.mkdir(parents=True)
+    orig_note = ext_vault / "Original.md"
+    orig_note.write_text("# Original\nIntact", encoding="utf-8")
+    orig_hash = hashlib.sha256(orig_note.read_bytes()).hexdigest()
+    orig_mtime = orig_note.stat().st_mtime_ns
+
+    app_root = tmp_path / "AppRoot"
+    app_root.mkdir(parents=True)
+    db_path = app_root / "database.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
+        ("obsidian.vault_path", str(ext_vault), "2026-11-21T00:00:00Z"),
+    )
+    conn.commit()
+    conn.close()
+
+    prev_db = os.environ.get("JARVIS_CANONICAL_DB_PATH")
+    prev_ro = os.environ.get("JARVIS_EXTERNAL_VAULT_READ_ONLY")
+    prev_vp = os.environ.get("OBSIDIAN_VAULT_PATH")
+    try:
+        os.environ["JARVIS_CANONICAL_DB_PATH"] = str(db_path)
+        os.environ.pop("JARVIS_EXTERNAL_VAULT_READ_ONLY", None)
+        os.environ["OBSIDIAN_VAULT_PATH"] = str(ext_vault)
+
+        res = asyncio.run(obsidian_tools.run_obsidian_write_note("Blocked.md", "new content"))
+        assert "VAULT_READ_ONLY" in res
+        assert not (ext_vault / "Blocked.md").exists()
+
+        svc = StudyService(workspace_root=str(app_root), storage_dir=str(app_root / "study"), vault_root=str(ext_vault))
+        with pytest.raises(PermissionError, match="VAULT_READ_ONLY"):
+            svc.save_to_knowledge_vault(title="Injected Study", content="# Study")
+
+        assert not obsidian_tools.path_is_inside_configured_vault(str(app_root / "workspace" / "ok.py"))
+        assert obsidian_tools.path_is_inside_configured_vault(str(ext_vault / "Original.md"))
+
+        assert hashlib.sha256(orig_note.read_bytes()).hexdigest() == orig_hash
+        assert orig_note.stat().st_mtime_ns == orig_mtime
+    finally:
+        for k, v in [
+            ("JARVIS_CANONICAL_DB_PATH", prev_db),
+            ("JARVIS_EXTERNAL_VAULT_READ_ONLY", prev_ro),
+            ("OBSIDIAN_VAULT_PATH", prev_vp),
+        ]:
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        assert agent_tools is not None

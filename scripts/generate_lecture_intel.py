@@ -299,8 +299,10 @@ TRANSCRIÇÃO:
     for act in c_notes.get('action_items', []):
         cornell_md += f"- [ ] {act}\n"
 
-    OBSIDIAN_DIR.mkdir(parents=True, exist_ok=True)
+    from workspace_policy import ensure_path_outside_readonly_vault
     cornell_file = OBSIDIAN_DIR / "2026-10-03 - Predicting the Performance of Online Consumer Reviews - Notas Cornell.md"
+    ensure_path_outside_readonly_vault(cornell_file)
+    OBSIDIAN_DIR.mkdir(parents=True, exist_ok=True)
     with open(cornell_file, "w", encoding="utf-8") as f:
         f.write(cornell_md)
     print(f"[SUCESSO] Notas Cornell gravadas no Obsidian: {cornell_file}")

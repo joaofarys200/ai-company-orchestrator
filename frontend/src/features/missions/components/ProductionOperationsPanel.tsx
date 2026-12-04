@@ -1,62 +1,76 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
-  HeartPulse,
-  Gauge,
   AlertOctagon,
-  Flame,
-  Search,
-  Wrench,
-  RotateCcw,
-  CheckCheck,
-  UserCheck,
   BookOpen,
-  Repeat,
+  HeartPulse,
+  RefreshCw,
   Terminal,
-  CloudOff,
-  Play
 } from 'lucide-react';
+import { useAppSession } from '../../../context/AppSessionContext';
+import { usePermissionStore } from '../../permissions/PermissionStore';
+import { useOperationSyncStore } from '../../sync/operationSyncStore';
+import { deriveRuntimeDiagnosticsSummary } from './runtimeDiagnosticsHelper';
 
 interface ProductionOperationsPanelProps {
   missionId?: string;
 }
 
-export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps> = ({
-  missionId = 'mission_f71_ops',
-}) => {
-  const [activeSubtab, setActiveSubtab] = useState<string>('runtime');
-  const [operationalState, setOperationalState] = useState<string>('DEGRADED');
-  const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
+type ProdOpsSubtab = 'runtime' | 'health' | 'action_bus' | 'sre_status';
 
-  const subtabs = [
-    { id: 'runtime', label: '01. Runtime', icon: Activity, elementId: 'prod-ops-tab-runtime' },
-    { id: 'health', label: '02. Health', icon: HeartPulse, elementId: 'prod-ops-tab-health' },
-    { id: 'slo', label: '03. SLO / SLI', icon: Gauge, elementId: 'prod-ops-tab-slo' },
-    { id: 'incidents', label: '04. Incidents', icon: AlertOctagon, elementId: 'prod-ops-tab-incidents' },
-    { id: 'severity', label: '05. Severity', icon: Flame, elementId: 'prod-ops-tab-severity' },
-    { id: 'diagnosis', label: '06. Diagnosis', icon: Search, elementId: 'prod-ops-tab-diagnosis' },
-    { id: 'recovery', label: '07. Recovery', icon: Wrench, elementId: 'prod-ops-tab-recovery' },
-    { id: 'rollback', label: '08. Rollback', icon: RotateCcw, elementId: 'prod-ops-tab-rollback' },
-    { id: 'verification', label: '09. Verification', icon: CheckCheck, elementId: 'prod-ops-tab-verification' },
-    { id: 'escalations', label: '10. Escalations', icon: UserCheck, elementId: 'prod-ops-tab-escalations' },
-    { id: 'ledger', label: '11. Operations Ledger', icon: BookOpen, elementId: 'prod-ops-tab-ledger' },
-    { id: 'replay', label: '12. Replay', icon: Repeat, elementId: 'prod-ops-tab-replay' },
-    { id: 'local_runtime', label: '13. Local Runtime', icon: Terminal, elementId: 'prod-ops-tab-local-runtime' },
-    { id: 'infrastructure', label: '14. Infrastructure', icon: CloudOff, elementId: 'prod-ops-tab-infrastructure' },
+export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps> = ({
+  missionId = 'active_runtime',
+}) => {
+  const {
+    isConnected,
+    runtimeWorkerHealth,
+    runtimePing,
+    runtimeDiagnosticsUpdatedAt,
+    runtimeDiagnosticsError,
+    isRefreshingRuntimeDiagnostics,
+    refreshRuntimeDiagnostics,
+    actionOperations,
+    orchestrationRuns,
+    computerContext,
+  } = useAppSession();
+  const syncState = useOperationSyncStore();
+  const { pendingRequests } = usePermissionStore();
+
+  const [activeSubtab, setActiveSubtab] = useState<ProdOpsSubtab>('runtime');
+
+  useEffect(() => {
+    void refreshRuntimeDiagnostics();
+  }, [refreshRuntimeDiagnostics]);
+
+  const summary = deriveRuntimeDiagnosticsSummary({
+    isConnected,
+    connectionStatus: syncState.connectionStatus,
+    workerHealth: runtimeWorkerHealth,
+    runtimePing,
+    diagnosticsUpdatedAt: runtimeDiagnosticsUpdatedAt,
+    diagnosticsError: runtimeDiagnosticsError,
+    actionOperations,
+    orchestrationRuns,
+    computerContext,
+    syncMetrics: syncState.metrics,
+    pendingPermissionsCount: pendingRequests.length,
+  });
+
+  const subtabs: Array<{ id: ProdOpsSubtab; label: string; icon: React.ComponentType<{ className?: string }>; elementId: string }> = [
+    { id: 'runtime', label: '01. Workers & Runtime', icon: Activity, elementId: 'prod-ops-tab-runtime' },
+    { id: 'health', label: '02. Healthchecks Reais', icon: HeartPulse, elementId: 'prod-ops-tab-health' },
+    { id: 'action_bus', label: '03. ActionBus & Runs', icon: Terminal, elementId: 'prod-ops-tab-action-bus' },
+    { id: 'sre_status', label: '04. SLO / Ledger', icon: BookOpen, elementId: 'prod-ops-tab-sre-status' },
   ];
 
-  const handleEvaluate = () => {
-    setIsEvaluating(true);
-    setTimeout(() => {
-      setIsEvaluating(false);
-      setOperationalState('RECOVERED');
-    }, 600);
+  const handleRefresh = () => {
+    void refreshRuntimeDiagnostics();
   };
 
   return (
     <div className="flex flex-col h-full bg-slate-950 text-slate-100 rounded-lg overflow-hidden border border-slate-800 shadow-2xl">
-      {/* Top Banner Header */}
-      <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-900/80 backdrop-blur">
+      {/* Header */}
+      <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-[#0b111a]">
         <div className="flex items-center space-x-3">
           <div className="p-2 bg-indigo-500/20 text-indigo-400 rounded-md border border-indigo-500/30">
             <Activity className="w-5 h-5" />
@@ -64,48 +78,48 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
           <div>
             <div className="flex items-center space-x-2">
               <h2 className="text-lg font-bold text-white tracking-wide">
-                Fase 71: Autonomous Production Operations & Incident Governance
+                Telemetria Real de Operações &amp; Workers
               </h2>
               <span className="text-xs px-2 py-0.5 rounded-full font-mono bg-indigo-500/10 text-indigo-400 border border-indigo-500/30">
-                PROD-GOV
+                TAURI IPC
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5 font-mono">
-              Mission Scope: {missionId} | Decision: CONTINUE / RECOVER / ROLLBACK / ESCALATE
+              Missão: {missionId} | Última leitura: {summary.lastCheckLabel}
             </p>
           </div>
         </div>
 
-        {/* Right Status Badge */}
         <div className="flex items-center space-x-4">
           <div className="flex flex-col items-end font-mono">
-            <span className="text-[10px] text-slate-400 uppercase tracking-wider">Operational State</span>
+            <span className="text-[10px] text-slate-400 uppercase tracking-wider">Estado Observado</span>
             <span
               id="prod-ops-state-badge"
               className={`text-xs font-bold px-2.5 py-1 rounded border mt-0.5 ${
-                operationalState === 'HEALTHY' || operationalState === 'RECOVERED'
+                summary.operationalState === 'HEALTHY'
                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                  : operationalState === 'DEGRADED' || operationalState === 'INCIDENT_DETECTED'
+                  : summary.operationalState === 'DEGRADED'
                   ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                   : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
               }`}
             >
-              {operationalState}
+              {summary.operationalState}
             </span>
           </div>
           <button
             id="prod-ops-btn-evaluate"
-            onClick={handleEvaluate}
-            disabled={isEvaluating}
-            className="flex items-center space-x-2 px-3.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white text-xs font-semibold shadow transition disabled:opacity-50"
+            type="button"
+            onClick={handleRefresh}
+            disabled={isRefreshingRuntimeDiagnostics}
+            className="flex items-center space-x-2 px-3.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white text-xs font-semibold shadow transition disabled:opacity-50 cursor-pointer"
           >
-            <Play className={`w-3.5 h-3.5 ${isEvaluating ? 'animate-spin' : ''}`} />
-            <span>{isEvaluating ? 'Diagnosing...' : 'Run Governance Loop'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingRuntimeDiagnostics ? 'animate-spin' : ''}`} />
+            <span>{isRefreshingRuntimeDiagnostics ? 'A consultar IPC...' : 'Atualizar Telemetria'}</span>
           </button>
         </div>
       </div>
 
-      {/* Main Subtab Navigation Bar */}
+      {/* Navigation */}
       <div className="flex items-center px-4 py-2 border-b border-slate-800 bg-slate-900/40 overflow-x-auto space-x-1 scrollbar-none">
         {subtabs.map((tab) => {
           const Icon = tab.icon;
@@ -114,8 +128,9 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
             <button
               key={tab.id}
               id={tab.elementId}
+              type="button"
               onClick={() => setActiveSubtab(tab.id)}
-              className={`flex items-center space-x-2 px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap transition-all ${
+              className={`flex items-center space-x-2 px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                 isActive
                   ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
@@ -128,71 +143,108 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
         })}
       </div>
 
-      {/* Subtab Content Area */}
+      {/* Content */}
       <div className="flex-1 p-6 overflow-y-auto bg-slate-950/60">
-        {/* 01. RUNTIME */}
         {activeSubtab === 'runtime' && (
           <div id="prod-ops-view-runtime" className="space-y-6">
-            <div className="grid grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800">
-                <span className="text-xs text-slate-400 font-mono">Process Uptime</span>
-                <p className="text-xl font-bold text-white mt-1">99.8%</p>
-                <span className="text-[10px] text-emerald-400">PID: 14820 (Local Runtime)</span>
+                <span className="text-xs text-slate-400 font-mono">Workers Ativos</span>
+                <p className="text-xl font-bold text-white mt-1">
+                  {runtimeWorkerHealth !== null ? `${summary.runningWorkersCount} / ${summary.workers.length || 4}` : 'UNAVAILABLE'}
+                </p>
+                <span className="text-[10px] text-slate-400 font-mono">
+                  Roles esperados: ai, study, mission, voice
+                </span>
               </div>
               <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800">
-                <span className="text-xs text-slate-400 font-mono">p95 Latency</span>
-                <p className="text-xl font-bold text-amber-300 mt-1">118.4 ms</p>
-                <span className="text-[10px] text-amber-400">Target: &lt;= 150 ms (SLO PASS)</span>
+                <span className="text-xs text-slate-400 font-mono">Tauri Core Ping</span>
+                <p className="text-xl font-bold text-cyan-300 mt-1">
+                  {runtimePing ? runtimePing.runtime : 'UNAVAILABLE'}
+                </p>
+                <span className="text-[10px] text-slate-400 font-mono">
+                  {runtimePing ? `ok=${String(runtimePing.ok)}` : 'Sem resposta system_ping'}
+                </span>
               </div>
               <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800">
-                <span className="text-xs text-slate-400 font-mono">Error Rate</span>
-                <p className="text-xl font-bold text-emerald-400 mt-1">0.12%</p>
-                <span className="text-[10px] text-emerald-400">Target: &lt;= 1.0%</span>
+                <span className="text-xs text-slate-400 font-mono">Falhas ActionBus</span>
+                <p className={`text-xl font-bold mt-1 ${summary.failedActionsCount > 0 ? 'text-rose-400' : 'text-slate-200'}`}>
+                  {summary.failedActionsCount}
+                </p>
+                <span className="text-[10px] text-slate-400 font-mono">
+                  Ativas: {summary.activeActionsCount}
+                </span>
               </div>
               <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800">
-                <span className="text-xs text-slate-400 font-mono">Restarts (10m)</span>
-                <p className="text-xl font-bold text-white mt-1">0</p>
-                <span className="text-[10px] text-slate-400">Loop threshold: &gt;= 3</span>
+                <span className="text-xs text-slate-400 font-mono">Restarts Acumulados</span>
+                <p className="text-xl font-bold text-white mt-1">
+                  {runtimeWorkerHealth !== null ? summary.totalWorkerRestarts : 'UNAVAILABLE'}
+                </p>
+                <span className="text-[10px] text-slate-400 font-mono">Fonte: Rust WorkerSupervisor</span>
               </div>
             </div>
 
-            <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800 space-y-3">
-              <h3 className="text-sm font-bold text-slate-200">Normalized Runtime Observations</h3>
-              <div className="p-3 bg-slate-950 rounded border border-slate-800 font-mono text-xs text-slate-300 space-y-1">
-                <p><span className="text-indigo-400">provenance:</span> REAL_RUNTIME_OBSERVATION</p>
-                <p><span className="text-indigo-400">status:</span> OBSERVED (Epistemic guard: no auto-promotion of INFERRED)</p>
-                <p><span className="text-indigo-400">service_id:</span> jarvis-runtime-node</p>
-                <p><span className="text-indigo-400">environment:</span> LOCAL_RUNTIME (Target: DEPLOYMENT_NOT_AVAILABLE)</p>
+            {runtimeWorkerHealth === null || runtimeWorkerHealth.length === 0 ? (
+              <div className="p-4 rounded-lg bg-slate-900/70 border border-amber-500/30 font-mono text-xs text-amber-200 space-y-1">
+                <div className="font-bold">STATUS: UNAVAILABLE</div>
+                <p>
+                  {runtimeDiagnosticsError ||
+                    'Nenhum snapshot real recebido de `get_worker_health`. Nenhuma métrica sintética foi gerada.'}
+                </p>
               </div>
-            </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {runtimeWorkerHealth.map((w) => (
+                  <div key={w.role} className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-2 font-mono text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-white uppercase">worker:{w.role}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                          w.running
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                        }`}
+                      >
+                        {w.running ? w.health.toUpperCase() : 'STOPPED'}
+                      </span>
+                    </div>
+                    <div className="text-slate-300 grid grid-cols-2 gap-1 text-[11px]">
+                      <span>PID: {w.pid ?? 'none'}</span>
+                      <span>RSS: {w.rss_memory_mb.toFixed(1)} MB</span>
+                      <span>Active Tasks: {w.active_tasks}</span>
+                      <span>Restarts: {w.restart_count}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      Capabilities: {w.capabilities.length > 0 ? w.capabilities.join(', ') : 'none'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
-        {/* 02. HEALTH */}
         {activeSubtab === 'health' && (
           <div id="prod-ops-view-health" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Tri-State Healthchecks (8-Point Suite)</h3>
-            <div className="grid grid-cols-2 gap-3">
-              {[
-                { name: 'process_alive', status: 'HEALTHY', details: 'Monitored subprocess PID 14820 active.' },
-                { name: 'http_reachable', status: 'HEALTHY', details: 'Endpoint GET /health returned HTTP 200.' },
-                { name: 'response_schema', status: 'HEALTHY', details: 'Payload matched JSON contract schema.' },
-                { name: 'dependency_availability', status: 'HEALTHY', details: 'SQLite & Cache nodes operational.' },
-                { name: 'websocket_availability', status: 'HEALTHY', details: 'WebSocket channel connected at 127.0.0.1:8000.' },
-                { name: 'database_connectivity', status: 'HEALTHY', details: 'WAL checkpoint verified.' },
-                { name: 'frontend_reachability', status: 'HEALTHY', details: 'Vite dev server responding at port 5173.' },
-                { name: 'telemetry_stream', status: 'UNKNOWN', details: 'External OpenTelemetry collector unconfigured. Retained as UNKNOWN.' },
-              ].map((c) => (
-                <div key={c.name} className="p-3.5 rounded-lg bg-slate-900/80 border border-slate-800 flex items-start justify-between">
+            <h3 className="text-sm font-bold text-slate-200">
+              Healthchecks Tri-State Observados (Tauri IPC &amp; Worker Pool)
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {summary.checks.map((c) => (
+                <div key={c.name} className="p-3.5 rounded-lg bg-slate-900/80 border border-slate-800 flex items-start justify-between gap-3">
                   <div>
                     <span className="font-mono text-xs font-semibold text-white">{c.name}</span>
-                    <p className="text-[11px] text-slate-400 mt-1">{c.details}</p>
+                    <p className="text-[11px] text-slate-400 mt-1 font-mono break-all">{c.details}</p>
                   </div>
-                  <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
-                    c.status === 'HEALTHY' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
-                    c.status === 'UNHEALTHY' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
-                    'bg-slate-700/50 text-slate-300 border-slate-600'
-                  }`}>
+                  <span
+                    className={`shrink-0 text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                      c.status === 'HEALTHY'
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : c.status === 'UNHEALTHY'
+                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                        : 'bg-slate-700/50 text-slate-300 border-slate-600'
+                    }`}
+                  >
                     {c.status}
                   </span>
                 </div>
@@ -201,244 +253,50 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
           </div>
         )}
 
-        {/* 03. SLO */}
-        {activeSubtab === 'slo' && (
-          <div id="prod-ops-view-slo" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Service Level Objective (SLO) Evaluations</h3>
-            <div className="space-y-3">
-              {[
-                { metric: 'availability', threshold: '>= 99.0%', observed: '99.85%', status: 'PASS', window: '300s' },
-                { metric: 'error_rate', threshold: '<= 1.0%', observed: '0.12%', status: 'PASS', window: '300s' },
-                { metric: 'latency_p95_ms', threshold: '<= 150.0 ms', observed: '118.4 ms', status: 'PASS', window: '300s' },
-                { metric: 'restart_rate', threshold: '<= 1 in window', observed: '0', status: 'PASS', window: '600s' },
-                { metric: 'dependency_health_ratio', threshold: '>= 100%', observed: '100%', status: 'PASS', window: '300s' },
-              ].map((s) => (
-                <div key={s.metric} className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 flex items-center justify-between">
-                  <div>
-                    <span className="font-mono text-xs font-bold text-white">{s.metric}</span>
-                    <p className="text-xs text-slate-400 mt-0.5">Target: {s.threshold} | Window: {s.window}</p>
-                  </div>
-                  <div className="flex items-center space-x-4">
-                    <span className="font-mono text-sm font-bold text-slate-200">Observed: {s.observed}</span>
-                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                      {s.status}
+        {activeSubtab === 'action_bus' && (
+          <div id="prod-ops-view-action-bus" className="space-y-4">
+            <h3 className="text-sm font-bold text-slate-200">
+              Operações Reais no ActionBus ({actionOperations.length}) &amp; Orquestrações ({orchestrationRuns.length})
+            </h3>
+            {actionOperations.length === 0 ? (
+              <div className="p-4 rounded-lg bg-slate-900/70 border border-slate-800 font-mono text-xs text-slate-400">
+                Nenhuma operação registada nesta sessão pelo `OperationSyncStore`.
+              </div>
+            ) : (
+              <div className="space-y-2 font-mono text-xs">
+                {actionOperations.slice(0, 20).map((op) => (
+                  <div key={op.key} className="p-3 rounded bg-slate-900/80 border border-slate-800 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-indigo-300">{op.action}</span>
+                      <span className="text-slate-400 ml-2">({op.caller_role || '?'} → {op.target_role || '?'})</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded border border-slate-700 bg-slate-950 text-slate-200 text-[10px]">
+                      {op.state}
                     </span>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
-        {/* 04. INCIDENTS */}
-        {activeSubtab === 'incidents' && (
-          <div id="prod-ops-view-incidents" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Detected Operational Incidents</h3>
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-2">
+        {activeSubtab === 'sre_status' && (
+          <div id="prod-ops-view-sre-status" className="space-y-4">
+            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-700 space-y-2 font-mono text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-mono text-xs font-bold text-amber-300">INC-HTTP-5XX-01</span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                  SEV2 (SIGNIFICANT DEGRADATION)
+                <span className="flex items-center gap-2 font-bold text-slate-200">
+                  <AlertOctagon className="w-4 h-4 text-amber-400" />
+                  SLO / Correlação SRE / Replay Automático
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-amber-300 border border-amber-500/40">
+                  NOT_IMPLEMENTED
                 </span>
               </div>
-              <p className="text-xs text-slate-300">Category: HTTP_5XX | Service: api-gateway | Confidence: 0.92</p>
-              <p className="text-xs text-slate-400 font-mono">Correlation Key: corr:api-gateway:HTTP_5XX</p>
-            </div>
-          </div>
-        )}
-
-        {/* 05. SEVERITY */}
-        {activeSubtab === 'severity' && (
-          <div id="prod-ops-view-severity" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Deterministic Severity Rules (SEV0–SEV4)</h3>
-            <div className="grid grid-cols-1 gap-2.5">
-              {[
-                { sev: 'SEV0', name: 'RULE_DB_CORRUPTION_SEV0', desc: 'Total service outage, data corruption, or catastrophic crash loop. Mandatory rollback.' },
-                { sev: 'SEV1', name: 'RULE_CRITICAL_SERVICE_DOWN_SEV1', desc: 'Critical service down or > 50% 5XX error rate.' },
-                { sev: 'SEV2', name: 'RULE_DEGRADATION_SEV2', desc: 'Significant functional degradation, elevated timeouts, or dependency drop.' },
-                { sev: 'SEV3', name: 'RULE_PARTIAL_IMPACT_SEV3', desc: 'Partial impact, non-critical health failure, or latency SLO breach.' },
-                { sev: 'SEV4', name: 'RULE_LOW_ANOMALY_SEV4', desc: 'Transient anomaly without confirmed user impact.' },
-              ].map((r) => (
-                <div key={r.sev} className="p-3 rounded-lg bg-slate-900/80 border border-slate-800 flex items-start space-x-3">
-                  <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded border ${
-                    r.sev === 'SEV0' ? 'bg-rose-500/30 text-rose-300 border-rose-500/50' :
-                    r.sev === 'SEV1' ? 'bg-orange-500/20 text-orange-300 border-orange-500/40' :
-                    r.sev === 'SEV2' ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' :
-                    'bg-slate-700/40 text-slate-300 border-slate-600'
-                  }`}>
-                    {r.sev}
-                  </span>
-                  <div>
-                    <span className="font-mono text-xs text-white font-semibold">{r.name}</span>
-                    <p className="text-xs text-slate-400 mt-0.5">{r.desc}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* 06. DIAGNOSIS */}
-        {activeSubtab === 'diagnosis' && (
-          <div id="prod-ops-view-diagnosis" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Root Cause Hypotheses & Evidence</h3>
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-xs font-bold text-white">HYPO-8421: Upstream Connection Pool Saturation</span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                  STATUS: SUPPORTED (Confidence: 0.88)
-                </span>
-              </div>
-              <div className="text-xs text-slate-300 space-y-1">
-                <p className="text-emerald-400 font-mono">Supporting Evidence (3 items):</p>
-                <ul className="list-disc list-inside text-slate-400 text-[11px] pl-2">
-                  <li>Active pool exhaustion observed on postgres-client</li>
-                  <li>HTTP timeout spikes correlated on /api/v1/missions</li>
-                  <li>Zero process memory leaks detected</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* 07. RECOVERY */}
-        {activeSubtab === 'recovery' && (
-          <div id="prod-ops-view-recovery" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Autonomous Recovery Plan (5-Stage Transactional)</h3>
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-xs font-bold text-indigo-400">PLAN: RECONNECT_DEPENDENCY</span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                  AUTONOMOUS_REMEDIATION_ALLOWED = TRUE
-                </span>
-              </div>
-              <div className="grid grid-cols-5 gap-2 text-center text-[10px] font-mono">
-                <div className="p-2 rounded bg-slate-950 border border-emerald-500/30 text-emerald-300">1. PRECHECK</div>
-                <div className="p-2 rounded bg-slate-950 border border-emerald-500/30 text-emerald-300">2. SNAPSHOT</div>
-                <div className="p-2 rounded bg-slate-950 border border-emerald-500/30 text-emerald-300">3. EXECUTE</div>
-                <div className="p-2 rounded bg-slate-950 border border-emerald-500/30 text-emerald-300">4. VERIFY</div>
-                <div className="p-2 rounded bg-slate-950 border border-emerald-500/30 text-emerald-300">5. COMMIT</div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* 08. ROLLBACK */}
-        {activeSubtab === 'rollback' && (
-          <div id="prod-ops-view-rollback" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Rollback Orchestration & Cryptographic Certificate</h3>
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-2 font-mono text-xs">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-white">CERT-RB-998241</span>
-                <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">
-                  VERIFIED: TRUE
-                </span>
-              </div>
-              <p><span className="text-slate-400">Source Release:</span> v70.0.0</p>
-              <p><span className="text-slate-400">Target Release:</span> v69.0.0</p>
-              <p><span className="text-slate-400">Pre-Rollback Hash:</span> 8421bc089fa0</p>
-              <p><span className="text-slate-400">Post-Rollback Hash:</span> 690000000000</p>
-            </div>
-          </div>
-        )}
-
-        {/* 09. VERIFICATION */}
-        {activeSubtab === 'verification' && (
-          <div id="prod-ops-view-verification" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Post-Recovery Stability Window</h3>
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-2 font-mono text-xs">
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                STATUS: RECOVERY_VERIFIED
-              </span>
-              <p className="text-slate-300 mt-2">Stability window: 60s multi-check verification.</p>
-              <p className="text-slate-400">Healthchecks Passed: 8/8 | SLO Breaches: 0</p>
-            </div>
-          </div>
-        )}
-
-        {/* 10. ESCALATIONS */}
-        {activeSubtab === 'escalations' && (
-          <div id="prod-ops-view-escalations" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Deterministic Escalation Tickets</h3>
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-2 font-mono text-xs">
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40">
-                TARGET: INFRASTRUCTURE_REQUIRED
-              </span>
-              <p className="text-slate-300 mt-2">Reason: Physical cloud Kubernetes cluster absent in current local repository.</p>
-              <p className="text-slate-400">Suggested Action: Continue operations under local runtime supervisor.</p>
-            </div>
-          </div>
-        )}
-
-        {/* 11. LEDGER */}
-        {activeSubtab === 'ledger' && (
-          <div id="prod-ops-view-ledger" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Append-Only Operations Ledger (SHA-256 Chained)</h3>
-            <div className="space-y-2 font-mono text-[11px]">
-              {[
-                { type: 'INGEST_OBSERVATION', state: 'HEALTHY -> DEGRADED', hash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' },
-                { type: 'INCIDENT_DETECTED', state: 'DEGRADED -> INCIDENT_DETECTED', hash: '872983ba4128fef8127391823abce12837198273912837192837129837129837' },
-                { type: 'DECISION_EMITTED', state: 'INCIDENT_DETECTED -> DIAGNOSING', hash: '1298731982739182371982739182739182739182739182739182739182739182' },
-                { type: 'REMEDIATION_EXECUTED', state: 'DIAGNOSING -> VERIFYING_RECOVERY', hash: '9982347192837192837192837192837192837192837192837192837192837192' },
-              ].map((evt, idx) => (
-                <div key={idx} className="p-3 rounded bg-slate-900/80 border border-slate-800 flex justify-between items-center">
-                  <div>
-                    <span className="font-bold text-indigo-400">{evt.type}</span>
-                    <span className="text-slate-400 ml-3">({evt.state})</span>
-                  </div>
-                  <span className="text-slate-500 truncate max-w-xs">{evt.hash}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* 12. REPLAY */}
-        {activeSubtab === 'replay' && (
-          <div id="prod-ops-view-replay" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Deterministic Incident Replay Engine</h3>
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-2 font-mono text-xs">
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                OUTCOME: REPLAY_MATCH
-              </span>
-              <p className="text-slate-300 mt-2">Divergence detected: 0 events.</p>
-              <p className="text-slate-400">All 4 ledger events replayed deterministically without side effects.</p>
-            </div>
-          </div>
-        )}
-
-        {/* 13. LOCAL RUNTIME */}
-        {activeSubtab === 'local_runtime' && (
-          <div id="prod-ops-view-local-runtime" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Local Runtime Controller</h3>
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-2 font-mono text-xs">
-              <p><span className="text-indigo-400">monitored_service:</span> jarvis-local-node</p>
-              <p><span className="text-indigo-400">port_8000_listening:</span> true (FastAPI / WebSocket Backend)</p>
-              <p><span className="text-indigo-400">port_5173_listening:</span> true (Vite Frontend Dev)</p>
-              <p><span className="text-indigo-400">process_execution_safety:</span> Hardened (Zero command injection / path escape)</p>
-            </div>
-          </div>
-        )}
-
-        {/* 14. INFRASTRUCTURE */}
-        {activeSubtab === 'infrastructure' && (
-          <div id="prod-ops-view-infrastructure" className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-200">Physical Infrastructure Detection & Grounding</h3>
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-3 font-mono text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-white font-bold">Physical Cloud Target</span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                  DEPLOYMENT_NOT_AVAILABLE
-                </span>
-              </div>
-              <div className="space-y-1 text-slate-400">
-                <p>• Docker daemon: Unconfigured in local repository</p>
-                <p>• Kubernetes kubectl: Unconfigured in local repository</p>
-                <p>• Cloud runners (AWS/GCP/Azure): Unconfigured</p>
-                <p className="text-amber-400 font-bold mt-2">
-                  Grounding rule: Physical deployment non-simulation strictly enforced.
-                </p>
-              </div>
+              <p className="text-slate-400">
+                O Core Rust/Tauri 2 fornece estado real dos workers (`get_worker_health`), `system_ping` e
+                auditoria de execuções `ActionBus`. Janelas SLO estatísticas, incidentes HTTP/gateway legados e
+                certificados sintéticos de rollback não estão ligados a este runtime local e não são simulados.
+              </p>
             </div>
           </div>
         )}

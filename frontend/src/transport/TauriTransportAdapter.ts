@@ -1,6 +1,7 @@
 import type { ClientMessage, ServerMessage } from '../protocol/websocket';
 import {
   buildMediaCandidateUrls,
+  createTransportRequestId,
   getWindowHttpToken,
   isTauriRuntime,
   resolveDefaultHttpBaseUrl,
@@ -11,17 +12,21 @@ import { TransportCorrelationRegistry } from './TransportCorrelation.ts';
 import {
   TransportError,
   type InvokeOptions,
+  type ObsidianVaultSnapshot,
   type OpenStreamOptions,
   type PendingRequestMeta,
   type ReconnectPolicy,
+  type StagedStudyImport,
   type TauriLoopbackConfig,
   type TauriMediaTicket,
   type TauriPingResult,
   type TauriSelectFileOptions,
   type TransportConnectionStatus,
+  type TransportErrorCode,
   type TransportStatusSnapshot,
   type TransportStreamHandle,
   type TransportSystemCapabilities,
+  type WorkerHealthSnapshot,
 } from './TransportTypes.ts';
 
 export type TauriDragDropEventPayload =
@@ -233,7 +238,7 @@ export class TauriTransportAdapter implements JarvisTransport {
         } catch (err) {
           return {
             ok: false,
-            error: err instanceof Error ? err.message : String(err),
+            error: this.formatTauriErrorMessage(err, 'Falha ao abrir caminho.'),
           };
         }
       },
@@ -305,6 +310,105 @@ export class TauriTransportAdapter implements JarvisTransport {
         };
       },
       getLastDroppedPaths: () => [...this.lastDroppedPaths],
+      selectAndStageStudyDocument: async (dialogOptions?: TauriSelectFileOptions) => {
+        if (!this.system.isNativeDesktop()) {
+          return null;
+        }
+        try {
+          const picked = await this.apis.invoke<StagedStudyImport | null>(
+            'study_pick_and_stage_document',
+            {
+              options: {
+                title: dialogOptions?.title,
+                filters: dialogOptions?.filters,
+              },
+            }
+          );
+          return picked ?? null;
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(
+              err,
+              'Falha ao validar e preparar documento de estudo.'
+            ),
+            { details: err }
+          );
+        }
+      },
+      stageDroppedStudyDocument: async (targetPath: string) => {
+        if (!this.system.isNativeDesktop()) {
+          throw new TransportError(
+            'DISCONNECTED',
+            'Importação nativa de ficheiros só está disponível na aplicação desktop.'
+          );
+        }
+        try {
+          return await this.apis.invoke<StagedStudyImport>('study_stage_dropped_document', {
+            path: targetPath,
+          });
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(
+              err,
+              'Falha ao validar e preparar ficheiro largado para estudo.'
+            ),
+            { details: err }
+          );
+        }
+      },
+      getObsidianVaultStatus: async () => {
+        if (!this.system.isNativeDesktop()) {
+          return null;
+        }
+        try {
+          return await this.apis.invoke<ObsidianVaultSnapshot>('obsidian_get_vault_status');
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(err, 'Falha ao consultar estado do Vault do Obsidian.'),
+            { details: err }
+          );
+        }
+      },
+      pickAndAssociateObsidianVault: async () => {
+        if (!this.system.isNativeDesktop()) {
+          throw new TransportError(
+            'DISCONNECTED',
+            'Seleção nativa do Vault só está disponível na aplicação desktop.'
+          );
+        }
+        try {
+          const picked = await this.apis.invoke<ObsidianVaultSnapshot | null>(
+            'obsidian_pick_and_associate_vault'
+          );
+          return picked ?? null;
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(err, 'Falha ao associar pasta do Vault do Obsidian.'),
+            { details: err }
+          );
+        }
+      },
+      removeObsidianVault: async () => {
+        if (!this.system.isNativeDesktop()) {
+          throw new TransportError(
+            'DISCONNECTED',
+            'Remoção nativa do Vault só está disponível na aplicação desktop.'
+          );
+        }
+        try {
+          return await this.apis.invoke<ObsidianVaultSnapshot>('obsidian_remove_vault');
+        } catch (err) {
+          throw new TransportError(
+            'REMOTE_ERROR',
+            this.formatTauriErrorMessage(err, 'Falha ao remover associação do Vault do Obsidian.'),
+            { details: err }
+          );
+        }
+      },
       pingNative: async () => {
         try {
           return await this.apis.invoke<TauriPingResult>('system_ping');
@@ -312,7 +416,17 @@ export class TauriTransportAdapter implements JarvisTransport {
           return null;
         }
       },
+      getWorkerHealth: async () => {
+        try {
+          const rows = await this.apis.invoke<WorkerHealthSnapshot[]>('get_worker_health');
+          return Array.isArray(rows) ? rows : null;
+        } catch {
+          return null;
+        }
+      },
       getPreviewBaseUrl: () => this.loopbackConfig?.preview_base_url ?? null,
+      cancelRequest: (requestId: string, reason?: string) =>
+        this.cancelNativeRequest(requestId, reason),
     };
   }
 
@@ -458,7 +572,7 @@ export class TauriTransportAdapter implements JarvisTransport {
         return;
       }
       this.nativeReady = false;
-      this.lastError = err instanceof Error ? err.message : String(err);
+      this.lastError = this.formatTauriErrorMessage(err, 'Falha ao inicializar transporte nativo Tauri.');
       this.lastDisconnectedAt = this.nowFn();
       this.connectionStatus = 'OFFLINE';
       this.notifyStatusListeners();
@@ -545,13 +659,108 @@ export class TauriTransportAdapter implements JarvisTransport {
     this.statusListeners.clear();
   }
 
+  private extractTauriErrorDetail(err: unknown): { code?: string; message?: string } {
+    if (err instanceof TransportError) {
+      return { code: err.code, message: err.message };
+    }
+    if (err instanceof Error) {
+      const rawCode = (err as { code?: unknown }).code;
+      const code = typeof rawCode === 'string' && rawCode.trim() ? rawCode.trim() : undefined;
+      return { code, message: err.message.trim() || err.name };
+    }
+    if (typeof err === 'string') {
+      const trimmed = err.trim();
+      return trimmed ? { message: trimmed } : {};
+    }
+    if (err && typeof err === 'object') {
+      const rec = err as Record<string, unknown>;
+      const rawCode = typeof rec.code === 'string' ? rec.code.trim() : '';
+      const rawMsg =
+        typeof rec.message === 'string'
+          ? rec.message.trim()
+          : typeof rec.error === 'string'
+            ? rec.error.trim()
+            : typeof rec.reason === 'string'
+              ? rec.reason.trim()
+              : '';
+      if (rawMsg) {
+        return { ...(rawCode ? { code: rawCode } : {}), message: rawMsg };
+      }
+      try {
+        const serialized = JSON.stringify(rec);
+        if (serialized && serialized !== '{}') {
+          return { ...(rawCode ? { code: rawCode } : {}), message: serialized };
+        }
+      } catch {
+        // Ignore unserializable error objects
+      }
+    }
+    return {};
+  }
+
+  private formatTauriErrorMessage(err: unknown, fallbackMessage: string): string {
+    const { code, message } = this.extractTauriErrorDetail(err);
+    if (!message) {
+      return fallbackMessage;
+    }
+    return code && !message.includes(code) ? `[${code}] ${message}` : message;
+  }
+
+  private normalizeIpcInvokeError(
+    err: unknown,
+    messageType: string,
+    requestId: string,
+    fallbackCode: TransportErrorCode,
+    fallbackMessage: string
+  ): Error {
+    if (err instanceof Error) {
+      return err;
+    }
+    const { code: backendCode, message: backendMessage } = this.extractTauriErrorDetail(err);
+    const resolvedCode: TransportErrorCode = backendCode
+      ? backendCode.includes('TIMEOUT')
+        ? 'TIMEOUT'
+        : 'REMOTE_ERROR'
+      : fallbackCode;
+    const resolvedMessage = backendMessage
+      ? backendCode && !backendMessage.includes(backendCode)
+        ? `[${backendCode}] ${backendMessage}`
+        : backendMessage
+      : fallbackMessage;
+    console.error(`[TauriTransport] IPC invoke failed for '${messageType}':`, {
+      requestId,
+      backendCode,
+      message: resolvedMessage,
+      raw: err,
+    });
+    return new TransportError(resolvedCode, resolvedMessage, {
+      requestId,
+      details: backendCode ? { backendCode, messageType } : { messageType },
+      cause: err,
+    });
+  }
+
   send(message: ClientMessage): boolean {
     if (this.disposed || !this.nativeReady) {
       return false;
     }
-    void this.apis.invoke(this.ipcDispatchCommand, { message }).catch((err) => {
-      this.lastError = err instanceof Error ? err.message : String(err);
+    const sanitized = this.correlation.sanitizeOutbound(message);
+    void this.apis.invoke(this.ipcDispatchCommand, { message: sanitized }).catch((err) => {
+      const formatted = this.formatTauriErrorMessage(err, `Falha IPC Tauri ao enviar ${message.type}.`);
+      console.error(`[TauriTransport] IPC send failed for '${message.type}':`, {
+        message: formatted,
+        raw: err,
+      });
+      this.lastError = formatted;
       this.notifyStatusListeners();
+      if (message.type === 'study_upload_document') {
+        const uploadMsg = message as { filename?: unknown };
+        this.handleIncomingRawMessage({
+          type: 'study_document_failed',
+          filename: typeof uploadMsg.filename === 'string' ? uploadMsg.filename : '',
+          error: formatted,
+        });
+      }
     });
     return true;
   }
@@ -560,34 +769,59 @@ export class TauriTransportAdapter implements JarvisTransport {
     message: ClientMessage,
     options: InvokeOptions<TResult> = {}
   ): Promise<TResult> {
-    return this.correlation.runInvoke(
-      message,
-      options,
-      {
-        isDisposed: this.disposed,
-        isReady: this.nativeReady,
-        disconnectedMessage: 'Transporte Tauri não está ligado para executar pedido.',
-      },
-      (outboundMessage, requestId, rejectEarly) => {
-        void this.apis
-          .invoke<unknown>(this.ipcDispatchCommand, { message: outboundMessage })
-          .then((directResponse) => {
-            if (directResponse !== undefined && directResponse !== null) {
-              this.handleIncomingRawMessage(directResponse);
-            }
-          })
-          .catch((err) => {
-            rejectEarly(
-              err instanceof Error
-                ? err
-                : new TransportError('UNKNOWN', `Falha IPC Tauri ao enviar ${outboundMessage.type}.`, {
-                    requestId,
-                    cause: err,
-                  })
-            );
-          });
-      }
-    );
+    const requestId =
+      options.requestId ??
+      (typeof (message as { request_id?: unknown }).request_id === 'string' &&
+      (message as { request_id: string }).request_id.length > 0
+        ? (message as { request_id: string }).request_id
+        : createTransportRequestId(message.type));
+
+    let abortCleanup: (() => void) | undefined;
+    if (options.signal && !options.signal.aborted) {
+      const reasonText =
+        typeof options.signal.reason === 'string' && options.signal.reason.trim().length > 0
+          ? options.signal.reason
+          : 'user_cancelled';
+      const onNativeAbort = () => {
+        void this.cancelNativeRequest(requestId, reasonText);
+      };
+      options.signal.addEventListener('abort', onNativeAbort, { once: true });
+      abortCleanup = () => options.signal?.removeEventListener('abort', onNativeAbort);
+    }
+
+    return this.correlation
+      .runInvoke(
+        message,
+        { ...options, requestId },
+        {
+          isDisposed: this.disposed,
+          isReady: this.nativeReady,
+          disconnectedMessage: 'Transporte Tauri não está ligado para executar pedido.',
+        },
+        (outboundMessage, corrId, rejectEarly) => {
+          void this.apis
+            .invoke<unknown>(this.ipcDispatchCommand, { message: outboundMessage })
+            .then((directResponse) => {
+              if (directResponse !== undefined && directResponse !== null) {
+                this.handleIncomingRawMessage(directResponse);
+              }
+            })
+            .catch((err) => {
+              rejectEarly(
+                this.normalizeIpcInvokeError(
+                  err,
+                  outboundMessage.type,
+                  corrId,
+                  'UNKNOWN',
+                  `Falha IPC Tauri ao enviar ${outboundMessage.type}.`
+                )
+              );
+            });
+        }
+      )
+      .finally(() => {
+        abortCleanup?.();
+      });
   }
 
   openStream<TChunk = ServerMessage>(
@@ -607,13 +841,13 @@ export class TauriTransportAdapter implements JarvisTransport {
       (outboundMessage, requestId, rejectEarly) => {
         void this.apis.invoke(this.ipcDispatchCommand, { message: outboundMessage }).catch((err) => {
           rejectEarly(
-            err instanceof Error
-              ? err
-              : new TransportError(
-                  'DISCONNECTED',
-                  `Falha ao iniciar stream ${outboundMessage.type}.`,
-                  { requestId, cause: err }
-                )
+            this.normalizeIpcInvokeError(
+              err,
+              outboundMessage.type,
+              requestId,
+              'DISCONNECTED',
+              `Falha ao iniciar stream ${outboundMessage.type}.`
+            )
           );
         });
       }

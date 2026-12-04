@@ -18,7 +18,7 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Node/Electron
+# Node
 node_modules/
 frontend/node_modules/
 npm-debug.log*
@@ -82,6 +82,9 @@ scratch/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Autonomous loop test checkpoints
+agents/autonomous_loop/.checkpoints/
 
 # Bundled Python runtime archive (generated during build; manifest.json is tracked)
 src-tauri/py-runtime/runtime-bundle.zip

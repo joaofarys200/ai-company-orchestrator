@@ -24,14 +24,19 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::knowledge::vault::resolve_vault_root;
+use crate::knowledge::vault::{
+    has_configured_vault_target, resolve_vault_root, resolve_vault_root_with_configured,
+};
+use crate::permissions::path_jail::{is_symlink_or_junction, verify_no_symlinks_or_junctions_on_path};
 use crate::storage::atomic_fs::{atomic_write_bytes, atomic_write_string};
+use crate::storage::sqlite::{read_app_setting_sync, OBSIDIAN_VAULT_PATH_SETTING_KEY};
 
 #[derive(Debug, Clone)]
 pub enum KnowledgeError {
     SecurityViolation(String),
     NotFound(String),
     ConcurrencyConflict(String),
+    ReadOnly(String),
     Internal(String),
 }
 
@@ -41,6 +46,7 @@ impl KnowledgeError {
             Self::SecurityViolation(_) => "SECURITY_VIOLATION",
             Self::NotFound(_) => "NOT_FOUND",
             Self::ConcurrencyConflict(_) => "CONCURRENCY_CONFLICT",
+            Self::ReadOnly(_) => "VAULT_READ_ONLY",
             Self::Internal(_) => "INTERNAL_ERROR",
         }
     }
@@ -52,6 +58,7 @@ impl fmt::Display for KnowledgeError {
             Self::SecurityViolation(m)
             | Self::NotFound(m)
             | Self::ConcurrencyConflict(m)
+            | Self::ReadOnly(m)
             | Self::Internal(m) => f.write_str(m),
         }
     }
@@ -637,6 +644,7 @@ pub struct ObsidianGraphEngine {
     pub diagnostics_file: PathBuf,
     pub worker_state_file: PathBuf,
     pub locks_dir: PathBuf,
+    pub read_only: bool,
     canonical_notes: HashMap<String, PathBuf>,
     canonical_rel_paths: HashMap<String, PathBuf>,
     alias_map: HashMap<String, String>,
@@ -644,20 +652,52 @@ pub struct ObsidianGraphEngine {
 }
 
 impl ObsidianGraphEngine {
-    /// Opens an engine using workspace-relative `obsidian_vault` (or `OBSIDIAN_VAULT_PATH`) and `data/obsidian`.
+    /// Opens an engine using configured Obsidian Vault (SQLite / `OBSIDIAN_VAULT_PATH`) or internal default.
     pub fn open_default(project_root: &Path) -> Result<Self, KnowledgeError> {
+        let configured = read_app_setting_sync(
+            &project_root.join("database.db"),
+            OBSIDIAN_VAULT_PATH_SETTING_KEY,
+        )
+        .map_err(KnowledgeError::Internal)?;
+        let read_only = has_configured_vault_target(configured.as_deref());
         let vault =
             resolve_vault_root(project_root).map_err(|e| KnowledgeError::Internal(e.message))?;
         let data = project_root.join("data").join("obsidian");
-        Self::with_paths(vault, data)
+        Self::with_paths_mode(vault, data, read_only)
     }
 
-    /// Opens an engine bound to explicit `vault_root` and `data_dir` roots.
+    /// Opens an engine with an explicitly resolved SQLite `configured_vault` option (no silent fallback when missing).
+    pub fn open_with_configured(
+        project_root: &Path,
+        configured_vault: Option<&str>,
+    ) -> Result<Self, KnowledgeError> {
+        let read_only = has_configured_vault_target(configured_vault);
+        let vault = resolve_vault_root_with_configured(project_root, configured_vault)
+            .map_err(|e| KnowledgeError::Internal(e.message))?;
+        let data = project_root.join("data").join("obsidian");
+        Self::with_paths_mode(vault, data, read_only)
+    }
+
+    /// Opens an engine bound to explicit `vault_root` and `data_dir` roots without creating `.history` inside the Vault.
     pub fn with_paths(vault_root: PathBuf, data_dir: PathBuf) -> Result<Self, KnowledgeError> {
-        for dir in [&vault_root, &data_dir] {
-            fs::create_dir_all(dir)
-                .map_err(|e| KnowledgeError::Internal(format!("Failed creating dir: {e}")))?;
+        Self::with_paths_mode(vault_root, data_dir, false)
+    }
+
+    /// Opens an engine bound to explicit `vault_root`, `data_dir`, and `read_only` policy mode.
+    pub fn with_paths_mode(
+        vault_root: PathBuf,
+        data_dir: PathBuf,
+        read_only: bool,
+    ) -> Result<Self, KnowledgeError> {
+        if !vault_root.is_dir() {
+            return Err(KnowledgeError::NotFound(format!(
+                "Obsidian Vault directory does not exist: {}",
+                vault_root.display()
+            )));
         }
+        fs::create_dir_all(&data_dir)
+            .map_err(|e| KnowledgeError::Internal(format!("Failed creating data dir: {e}")))?;
+
         let canon_vault = dunce::canonicalize(&vault_root)
             .map_err(|e| KnowledgeError::Internal(format!("Failed canonicalizing vault: {e}")))?;
         let canon_data = dunce::canonicalize(&data_dir).map_err(|e| {
@@ -667,7 +707,7 @@ impl ObsidianGraphEngine {
         let history_dir = canon_vault.join(".history");
         let proposals_dir = canon_data.join("proposals");
         let locks_dir = canon_data.join(".locks");
-        for dir in [&history_dir, &proposals_dir, &locks_dir] {
+        for dir in [&proposals_dir, &locks_dir] {
             fs::create_dir_all(dir)
                 .map_err(|e| KnowledgeError::Internal(format!("Failed creating subdir: {e}")))?;
         }
@@ -675,12 +715,13 @@ impl ObsidianGraphEngine {
         let mut engine = Self {
             vault_root: canon_vault,
             data_dir: canon_data.clone(),
-            history_dir: dunce::canonicalize(&history_dir).unwrap_or(history_dir),
+            history_dir,
             proposals_dir: dunce::canonicalize(&proposals_dir).unwrap_or(proposals_dir),
             queue_file: canon_data.join("improvement_queue.json"),
             diagnostics_file: canon_data.join("graph_diagnostics.json"),
             worker_state_file: canon_data.join("improvement_worker_state.json"),
             locks_dir: dunce::canonicalize(&locks_dir).unwrap_or(locks_dir),
+            read_only,
             canonical_notes: HashMap::new(),
             canonical_rel_paths: HashMap::new(),
             alias_map: HashMap::new(),
@@ -688,6 +729,15 @@ impl ObsidianGraphEngine {
         };
         engine.refresh_vault_catalogs();
         Ok(engine)
+    }
+
+    fn ensure_writable(&self, operation: &str) -> Result<(), KnowledgeError> {
+        if self.read_only {
+            return Err(KnowledgeError::ReadOnly(format!(
+                "O Vault externo do Obsidian está associado em modo só de leitura; a operação '{operation}' foi rejeitada antes de qualquer alteração."
+            )));
+        }
+        Ok(())
     }
 
     /// Re-scans `vault_root` (excluding `.obsidian` and `.history`) and rebuilds note, alias, and tag indexes.
@@ -708,6 +758,9 @@ impl ObsidianGraphEngine {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
+                if is_symlink_or_junction(&path) {
+                    continue;
+                }
                 let Ok(meta_fs) = fs::symlink_metadata(&path) else {
                     continue;
                 };
@@ -719,7 +772,11 @@ impl ObsidianGraphEngine {
                     if name == ".obsidian" || name == ".history" {
                         continue;
                     }
-                    stack.push(path);
+                    if let Ok(canon_dir) = dunce::canonicalize(&path) {
+                        if canon_dir.starts_with(&self.vault_root) {
+                            stack.push(canon_dir);
+                        }
+                    }
                 } else if meta_fs.is_file() && name.to_ascii_lowercase().ends_with(".md") {
                     let Ok(canon) = dunce::canonicalize(&path) else {
                         continue;
@@ -851,18 +908,13 @@ impl ObsidianGraphEngine {
                 "Nota não encontrada no cofre: {display}"
             )));
         }
-        if let Ok(meta) = fs::symlink_metadata(candidate) {
-            if meta.file_type().is_symlink() {
-                let canon = dunce::canonicalize(candidate).map_err(|e| {
-                    KnowledgeError::SecurityViolation(format!("Symlink inválido bloqueado: {e}"))
-                })?;
-                if !canon.starts_with(&self.vault_root) {
-                    return Err(KnowledgeError::SecurityViolation(format!(
-                        "Symlink fora dos limites do vault rejeitado: {display}"
-                    )));
-                }
-            }
+        if is_symlink_or_junction(candidate) {
+            return Err(KnowledgeError::SecurityViolation(format!(
+                "Symlink/junction bloqueado no vault: {display}"
+            )));
         }
+        verify_no_symlinks_or_junctions_on_path(candidate)
+            .map_err(|e| KnowledgeError::SecurityViolation(e.message))?;
         let canon = dunce::canonicalize(candidate).map_err(|e| {
             KnowledgeError::SecurityViolation(format!("Falha ao resolver nota: {e}"))
         })?;
@@ -885,22 +937,22 @@ impl ObsidianGraphEngine {
     ) -> Result<PathBuf, KnowledgeError> {
         let cleaned = Self::validate_raw_target(backup_target)?;
         let candidate = Path::new(&cleaned);
+        let canon_history =
+            dunce::canonicalize(&self.history_dir).unwrap_or_else(|_| self.history_dir.clone());
         let joined = if candidate.is_absolute() {
             candidate.to_path_buf()
         } else {
-            self.history_dir.join(candidate)
+            canon_history.join(candidate)
         };
-        if let Ok(meta) = fs::symlink_metadata(&joined) {
-            if meta.file_type().is_symlink() {
-                return Err(KnowledgeError::SecurityViolation(format!(
-                    "Snapshot simbólico rejeitado: {cleaned}"
-                )));
-            }
+        if is_symlink_or_junction(&joined) {
+            return Err(KnowledgeError::SecurityViolation(format!(
+                "Snapshot simbólico rejeitado: {cleaned}"
+            )));
         }
         let canon = match dunce::canonicalize(&joined) {
             Ok(c) => c,
             Err(_) => {
-                if candidate.is_absolute() && !joined.starts_with(&self.history_dir) {
+                if candidate.is_absolute() && !joined.starts_with(&canon_history) {
                     return Err(KnowledgeError::SecurityViolation(format!(
                         "Snapshot fora dos limites do history_dir rejeitado: {cleaned}"
                     )));
@@ -910,7 +962,7 @@ impl ObsidianGraphEngine {
                 )));
             }
         };
-        if !canon.starts_with(&self.history_dir) {
+        if !canon.starts_with(&canon_history) {
             return Err(KnowledgeError::SecurityViolation(format!(
                 "Snapshot fora dos limites do history_dir rejeitado: {cleaned}"
             )));
@@ -940,6 +992,7 @@ impl ObsidianGraphEngine {
         target: &str,
         reason: &str,
     ) -> Result<(PathBuf, Value), KnowledgeError> {
+        self.ensure_writable("create_note_backup_snapshot")?;
         let full_path = self.resolve_contained_note_path(target)?;
         let rel_str = self.rel_str_for(&full_path)?;
         let stem = path_stem_str(&full_path);
@@ -958,8 +1011,12 @@ impl ObsidianGraphEngine {
             snap_uuid
         );
         let snapshot_path = self.history_dir.join(&snapshot_filename);
-        let written_snap = atomic_write_bytes(&self.history_dir, &snapshot_path, &content_bytes)
+        fs::create_dir_all(&self.history_dir)
+            .map_err(|e| KnowledgeError::Internal(format!("Falha ao preparar history_dir: {e}")))?;
+        let canon_history = dunce::canonicalize(&self.history_dir).unwrap_or_else(|_| self.history_dir.clone());
+        let written_snap = atomic_write_bytes(&canon_history, &canon_history.join(&snapshot_filename), &content_bytes)
             .map_err(|e| KnowledgeError::Internal(e.message))?;
+        let _ = snapshot_path;
 
         let verified_bytes = fs::read(&written_snap).map_err(|e| {
             KnowledgeError::Internal(format!("Falha ao verificar snapshot gravado: {e}"))
@@ -993,11 +1050,11 @@ impl ObsidianGraphEngine {
                 .strip_suffix(".md")
                 .unwrap_or(&snapshot_filename)
         );
-        let meta_path = self.history_dir.join(&meta_filename);
+        let meta_path = canon_history.join(&meta_filename);
         let serialized_meta = serde_json::to_string_pretty(&metadata).map_err(|e| {
             KnowledgeError::Internal(format!("Serialize snapshot metadata failed: {e}"))
         })?;
-        atomic_write_string(&self.history_dir, &meta_path, &serialized_meta).map_err(|e| {
+        atomic_write_string(&canon_history, &meta_path, &serialized_meta).map_err(|e| {
             let _ = fs::remove_file(&written_snap);
             KnowledgeError::Internal(e.message)
         })?;
@@ -1013,6 +1070,7 @@ impl ObsidianGraphEngine {
         expected_sha256: Option<&str>,
         create_backup: bool,
     ) -> Result<Value, KnowledgeError> {
+        self.ensure_writable("atomic_write_note")?;
         let full_path = self.resolve_contained_note_path(target)?;
         let current_bytes = fs::read(&full_path)
             .map_err(|e| KnowledgeError::Internal(format!("Falha ao ler nota: {e}")))?;
@@ -1061,6 +1119,7 @@ impl ObsidianGraphEngine {
         backup_path_or_id: &str,
         expected_current_hash: Option<&str>,
     ) -> Result<bool, KnowledgeError> {
+        self.ensure_writable("rollback_note")?;
         let target_file = self.resolve_contained_note_path(target_note)?;
         let rel_str = self.rel_str_for(&target_file)?;
         let current_bytes = fs::read(&target_file)
@@ -1755,6 +1814,7 @@ impl ObsidianGraphEngine {
         rel_path: &str,
         auto_apply: bool,
     ) -> Result<Value, KnowledgeError> {
+        self.ensure_writable("enrich_note_safely")?;
         let full_path = self.resolve_contained_note_path(rel_path)?;
         let rel_str = self.rel_str_for(&full_path)?;
         let stem = path_stem_str(&full_path);
@@ -2272,6 +2332,7 @@ impl ObsidianGraphEngine {
         &mut self,
         batch_size: i64,
     ) -> Result<Vec<Value>, KnowledgeError> {
+        self.ensure_writable("run_bounded_improvement_batch")?;
         let clamped = batch_size.clamp(1, 5) as usize;
         let mut state = self.get_worker_state();
         if state.get("is_paused").and_then(Value::as_bool) == Some(true) {
@@ -2415,6 +2476,9 @@ impl ObsidianGraphEngine {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
+                if is_symlink_or_junction(&path) {
+                    continue;
+                }
                 let Ok(meta) = fs::symlink_metadata(&path) else {
                     continue;
                 };
@@ -2426,7 +2490,11 @@ impl ObsidianGraphEngine {
                     if name == ".obsidian" || name == ".history" {
                         continue;
                     }
-                    stack.push(path);
+                    if let Ok(canon_dir) = dunce::canonicalize(&path) {
+                        if canon_dir.starts_with(&self.vault_root) {
+                            stack.push(canon_dir);
+                        }
+                    }
                 } else if meta.is_file() {
                     assets.insert(name.to_lowercase());
                     if let Ok(rel) = path.strip_prefix(&self.vault_root) {

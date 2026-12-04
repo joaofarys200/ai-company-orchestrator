@@ -1,4 +1,8 @@
-import type { ClientMessage, ServerMessage } from '../protocol/websocket';
+import {
+  sanitizeOutgoingClientMessage,
+  type ClientMessage,
+  type ServerMessage,
+} from '../protocol/websocket.ts';
 import { createTransportRequestId } from './JarvisTransport.ts';
 import {
   normalizeTransportTimeout,
@@ -73,6 +77,12 @@ export class TransportCorrelationRegistry {
     return this.activeStreams.size;
   }
 
+  sanitizeOutbound<T extends ClientMessage>(message: T): T {
+    return sanitizeOutgoingClientMessage(
+      message as unknown as Record<string, unknown>
+    ) as T;
+  }
+
   private markSettled(requestId: string): void {
     this.settledRequestIds.set(requestId, this.nowFn());
     while (this.settledRequestIds.size > this.maxSettledHistory) {
@@ -140,8 +150,9 @@ export class TransportCorrelationRegistry {
 
     const timeoutMs = normalizeTransportTimeout(options.timeoutMs, this.timeoutBounds);
     const attachRequestId = options.attachRequestId ?? true;
+    const cleaned = this.sanitizeOutbound(message);
     const outboundMessage = (
-      attachRequestId ? { ...message, request_id: requestId } : message
+      attachRequestId ? { ...cleaned, request_id: requestId } : cleaned
     ) as ClientMessage;
 
     const matchResponse =
@@ -289,8 +300,9 @@ export class TransportCorrelationRegistry {
     const timeoutMessage =
       options.timeoutMessage ?? `Tempo limite de stream excedido (${timeoutMs}ms) para ${message.type}.`;
     const attachRequestId = options.attachRequestId ?? true;
+    const cleaned = this.sanitizeOutbound(message);
     const outboundMessage = (
-      attachRequestId ? { ...message, request_id: requestId } : message
+      attachRequestId ? { ...cleaned, request_id: requestId } : cleaned
     ) as ClientMessage;
 
     let cancelStream: (reason?: string) => void = () => {};

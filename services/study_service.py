@@ -812,6 +812,19 @@ class StudyService:
     # Document Ingestion & Parsing
     # -----------------------------------------------------------------------
 
+    def _is_staged_import_path(self, file_path: str | Path) -> bool:
+        try:
+            imports_dir = self.storage_dir / "imports"
+            return is_path_within_roots(Path(file_path), [imports_dir])
+        except Exception:
+            return False
+
+    def _promote_staged_file(self, src_path: Path, dest_path: Path) -> str:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        if src_path.resolve() != dest_path.resolve():
+            shutil.copyfile(src_path, dest_path)
+        return str(dest_path)
+
     def ingest_document(
         self,
         file_path_or_content: str | bytes,
@@ -915,6 +928,15 @@ class StudyService:
         image_ocr_status: Optional[str] = None
         doc_dir = resolve_confined_path(self.storage_dir / "documents", document_id)
         assets_dir = resolve_confined_path(doc_dir, "assets")
+
+        if isinstance(file_path_or_content, str) and self._is_staged_import_path(file_path):
+            doc_dir.mkdir(parents=True, exist_ok=True)
+            perm_name = (
+                "original.pdf"
+                if source_type == "PDF"
+                else f"original{(Path(filename).suffix or Path(file_path).suffix or '.bin').lower()}"
+            )
+            file_path = self._promote_staged_file(Path(file_path), resolve_confined_path(doc_dir, perm_name))
 
         if source_type == "PDF":
             try:
@@ -1201,6 +1223,9 @@ class StudyService:
                 raise FileNotFoundError(f"Ficheiro de áudio não encontrado: {audio_file_path}")
             file_size = os.path.getsize(audio_file_path)
             source_hash = compute_file_sha256(audio_file_path)
+            if self._is_staged_import_path(audio_file_path):
+                local_aud_path = resolve_confined_path(self.video_service.audio_dir, f"{source_hash[:16]}_{filename}")
+                audio_file_path = self._promote_staged_file(Path(audio_file_path), local_aud_path)
 
         document_id = safe_document_id(existing_doc_id or f"doc_aud_{source_hash[:12]}")
         title = custom_title or Path(filename).stem.replace("_", " ").replace("-", " ").title()
@@ -1436,6 +1461,9 @@ class StudyService:
                     h.update(chunk)
             source_hash = h.hexdigest()
             raw_bytes = None
+            if self._is_staged_import_path(video_path):
+                local_vid_path = resolve_confined_path(self.video_service.videos_dir, f"{source_hash[:16]}_{filename}")
+                video_path = self._promote_staged_file(Path(video_path), local_vid_path)
 
         document_id = safe_document_id(existing_doc_id or f"doc_vid_{source_hash[:12]}")
         title = custom_title or Path(filename).stem.replace("_", " ").replace("-", " ").title()
@@ -3976,61 +4004,43 @@ class StudyService:
                 "document_id": cdoc.document_id,
             })
 
-        # 2. Pesquisar notas Markdown no Obsidian Vault (se existir)
-        vault_path = self.vault_root
-        if vault_path and vault_path.exists() and vault_tokens:
-            scored_notes: List[Tuple[int, str, str]] = []
-            for root, _, files in os.walk(str(vault_path)):
-                if ".obsidian" in root:
-                    continue
-                for f in files:
-                    if f.lower().endswith(".md"):
-                        full_p = Path(root) / f
-                        try:
-                            rel_p = str(full_p.relative_to(vault_path)).replace("\\", "/")
-                            content = full_p.read_text(encoding="utf-8", errors="ignore")
-                        except Exception:
-                            continue
+        # 2. Pesquisar notas Markdown no Obsidian Vault (via ObsidianRagService híbrido FTS5 + vetores)
+        active_vault_path: Path | None = None
+        default_vault = (self.workspace_root / "obsidian_vault").resolve()
+        if self.vault_root and self.vault_root.resolve() != default_vault:
+            if self.vault_root.exists():
+                active_vault_path = self.vault_root
+        else:
+            from services.obsidian_rag_service import resolve_active_vault_state
+            vault_state = resolve_active_vault_state()
+            if vault_state.state == "connected" and vault_state.canonical_root is not None:
+                active_vault_path = vault_state.canonical_root
+            elif self.vault_root and self.vault_root.exists():
+                active_vault_path = self.vault_root
 
-                        content_lower = content.lower()
-                        name_lower = f.lower()
+        if active_vault_path and active_vault_path.exists() and (query or doc_keywords):
+            rag_query_text = " ".join([query.strip(), *doc_keywords[:6]]).strip()
+            try:
+                from services.obsidian_rag_service import get_obsidian_rag_service
 
-                        score = 0
-                        for tok in vault_tokens:
-                            if tok in name_lower:
-                                score += 25
-                            score += content_lower.count(tok) * 2
-
-                        if score > 0:
-                            scored_notes.append((score, rel_p, content))
-
-            scored_notes.sort(key=lambda x: x[0], reverse=True)
-            for score, rel_p, content in scored_notes[:5]:
-                paragraphs = [
-                    p.strip()
-                    for p in content.split("\n\n")
-                    if len(p.strip()) > 25 and not p.strip().startswith("---")
-                ]
-                best_snippet = ""
-                best_p_score = -1
-                for p in paragraphs:
-                    p_lower = p.lower()
-                    p_score = sum(p_lower.count(t) for t in vault_tokens)
-                    if p_score > best_p_score:
-                        best_p_score = p_score
-                        best_snippet = p
-
-                snippet = best_snippet or (paragraphs[0] if paragraphs else content[:300])
-                snippet = snippet.replace("\n", " ").strip()
-                if len(snippet) > 380:
-                    snippet = snippet[:380] + "..."
-
-                results.append({
-                    "text": snippet,
-                    "source": f"obsidian_vault/{rel_p}",
-                    "score": min(score, 100),
-                    "title": rel_p.split("/")[-1].replace(".md", ""),
-                })
+                rag_out = get_obsidian_rag_service().search(
+                    rag_query_text,
+                    limit=5,
+                    vault_path_override=active_vault_path,
+                    auto_sync=True,
+                    min_score=0.05,
+                )
+                for hit in rag_out.get("hits") or []:
+                    results.append({
+                        "text": hit.excerpt,
+                        "source": f"obsidian_vault/{hit.rel_path}",
+                        "rel_path": hit.rel_path,
+                        "section_heading": hit.section_heading,
+                        "score": min(100, max(1, round(hit.score * 100))),
+                        "title": hit.note_title,
+                    })
+            except Exception:
+                pass
 
         results.sort(key=lambda r: int(r.get("score", 0)), reverse=True)
         return results[:6]
@@ -4544,6 +4554,12 @@ class StudyService:
         mantendo proveniência completa, estado de validação honesto (llm_grounded_verified vs extractive_unverified)
         e arquivamento automático de versões anteriores (nunca sobrescreve silenciosamente).
         """
+        from agents.obsidian_tools import is_external_vault_read_only
+
+        if is_external_vault_read_only():
+            raise PermissionError(
+                "[VAULT_READ_ONLY] O Vault externo do Obsidian está associado em modo só de leitura."
+            )
         if markdown_content is not None and not content:
             content = markdown_content
         clean_subj = "".join(c for c in subject if c.isalnum() or c in (" ", "-", "_")).strip() or "Geral"

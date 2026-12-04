@@ -699,6 +699,19 @@ describe('JarvisTransport & WebSocketTransportAdapter Compatibility', () => {
       { type: 'study_video_note_saved', document_id: 'vid-1', note: { id: 'n1', note_text: 'Key point' }, request_id: 'corr-vnote' },
       { type: 'study_video_progress_updated', document_id: 'vid-1', progress: { last_position_seconds: 42 }, request_id: 'corr-vprog' },
       { type: 'note_content', filename: 'note.md', content: '# Hi', request_id: 'corr-note' },
+      {
+        type: 'obsidian_vault_status',
+        status: {
+          state: 'connected',
+          configured: true,
+          source: 'user_configured',
+          vault_name: 'MyVault',
+          display_location: '~\\MyVault',
+          notes_count: 1,
+        },
+        notes: ['Note1.md'],
+        request_id: 'corr-vault',
+      },
     ];
 
     for (const rawEvent of criticalEvents) {

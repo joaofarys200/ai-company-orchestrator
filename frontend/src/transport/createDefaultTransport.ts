@@ -3,6 +3,7 @@ import {
   TauriTransportAdapter,
   type TauriTransportAdapterConfig,
 } from './TauriTransportAdapter.ts';
+// Non-Tauri browser & Playwright E2E test harness fallback; never instantiated inside Tauri WebView2.
 import {
   WebSocketTransportAdapter,
   type WebSocketTransportAdapterConfig,

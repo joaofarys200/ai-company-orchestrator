@@ -556,4 +556,187 @@ describe('TauriTransportAdapter domain dispatch & loopback tokens', () => {
     earlyAdapter.dispose();
     adapter.dispose();
   });
+
+  it('stages single Study documents via Rust dialog/drop commands and surfaces study_document_failed on IPC send rejection', async () => {
+    const customApis: TauriRuntimeApis = {
+      isTauri: () => true,
+      invoke: async <T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> => {
+        if (command === 'system_ping') {
+          return { ok: true, runtime: 'tauri-rust', timestamp_ms: Date.now() } as T;
+        }
+        if (command === 'get_loopback_config') {
+          return { base_url: 'http://127.0.0.1:56200', token: 'tok' } as T;
+        }
+        if (command === 'study_pick_and_stage_document') {
+          return {
+            import_token: 'imp_native123',
+            filename: 'IT Consumerization.pdf',
+            size_bytes: 2048,
+            source_type: 'PDF',
+            extension: 'pdf',
+          } as T;
+        }
+        if (command === 'study_stage_dropped_document') {
+          if (args?.path === 'C:\\Users\\joaor\\Desktop\\evil.exe') {
+            throw { code: 'INVALID_FILE_TYPE', message: "Formato '.exe' não suportado no Study." };
+          }
+          return {
+            import_token: 'imp_drop456',
+            filename: 'Paper.pdf',
+            size_bytes: 1024,
+            source_type: 'PDF',
+            extension: 'pdf',
+          } as T;
+        }
+        if (command === 'dispatch_client_message') {
+          const msg = (args?.message ?? {}) as Record<string, unknown>;
+          if (msg.type === 'study_upload_document' && typeof msg.file_path === 'string') {
+            throw {
+              code: 'SECURITY_VIOLATION',
+              message: `SECURITY_VIOLATION: Caminho '${msg.file_path}' fora das pastas autorizadas para importação.`,
+            };
+          }
+          return null as T;
+        }
+        return null as T;
+      },
+      listen: async () => () => {},
+    };
+
+    const adapter = new TauriTransportAdapter({ tauriApis: customApis });
+    adapter.connect();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const stagedPick = await adapter.system.selectAndStageStudyDocument?.({
+      title: 'Selecionar PDF',
+    });
+    assert.deepEqual(stagedPick, {
+      import_token: 'imp_native123',
+      filename: 'IT Consumerization.pdf',
+      size_bytes: 2048,
+      source_type: 'PDF',
+      extension: 'pdf',
+    });
+
+    const stagedDrop = await adapter.system.stageDroppedStudyDocument?.(
+      'C:\\Users\\joaor\\Desktop\\Paper.pdf'
+    );
+    assert.equal(stagedDrop?.import_token, 'imp_drop456');
+
+    await assert.rejects(
+      () => adapter.system.stageDroppedStudyDocument!('C:\\Users\\joaor\\Desktop\\evil.exe'),
+      (err: unknown) =>
+        err instanceof TransportError &&
+        err.message.includes('INVALID_FILE_TYPE') &&
+        err.message.includes('.exe')
+    );
+
+    const failures: Array<Record<string, unknown>> = [];
+    adapter.subscribe('study_document_failed', (msg) => {
+      failures.push(msg as unknown as Record<string, unknown>);
+    });
+
+    adapter.send({
+      type: 'study_upload_document',
+      filename: 'IT Consumerization.pdf',
+      file_path: 'C:\\Users\\joaor\\Desktop\\IT Consumerization.pdf',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].filename, 'IT Consumerization.pdf');
+    assert.ok(String(failures[0].error).includes('SECURITY_VIOLATION'));
+
+    adapter.dispose();
+  });
+
+  it('invokes typed Obsidian Vault status, native picker association, and removal commands cleanly', async () => {
+    let linked = false;
+    const customApis: TauriRuntimeApis = {
+      isTauri: () => true,
+      invoke: async <T = unknown>(command: string): Promise<T> => {
+        if (command === 'system_ping') {
+          return { ok: true, runtime: 'tauri-rust', timestamp_ms: Date.now() } as T;
+        }
+        if (command === 'get_loopback_config') {
+          return { base_url: 'http://127.0.0.1:56200', token: 'tok' } as T;
+        }
+        if (command === 'obsidian_get_vault_status') {
+          return (
+            linked
+              ? {
+                  status: {
+                    state: 'connected',
+                    configured: true,
+                    source: 'user_configured',
+                    vault_name: 'MyVault',
+                    display_location: '~\\Documents\\MyVault',
+                    notes_count: 2,
+                  },
+                  notes: ['Index.md', 'Notes/Idea.md'],
+                }
+              : {
+                  status: {
+                    state: 'unconfigured',
+                    configured: false,
+                    source: 'none',
+                    vault_name: null,
+                    display_location: null,
+                    notes_count: 0,
+                  },
+                  notes: [],
+                }
+          ) as T;
+        }
+        if (command === 'obsidian_pick_and_associate_vault') {
+          linked = true;
+          return {
+            status: {
+              state: 'connected',
+              configured: true,
+              source: 'user_configured',
+              vault_name: 'MyVault',
+              display_location: '~\\Documents\\MyVault',
+              notes_count: 2,
+            },
+            notes: ['Index.md', 'Notes/Idea.md'],
+          } as T;
+        }
+        if (command === 'obsidian_remove_vault') {
+          linked = false;
+          return {
+            status: {
+              state: 'unconfigured',
+              configured: false,
+              source: 'none',
+              vault_name: null,
+              display_location: null,
+              notes_count: 0,
+            },
+            notes: [],
+          } as T;
+        }
+        return null as T;
+      },
+      listen: async () => () => {},
+    };
+
+    const adapter = new TauriTransportAdapter({ tauriApis: customApis });
+    adapter.connect();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const initial = await adapter.system.getObsidianVaultStatus?.();
+    assert.equal(initial?.status.state, 'unconfigured');
+    assert.deepEqual(initial?.notes, []);
+
+    const associated = await adapter.system.pickAndAssociateObsidianVault?.();
+    assert.equal(associated?.status.state, 'connected');
+    assert.equal(associated?.status.vault_name, 'MyVault');
+    assert.deepEqual(associated?.notes, ['Index.md', 'Notes/Idea.md']);
+
+    const removed = await adapter.system.removeObsidianVault?.();
+    assert.equal(removed?.status.state, 'unconfigured');
+    assert.deepEqual(removed?.notes, []);
+
+    adapter.dispose();
+  });
 });

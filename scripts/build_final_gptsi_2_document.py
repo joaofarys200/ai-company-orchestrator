@@ -83,6 +83,8 @@ with open(docs_file, "w", encoding="utf-8") as f:
     f.write(final_doc)
 
 obsidian_file = Path("obsidian_vault/10 - Lectures/GPTSI/2026-10-22 - Reunião GPTSI 2 - Transcrição e Síntese.md")
+from workspace_policy import ensure_path_outside_readonly_vault
+ensure_path_outside_readonly_vault(obsidian_file)
 with open(obsidian_file, "w", encoding="utf-8") as f:
     f.write(final_doc)
 

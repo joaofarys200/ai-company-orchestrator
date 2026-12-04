@@ -146,7 +146,9 @@ transcript_path.write_text(final_full_doc, encoding="utf-8")
 print(f"Ficheiro atualizado em: {transcript_path}", flush=True)
 
 # Atualizar ficheiro no Obsidian Vault
+from workspace_policy import ensure_path_outside_readonly_vault
 obs_path = Path("obsidian_vault/10 - Lectures/GPTSI/2026-10-01 - Reunião GPTSI - Transcrição e Síntese.md")
+ensure_path_outside_readonly_vault(obs_path)
 obs_path.parent.mkdir(parents=True, exist_ok=True)
 obs_path.write_text(final_full_doc, encoding="utf-8")
 print(f"Ficheiro atualizado no Obsidian Vault em: {obs_path}", flush=True)

@@ -3,10 +3,30 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from types import SimpleNamespace
 from websocket_schema import WebSocketPayloadError, normalize_ws_message, validate_client_message
 from agents.mission_autonomy import AutonomyCycleResult
 from agents.mission_executor import MissionExecutorService
 from agents.mission_state import MissionStateStore
+from backend.websocket.context import WebSocketSessionState
+from backend.websocket.gateway import ConnectionManager
+from backend.websocket.handlers.common import WebSocketResponder
+from backend.websocket.handlers.missions import MissionWebSocketHandler
+
+
+def _dispatch_mission(
+    websocket,
+    msg: dict,
+    selected_project_id: str | None,
+    *,
+    planner,
+    executor=None,
+    autonomy=None,
+):
+    responder = WebSocketResponder(None, None, planner, ConnectionManager())
+    active_executor = executor if executor is not None else SimpleNamespace(mission_state=object())
+    handler = MissionWebSocketHandler(planner, active_executor, autonomy, responder)
+    return handler.handle(websocket, msg, WebSocketSessionState(selected_project_id))
 
 
 class WebSocketCollector:
@@ -135,31 +155,27 @@ class MissionWebSocketSchemaTest(unittest.TestCase):
 
 class MissionWebSocketDispatchTest(unittest.IsolatedAsyncioTestCase):
     async def test_dispatch_creates_and_returns_persistent_snapshot_without_execution(self):
-        import server
-
         with tempfile.TemporaryDirectory() as temp_dir:
             Path(temp_dir, "workspace", "projects", "task-app").mkdir(parents=True)
-            previous = server.mission_planner
-            server.mission_planner = MissionStateStore(temp_dir)
+            planner = MissionStateStore(temp_dir)
             websocket = WebSocketCollector()
-            try:
-                handled = await server.dispatch_mission_operation(websocket, {
+            await _dispatch_mission(
+                websocket,
+                {
                     "type": "mission_create",
                     "project_id": "task-app",
                     "title": "Manual",
                     "objective": "Persistir sem executar",
                     "mission_id": "manual-mission",
-                }, "task-app")
-            finally:
-                server.mission_planner = previous
-            self.assertTrue(handled)
+                },
+                "task-app",
+                planner=planner,
+            )
             self.assertEqual([item["type"] for item in websocket.messages], ["mission_snapshot", "mission_list"])
             self.assertTrue(websocket.messages[0]["data"]["read_only_execution"])
             self.assertEqual(websocket.messages[0]["data"]["mission"]["status"], "DRAFT")
 
     async def test_dispatch_executes_only_selected_ready_work_package(self):
-        import server
-
         async def builder(_prompt):
             return {
                 "project_name": "Built",
@@ -192,31 +208,26 @@ class MissionWebSocketDispatchTest(unittest.IsolatedAsyncioTestCase):
             executor = MissionExecutorService(
                 temp_dir, mission_state=store, coding_service=object(), project_builder_runner=builder
             )
-            previous_planner = server.mission_planner
-            previous_executor = server.mission_executor_service
-            server.mission_planner = store
-            server.mission_executor_service = executor
             websocket = WebSocketCollector()
-            try:
-                handled = await server.dispatch_mission_operation(websocket, {
+            await _dispatch_mission(
+                websocket,
+                {
                     "type": "mission_execute_work_package",
                     "project_id": "task-app",
                     "mission_id": "m",
                     "work_package_id": "wp",
                     "expected_mission_version": snapshot["mission"]["version"],
                     "expected_work_package_version": snapshot["work_packages"][0]["version"],
-                }, "task-app")
-            finally:
-                server.mission_planner = previous_planner
-                server.mission_executor_service = previous_executor
-            self.assertTrue(handled)
+                },
+                "task-app",
+                planner=store,
+                executor=executor,
+            )
             self.assertEqual([item["type"] for item in websocket.messages], ["mission_snapshot", "mission_list"])
             self.assertEqual(websocket.messages[0]["data"]["executions"][0]["status"], "WAITING_FOR_REVIEW")
             self.assertFalse(websocket.messages[0]["data"]["autonomous_execution"])
 
     async def test_dispatch_runs_only_explicit_confirmed_autonomy_cycle(self):
-        import server
-
         class FakeAutonomyController:
             def __init__(self):
                 self.calls = []
@@ -265,32 +276,23 @@ class MissionWebSocketDispatchTest(unittest.IsolatedAsyncioTestCase):
                 project_builder_runner=lambda _prompt: None,
             )
             autonomy = FakeAutonomyController()
-            previous_planner = server.mission_planner
-            previous_executor = server.mission_executor_service
-            previous_autonomy = server.mission_autonomy_controller
-            server.mission_planner = store
-            server.mission_executor_service = executor
-            server.mission_autonomy_controller = autonomy
             websocket = WebSocketCollector()
-            try:
-                handled = await server.dispatch_mission_operation(
-                    websocket,
-                    {
-                        "type": "mission_autonomy_run",
-                        "project_id": "task-app",
-                        "mission_id": "m",
-                        "expected_mission_version": snapshot["mission"]["version"],
-                        "max_work_packages": 1,
-                        "confirmed": True,
-                        "test_mode": True,
-                    },
-                    "task-app",
-                )
-            finally:
-                server.mission_planner = previous_planner
-                server.mission_executor_service = previous_executor
-                server.mission_autonomy_controller = previous_autonomy
-            self.assertTrue(handled)
+            await _dispatch_mission(
+                websocket,
+                {
+                    "type": "mission_autonomy_run",
+                    "project_id": "task-app",
+                    "mission_id": "m",
+                    "expected_mission_version": snapshot["mission"]["version"],
+                    "max_work_packages": 1,
+                    "confirmed": True,
+                    "test_mode": True,
+                },
+                "task-app",
+                planner=store,
+                executor=executor,
+                autonomy=autonomy,
+            )
             self.assertEqual(
                 [item["type"] for item in websocket.messages],
                 ["mission_snapshot", "mission_list"],

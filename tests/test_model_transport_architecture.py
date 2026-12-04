@@ -117,7 +117,7 @@ class ModelTransportArchitectureTest(unittest.TestCase):
 
     def test_known_local_consumers_use_model_harness(self):
         expectations = {
-            Path("server.py"): "ModelExecutionService",
+            Path("backend/services/model_service.py"): "ModelExecutionService",
             Path("agents/orchestrator/__init__.py"):
                 "get_model_harness",
             Path("agents/orchestrator/project_builder.py"):

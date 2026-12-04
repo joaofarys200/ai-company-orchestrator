@@ -45,6 +45,10 @@ This document records the licensing terms, attribution notices, and redistributi
 | **pypdfium2** (+ PDFium) | `5.13.0` | `Apache-2.0` / `BSD-3-Clause` | `AMD64` (`x86_64`) |
 | **pdfplumber** | `0.11.10` | `MIT` | Pure Python |
 | **sounddevice** (+ PortAudio) | `0.5.6` | `MIT` | `AMD64` (`libportaudio64bit.dll`) |
+| **faster-whisper** / **CTranslate2** / **ONNX Runtime** | `1.2.1` / `4.9.0` / `1.32.0` | `MIT` | `AMD64` |
+| **PyAV (`av`)** | `16.1.0` | `BSD-3-Clause` (wheels bundle `LGPLv2.1+` FFmpeg libs) | `AMD64` |
+| **webrtcvad-wheels** | `2.0.14.post1` | `MIT` | `AMD64` |
+| **huggingface-hub** / **tokenizers** | `1.33.0` / `0.23.2` | `Apache-2.0` | `AMD64` / Pure Python |
 | **Pillow** | `12.3.0` | `MIT-CMU` (`HPND`) | `AMD64` (`x86_64`) |
 | **python-docx** | `1.2.0` | `MIT` | Pure Python |
 | **cryptography** | `50.0.0` | `Apache-2.0` / `BSD-3-Clause` | `AMD64` (`x86_64`) |
@@ -52,3 +56,15 @@ This document records the licensing terms, attribution notices, and redistributi
 | **tree-sitter** & grammars | `0.26.0` / `0.25.0` | `MIT` | `AMD64` (`x86_64`) |
 | **requests** / **httpx** / **websockets** | `2.34.2` / `0.28.1` / `17.0.1` | `Apache-2.0` / `BSD-3-Clause` | Pure Python |
 | **Microsoft VC++ CRT** (`vcruntime140*.dll`, `msvcp140*.dll`) | MSVC 14.x | Microsoft Runtime Redistributable DLLs | `AMD64` (`x86_64`) |
+
+---
+
+## 4. Phase 7 Dependency Preservation Audit
+
+Legacy Local Voice STT/TTS modules (`voice_service.py`, `services/voice_tts.py`, `backend/services/voice_service.py`), legacy `server.py`, `backend/websocket/registry.py`, `WebSocketGateway`, and retired `workers/knowledge_worker.py` were removed in Phase 7. The third-party libraries above remain bundled in `runtime-bundle.zip` due to **verified active production dependencies**:
+
+- **`sounddevice` + `webrtcvad-wheels` + `websockets` + `numpy`**: required by `gemini_live.py` (continuous duplex audio I/O, barge-in speech gating, `BidiGenerateContent` WebSocket streaming), `services/lecture_recorder.py` (`sounddevice` lecture microphone capture), and `services/obsidian_rag_service.py` (`numpy` vector normalization/similarity).
+- **`faster-whisper` + `ctranslate2` + `onnxruntime` + `av` + `huggingface-hub` + `tokenizers`**: required by `services/lecture_synthesizer.py`, `services/study_ai_engine.py`, `services/video_intelligence_service.py`, and `services/study_service.py` for offline audio/video/lecture transcription (`WhisperModel`).
+- **`imageio-ffmpeg`**: required out-of-process by `services/video_intelligence_service.py` and `services/study_ai_engine.py` (`ffmpeg-win-x86_64-v7.1.exe`).
+- **Excluded Browser/Test Harness Packages (`playwright`, `pytest`)**: intentionally omitted from `runtime-bundle.zip` (~106 MB Playwright driver savings); in packaged installers `PlaywrightDomBackend` and `ComputerAgent` fail closed cleanly with `BROWSER_BACKEND_UNAVAILABLE` and surface explicit `windows_uia` / `desktop_win32` fallback targets.
+- Static type stubs/compile artifacts (`.pyi`, `.pyx`, `.pxi`, `.lib`) and `doc` directories inside `site-packages/` are stripped during `scripts/prepare_python_runtime.py` packaging.

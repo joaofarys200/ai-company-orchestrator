@@ -6,21 +6,38 @@ import {
   History,
   AtSign,
   Mic,
+  MicOff,
+  Square,
+  Volume2,
+  VolumeX,
   X,
   Upload,
   AlertCircle,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { ChatAttachment } from './types';
+import type { VoiceCaptureMode, VoiceLanguage } from '../../protocol/websocket';
+import { getVoiceVisualMeta } from '../workspace/voiceUi';
+import { validateChatPromptSubmission } from '../sync/phase5Guards';
 import { ChatAttachmentBar, formatFileSize } from './ChatAttachmentBar';
 
 interface ChatPromptInputProps {
-  onSendMessage: (text: string, attachments: ChatAttachment[]) => void;
+  onSendMessage: (text: string, attachments: ChatAttachment[]) => boolean | void;
+  isConnected?: boolean;
   promptHistory: string[];
   projectFiles: { [filename: string]: string };
   isHandsFree: boolean;
   voiceStatus: string;
+  voiceMode?: VoiceCaptureMode;
+  voiceLanguage?: VoiceLanguage;
+  voiceError?: string | null;
+  voiceTtsEnabled?: boolean;
   onToggleHandsFree: () => void;
+  onStartSingleVoice?: () => void;
+  onSetVoiceLanguage?: (lang: VoiceLanguage) => void;
+  onToggleTts?: (enabled: boolean) => void;
+  onCancelVoice?: () => void;
+  onStopSpeaking?: () => void;
   availableCommands?: Array<{ cmd: string; desc: string }>;
   placeholder?: string;
 }
@@ -38,11 +55,21 @@ const MAX_DOC_SIZE_BYTES = 2.5 * 1024 * 1024; // 2.5MB
 
 export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
   onSendMessage,
+  isConnected = true,
   promptHistory,
   projectFiles,
   isHandsFree,
   voiceStatus,
+  voiceMode = 'hands_free',
+  voiceLanguage = 'auto',
+  voiceError = null,
+  voiceTtsEnabled = true,
   onToggleHandsFree,
+  onStartSingleVoice,
+  onSetVoiceLanguage,
+  onToggleTts,
+  onCancelVoice,
+  onStopSpeaking,
   availableCommands = DEFAULT_COMMANDS,
   placeholder = 'Diz ao Jarvis o que analisar, criar ou executar... podes anexar fotos, documentos ou usar @ficheiro',
 }) => {
@@ -64,6 +91,7 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
   const [selectedAtIndex, setSelectedAtIndex] = useState(0);
   const [mentionedFiles, setMentionedFiles] = useState<string[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -325,17 +353,35 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
   };
 
   const handleSubmit = () => {
-    const cleanText = text.trim();
-    if (!cleanText && attachments.length === 0) return;
+    const check = validateChatPromptSubmission({
+      text,
+      attachmentsCount: attachments.length,
+      isConnected,
+      isSubmitting: submittingRef.current,
+    });
+    if (!check.valid) {
+      setUploadError(check.error || 'Não foi possível enviar a mensagem.');
+      return;
+    }
 
-    onSendMessage(cleanText, attachments);
-    setText('');
-    setAttachments([]);
-    setMentionedFiles([]);
-    setShowCommands(false);
-    setShowAtPicker(false);
-    setHistoryIndex(-1);
-    setUploadError(null);
+    submittingRef.current = true;
+    try {
+      const cleanText = text.trim();
+      const accepted = onSendMessage(cleanText, attachments);
+      if (accepted === false) {
+        setUploadError('Envio recusado pelo transporte (verifica a ligação ao servidor JARVIS). A tua mensagem foi mantida.');
+        return;
+      }
+      setText('');
+      setAttachments([]);
+      setMentionedFiles([]);
+      setShowCommands(false);
+      setShowAtPicker(false);
+      setHistoryIndex(-1);
+      setUploadError(null);
+    } finally {
+      submittingRef.current = false;
+    }
   };
 
   return (
@@ -402,9 +448,9 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
           {mentionedFiles.map((fname) => (
             <span
               key={fname}
-              className="flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded bg-violet-300/10 border border-violet-300/25 text-violet-200"
+              className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-violet-500/15 border border-violet-400/30 text-violet-200"
             >
-              <AtSign className="w-2.5 h-2.5" />
+              <AtSign className="w-3 h-3" />
               {fname}
             </span>
           ))}
@@ -418,7 +464,7 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 4 }}
-            className="absolute bottom-full left-4 right-4 bg-[#080c18] border border-cyan-300/25 rounded-t-md shadow-2xl z-50 max-h-48 overflow-y-auto backdrop-blur-md"
+            className="absolute bottom-full left-4 right-4 bg-[#0b111a] border border-cyan-400/35 rounded-t-md shadow-2xl z-50 max-h-48 overflow-y-auto"
           >
             {filteredCmds.map((c, idx) => (
               <div
@@ -428,12 +474,12 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
                   setShowCommands(false);
                 }}
                 onMouseEnter={() => setSelectedCmdIndex(idx)}
-                className={`flex flex-col p-2.5 border-b border-white/8 cursor-pointer transition-colors ${
-                  idx === selectedCmdIndex ? 'bg-cyan-300/10' : 'hover:bg-white/[0.05]'
+                className={`flex flex-col p-2.5 border-b border-slate-800/80 cursor-pointer transition-colors ${
+                  idx === selectedCmdIndex ? 'bg-cyan-400/12' : 'hover:bg-white/[0.05]'
                 }`}
               >
                 <span className="font-mono text-xs font-semibold text-cyan-200">{c.cmd}</span>
-                <span className="text-[10px] text-gray-500">{c.desc}</span>
+                <span className="text-[11px] text-slate-300 mt-0.5">{c.desc}</span>
               </div>
             ))}
           </motion.div>
@@ -447,20 +493,20 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 4 }}
-            className="absolute bottom-full left-4 right-4 bg-[#080c18] border border-violet-300/25 rounded-t-md shadow-2xl z-50 max-h-48 overflow-y-auto backdrop-blur-md"
+            className="absolute bottom-full left-4 right-4 bg-[#0b111a] border border-violet-400/35 rounded-t-md shadow-2xl z-50 max-h-48 overflow-y-auto"
           >
-            <div className="flex items-center gap-1.5 px-3 py-2 border-b border-white/8 text-[10px] text-gray-500">
-              <AtSign className="w-3 h-3 text-violet-300" />
+            <div className="flex items-center gap-1.5 px-3 py-2 border-b border-slate-800/80 text-[11px] text-slate-300">
+              <AtSign className="w-3.5 h-3.5 text-violet-300" />
               <span>Referenciar ficheiro do projeto</span>
-              {atQuery && <span className="text-violet-400 font-bold">"{atQuery}"</span>}
+              {atQuery && <span className="text-violet-300 font-bold">"{atQuery}"</span>}
             </div>
             {filteredAtFiles.map((fname, idx) => (
               <div
                 key={fname}
                 onClick={() => selectAtFile(fname)}
                 onMouseEnter={() => setSelectedAtIndex(idx)}
-                className={`flex items-center gap-2 px-3 py-2 border-b border-white/8 cursor-pointer transition-colors ${
-                  idx === selectedAtIndex ? 'bg-violet-300/10' : 'hover:bg-white/[0.05]'
+                className={`flex items-center gap-2 px-3 py-2 border-b border-slate-800/80 cursor-pointer transition-colors ${
+                  idx === selectedAtIndex ? 'bg-violet-400/12' : 'hover:bg-white/[0.05]'
                 }`}
               >
                 <span className="font-mono text-xs text-violet-200">@{fname}</span>
@@ -471,7 +517,7 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
       </AnimatePresence>
 
       {/* Main Expansive Input Area */}
-      <div className="relative rounded-lg border border-white/10 bg-black/45 focus-within:border-cyan-300/40 focus-within:ring-1 focus-within:ring-cyan-300/20 transition-all shadow-inner">
+      <div className="relative rounded-lg border border-slate-700/80 bg-[#0b111a] focus-within:border-sky-400/60 focus-within:ring-1 focus-within:ring-sky-400/25 transition-all shadow-inner">
         <textarea
           ref={textareaRef}
           value={text}
@@ -480,17 +526,17 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
           onPaste={handlePaste}
           placeholder={placeholder}
           rows={3}
-          className="w-full min-h-[96px] max-h-[240px] p-3 text-sm text-gray-100 placeholder-gray-500 outline-none resize-none bg-transparent leading-relaxed"
+          className="w-full min-h-[96px] max-h-[240px] p-3 text-sm text-slate-100 placeholder-slate-400 outline-none resize-none bg-transparent leading-relaxed"
           style={{ scrollbarWidth: 'thin' }}
         />
 
         {/* Input Bottom Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 p-2 border-t border-white/5 bg-white/[0.015]">
+        <div className="flex flex-wrap items-center justify-between gap-2 p-2 border-t border-slate-800/80 bg-[#0f1722]/80">
           <div className="flex items-center gap-1">
             {/* Attach Document */}
             <button
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center justify-center h-8 w-8 rounded text-gray-400 hover:text-cyan-200 hover:bg-white/[0.08] transition-all cursor-pointer"
+              className="flex items-center justify-center h-8 w-8 rounded text-slate-300 hover:text-cyan-200 hover:bg-white/[0.08] transition-all cursor-pointer"
               title="Anexar documento ou código"
             >
               <Paperclip className="w-4 h-4" />
@@ -499,7 +545,7 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
             {/* Attach Photo / Image */}
             <button
               onClick={() => imageInputRef.current?.click()}
-              className="flex items-center justify-center h-8 w-8 rounded text-gray-400 hover:text-cyan-200 hover:bg-white/[0.08] transition-all cursor-pointer"
+              className="flex items-center justify-center h-8 w-8 rounded text-slate-300 hover:text-cyan-200 hover:bg-white/[0.08] transition-all cursor-pointer"
               title="Adicionar foto ou imagem para contexto"
             >
               <ImageIcon className="w-4 h-4" />
@@ -510,8 +556,8 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
               onClick={() => setShowHistoryModal((prev) => !prev)}
               className={`flex items-center justify-center h-8 w-8 rounded transition-all cursor-pointer ${
                 showHistoryModal
-                  ? 'bg-cyan-300/15 text-cyan-200'
-                  : 'text-gray-400 hover:text-cyan-200 hover:bg-white/[0.08]'
+                  ? 'bg-cyan-400/15 text-cyan-200'
+                  : 'text-slate-300 hover:text-cyan-200 hover:bg-white/[0.08]'
               }`}
               title="Histórico de prompts anteriores (ou usa Seta Cima)"
             >
@@ -524,38 +570,110 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
                 setText((prev) => `${prev}@`);
                 textareaRef.current?.focus();
               }}
-              className="flex items-center justify-center h-8 w-8 rounded text-gray-400 hover:text-violet-200 hover:bg-white/[0.08] transition-all cursor-pointer"
+              className="flex items-center justify-center h-8 w-8 rounded text-slate-300 hover:text-violet-200 hover:bg-white/[0.08] transition-all cursor-pointer"
               title="Referenciar ficheiro do projeto (@)"
             >
               <AtSign className="w-4 h-4" />
             </button>
 
-            {/* Voice Command */}
+            {/* Voice Commands (Hands-Free / Single / Cancel / Stop TTS) */}
             <button
               onClick={onToggleHandsFree}
-              className={`flex items-center justify-center h-8 w-8 rounded transition-all cursor-pointer ${
-                voiceStatus === 'listening'
-                  ? 'bg-rose-500/20 text-rose-300 animate-pulse'
+              className={`flex items-center gap-1.5 h-8 px-2 rounded transition-all cursor-pointer ${
+                voiceStatus === 'capturing'
+                  ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45'
+                  : voiceStatus === 'error'
+                  ? 'bg-rose-500/20 text-rose-200 border border-rose-400/45'
                   : isHandsFree
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : 'text-gray-400 hover:text-white hover:bg-white/[0.08]'
+                  ? getVoiceVisualMeta(voiceStatus, voiceError).badgeClass
+                  : 'text-slate-300 hover:text-white hover:bg-white/[0.08]'
               }`}
-              title={isHandsFree ? 'Comando por voz ativo' : 'Ativar comando por voz'}
+              title={getVoiceVisualMeta(voiceStatus, voiceError).label}
             >
-              <Mic className="w-4 h-4" />
+              {isHandsFree || voiceStatus === 'listening' ? (
+                <Mic className="w-3.5 h-3.5" />
+              ) : (
+                <MicOff className="w-3.5 h-3.5" />
+              )}
+              {voiceStatus !== 'offline' && (
+                <span className="text-[11px] font-medium">
+                  {voiceMode === 'single' && voiceStatus !== 'error' ? '1x · ' : ''}
+                  {getVoiceVisualMeta(voiceStatus, voiceError).shortLabel}
+                </span>
+              )}
             </button>
+
+            {onStartSingleVoice && voiceStatus === 'offline' && (
+              <button
+                onClick={onStartSingleVoice}
+                className="flex items-center justify-center h-8 px-2 rounded text-[11px] font-medium text-slate-300 hover:text-sky-200 hover:bg-white/[0.08] transition-all cursor-pointer"
+                title="Ditado de 1 enunciado (modo normal)"
+              >
+                1x
+              </button>
+            )}
+
+            {onSetVoiceLanguage && (
+              <button
+                onClick={() => {
+                  const order: VoiceLanguage[] = ['auto', 'pt', 'en'];
+                  const next = order[(order.indexOf(voiceLanguage) + 1) % order.length];
+                  onSetVoiceLanguage(next);
+                }}
+                className="flex items-center justify-center h-8 px-1.5 rounded text-[10px] font-mono uppercase text-slate-300 hover:text-white hover:bg-white/[0.08] transition-all cursor-pointer"
+                title={`Idioma de voz: ${voiceLanguage.toUpperCase()} (clicar para alternar AUTO / PT / EN)`}
+              >
+                {voiceLanguage}
+              </button>
+            )}
+
+            {onToggleTts && (
+              <button
+                onClick={() => onToggleTts(!voiceTtsEnabled)}
+                className={`flex items-center justify-center h-8 w-7 rounded transition-all cursor-pointer ${
+                  voiceTtsEnabled ? 'text-cyan-300 hover:bg-white/[0.08]' : 'text-slate-500 hover:text-slate-300'
+                }`}
+                title={voiceTtsEnabled ? 'Voz TTS ativa' : 'Voz TTS desligada'}
+              >
+                {voiceTtsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
+            )}
+
+            {getVoiceVisualMeta(voiceStatus, voiceError).canStopSpeaking && onStopSpeaking && (
+              <button
+                onClick={onStopSpeaking}
+                className="flex items-center gap-1 h-8 px-2 rounded bg-cyan-500/20 text-cyan-200 hover:bg-cyan-500/30 text-[11px] font-medium transition-all cursor-pointer"
+                title="Interromper reprodução falada"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>Parar</span>
+              </button>
+            )}
+
+            {!getVoiceVisualMeta(voiceStatus, voiceError).canStopSpeaking &&
+              getVoiceVisualMeta(voiceStatus, voiceError).canCancel &&
+              voiceStatus !== 'listening' &&
+              onCancelVoice && (
+                <button
+                  onClick={onCancelVoice}
+                  className="flex items-center gap-1 h-8 px-2 rounded bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 text-[11px] font-medium transition-all cursor-pointer"
+                  title="Cancelar captura/transcrição"
+                >
+                  <Square className="w-3 h-3" />
+                </button>
+              )}
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-gray-600 hidden sm:inline">
-              <kbd className="px-1 py-0.5 rounded bg-white/[0.06] border border-white/10">Shift+Enter</kbd> nova linha
+            <span className="text-[11px] text-slate-400 hidden sm:inline">
+              <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 font-mono">Shift+Enter</kbd> nova linha
             </span>
 
             {/* Submit Directive Button */}
             <button
               onClick={handleSubmit}
               disabled={!text.trim() && attachments.length === 0}
-              className="flex items-center gap-2 h-8 px-4 rounded-md bg-cyan-300 hover:bg-cyan-200 disabled:opacity-40 disabled:cursor-not-allowed text-black font-semibold text-xs transition-all cursor-pointer shadow-[0_2px_12px_rgba(103,232,249,0.18)] active:scale-98"
+              className="flex items-center gap-2 h-8 px-4 rounded-md bg-sky-400 hover:bg-sky-300 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-semibold text-xs transition-all cursor-pointer shadow-[0_2px_12px_rgba(56,189,248,0.18)] active:scale-98"
             >
               <span>Executar</span>
               <Send className="w-3.5 h-3.5" />
@@ -571,16 +689,16 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 8 }}
-            className="absolute bottom-full left-4 right-4 bg-[#080d1a] border border-cyan-400/25 rounded-lg shadow-2xl p-3 z-50 max-h-72 flex flex-col backdrop-blur-xl"
+            className="absolute bottom-full left-4 right-4 bg-[#0b111a] border border-cyan-400/35 rounded-lg shadow-2xl p-3 z-50 max-h-72 flex flex-col"
           >
-            <div className="flex items-center justify-between pb-2 border-b border-white/8 mb-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-200">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800 mb-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                 <History className="w-3.5 h-3.5 text-cyan-300" />
                 <span>Histórico de pedidos anteriores</span>
               </div>
               <button
                 onClick={() => setShowHistoryModal(false)}
-                className="text-gray-400 hover:text-white p-1 rounded"
+                className="text-slate-300 hover:text-white p-1 rounded"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -591,12 +709,12 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
               value={historySearch}
               onChange={(e) => setHistorySearch(e.target.value)}
               placeholder="Pesquisar pedidos anteriores..."
-              className="w-full h-7 px-2 text-xs bg-black/60 border border-white/10 rounded text-gray-200 placeholder-gray-600 outline-none mb-2"
+              className="w-full h-8 px-2.5 text-xs bg-[#080c12] border border-slate-700 rounded text-slate-100 placeholder-slate-400 outline-none mb-2"
             />
 
             <div className="flex-1 overflow-y-auto space-y-1" style={{ scrollbarWidth: 'thin' }}>
               {filteredHistory.length === 0 ? (
-                <div className="text-center py-6 text-gray-500 text-xs">
+                <div className="text-center py-6 text-slate-400 text-xs">
                   Nenhum pedido anterior registado.
                 </div>
               ) : (
@@ -608,14 +726,14 @@ export const ChatPromptInput: React.FC<ChatPromptInputProps> = ({
                       setShowHistoryModal(false);
                       textareaRef.current?.focus();
                     }}
-                    className="p-2 rounded bg-white/[0.025] hover:bg-cyan-300/10 border border-white/5 hover:border-cyan-300/25 cursor-pointer text-xs text-gray-300 hover:text-cyan-100 transition-all font-mono truncate"
+                    className="p-2 rounded bg-[#0f1722] hover:bg-cyan-400/10 border border-slate-800 hover:border-cyan-400/30 cursor-pointer text-xs text-slate-200 hover:text-cyan-100 transition-all font-mono truncate"
                   >
                     {item}
                   </div>
                 ))
               )}
             </div>
-            <div className="text-[10px] text-gray-500 pt-2 border-t border-white/8 text-center font-mono">
+            <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-800 text-center font-mono">
               Dica: Também podes usar as teclas Seta Cima/Baixo na caixa de texto.
             </div>
           </motion.div>

@@ -19,6 +19,7 @@ import {
   missionRuntimeStore,
 } from '../stores/missionRuntimeStore';
 import { useAppSession } from '../../../context/AppSessionContext';
+import { Modal } from '../../../components/Modal';
 import type { MissionData } from '../../../protocol/websocket';
 
 interface MissionListViewProps {
@@ -201,9 +202,9 @@ export const MissionListView: React.FC<MissionListViewProps> = ({
   };
 
   return (
-    <div className="flex h-full flex-col bg-[#0b1015] text-zinc-200">
+    <div className="flex h-full flex-col bg-[#080c12] text-slate-200">
       {/* 1. TOP BAR: TITLE, FILTERS & CONNECTION STATUS */}
-      <div className="border-b border-white/[0.08] bg-[#0e161c]/80 px-6 py-4 backdrop-blur-md">
+      <div className="border-b border-slate-800/80 bg-[#0b111a] px-6 py-3.5">
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
             <div className="flex items-center gap-2.5">
@@ -222,7 +223,7 @@ export const MissionListView: React.FC<MissionListViewProps> = ({
                   </>
                 ) : store.connectionState === 'RECONNECTING' ? (
                   <>
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-ping" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
                     <span className="text-amber-300">A reconectar…</span>
                   </>
                 ) : (
@@ -232,7 +233,10 @@ export const MissionListView: React.FC<MissionListViewProps> = ({
                   </>
                 )}
                 {store.isSyncing && (
-                  <span className="ml-1 text-[10px] text-cyan-400 animate-pulse">· Syncing…</span>
+                  <span className="ml-1 inline-flex items-center gap-1 text-[10px] text-sky-400">
+                    <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                    <span>A sincronizar</span>
+                  </span>
                 )}
               </div>
             </div>
@@ -496,43 +500,46 @@ export const MissionListView: React.FC<MissionListViewProps> = ({
       </div>
 
       {/* 4. EXPLICIT MODAL: REMOVE FROM HISTORY CONFIRMATION */}
-      {missionToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-md rounded-xl border border-white/10 bg-[#0d1419] p-6 shadow-2xl">
-            <div className="flex items-center gap-3 text-rose-400 mb-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-500/10 border border-rose-500/20">
-                <Trash2 className="h-5 w-5" />
+      <Modal
+        isOpen={Boolean(missionToDelete)}
+        onClose={() => setMissionToDelete(null)}
+        title="Remover do histórico?"
+        size="md"
+        footer={(
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setMissionToDelete(null)}
+              className="rounded-lg border border-slate-700 bg-[#0f1722] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={confirmDelete}
+              className="rounded-lg border border-rose-500/40 bg-rose-500/20 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+            >
+              Confirmar Remoção
+            </button>
+          </div>
+        )}
+      >
+        {missionToDelete && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-3 text-rose-400">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-500/10 border border-rose-500/20 shrink-0">
+                <Trash2 className="h-4 w-4" />
               </div>
-              <h2 className="text-base font-semibold text-white">Remover do histórico?</h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Esta ação remove a missão <strong className="text-white">"{missionToDelete.title}"</strong> ({missionToDelete.mission_id}) do histórico do projeto <strong className="text-sky-300">"{missionToDelete.project_name || projectMap[missionToDelete.project_id] || missionToDelete.project_id}"</strong>.
+              </p>
             </div>
-
-            <p className="text-xs text-zinc-300 leading-relaxed mb-4">
-              Esta ação remove a missão <strong className="text-white">"{missionToDelete.title}"</strong> ({missionToDelete.mission_id}) do histórico do projeto <strong className="text-cyan-300">"{missionToDelete.project_name || projectMap[missionToDelete.project_id] || missionToDelete.project_id}"</strong>. A execução já terminou.
-            </p>
-
-            <div className="rounded-lg border border-white/5 bg-black/30 p-3 text-[11px] text-zinc-400 mb-5">
+            <div className="rounded-lg border border-slate-800 bg-[#080c12] p-3 text-[11px] text-slate-400">
               O registo da missão e os ficheiros de estado associados serão expurgados. Esta operação é irreversível.
             </div>
-
-            <div className="flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setMissionToDelete(null)}
-                className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-white/[0.08]"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={confirmDelete}
-                className="rounded-lg border border-rose-500/40 bg-rose-500/20 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/30 hover:border-rose-500/60"
-              >
-                Confirmar Remoção
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 };

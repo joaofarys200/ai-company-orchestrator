@@ -300,6 +300,47 @@ async def execute_study_tool(
                 },
                 ensure_ascii=False,
             )
+        if study_service is None and router is None:
+            shared_svc = None
+            try:
+                from backend.runtime_bridge import get_application_services
+
+                app_services = get_application_services()
+                if app_services is not None:
+                    shared_svc = getattr(app_services, "study_service", None)
+            except Exception:
+                shared_svc = None
+
+            if shared_svc is None:
+                from workers.common.action_bus import ActionBusClient
+
+                if ActionBusClient.is_available():
+                    action_res = await ActionBusClient.dispatch_action(
+                        "study.execute",
+                        {
+                            "tool_name": tool_name,
+                            "arguments": args,
+                            **({"chat_session_id": normalized_sid} if normalized_sid else {}),
+                            "require_chat_session": require_chat_session,
+                        },
+                        timeout_ms=int(max(1.0, float(timeout_seconds)) * 1000),
+                    )
+                    if action_res.ok and isinstance(action_res.result, dict):
+                        return json.dumps(action_res.result, ensure_ascii=False)
+                    return json.dumps(
+                        {
+                            "status": "FAILED",
+                            "capability": capability.value,
+                            "request_id": action_res.request_id,
+                            "action_state": action_res.state.value,
+                            "error_code": (action_res.error or {}).get("code", action_res.state.value),
+                            "error_message": action_res.error_message(
+                                f"Falha ao executar '{tool_name}' via Action Bus ({action_res.state.value})."
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
+
         svc = _resolve_shared_study_service(study_service)
         shared_coord = getattr(svc, "_study_coordinator", None)
         active_router = router or (shared_coord.router if shared_coord is not None else StudyCapabilityRouter(svc))

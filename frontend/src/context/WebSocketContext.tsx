@@ -2,13 +2,25 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import { missionRuntimeStore } from '../features/missions/stores/missionRuntimeStore';
 import { usePermissionStore } from '../features/permissions/PermissionStore';
 import {
+  operationSyncStore,
+  useOperationSyncStore,
+  type ActionOperationRecord,
+  type SyncMetrics,
+} from '../features/sync/operationSyncStore';
+import {
   createDefaultTransport,
   useOptionalTransport,
   type JarvisTransport,
   type ResponseDecision,
+  type TauriPingResult,
+  type WorkerHealthSnapshot,
 } from '../transport';
 import {
   normalizeServerMessage,
+  type ActionStatusData,
+  type ComputerEnvironmentContextData,
+  type OrchestrationRunData,
+  type PermissionRequestData,
   type ServerMessage,
   type ActiveTemplate,
   type ArenaState,
@@ -34,6 +46,8 @@ import {
   type RuleMemory,
   type SystemStatus,
   type TemplateChangedMessage,
+  type VoiceCaptureMode,
+  type VoiceLanguage,
   type UiAction,
   type LectureLessonData,
   type LectureQuizResult,
@@ -55,8 +69,13 @@ import {
   type StudyUiContextPayload,
   type NoteQualityAuditMessage,
   type NoteEnrichmentResultMessage,
+  type ObsidianVaultStatus,
+  type VaultRagSource,
+  type VaultRagStatusData,
+  type WebResearchStatusPayload,
   type SafetyRefusalData,
 } from '../protocol/websocket';
+import type { ObsidianVaultSnapshot } from '../transport';
 import type {
   StudyDocument,
   StudyQuiz,
@@ -71,10 +90,13 @@ import type {
   StudyModesBridge,
 } from '../features/study/types';
 import {
+  buildDashboardSpatialBoard,
+  buildMissionsSpatialBoard,
   buildStudySpatialBoard,
   buildProjectSpatialBoard,
   buildObsidianSpatialBoard,
   buildSentinelSpatialBoard,
+  buildWorkflowSpatialBoard,
   type SpatialBoardData,
   type SpatialBoardDomain,
 } from '../features/board/boardBuilders';
@@ -141,12 +163,40 @@ export type {
   NoteImprovementItem,
   NoteQualityAuditMessage,
   NoteEnrichmentResultMessage,
+  VoiceCaptureMode,
+  VoiceLanguage,
 } from '../protocol/websocket';
+
+export interface VoiceDiagnosticsState {
+  engine?: string;
+  model?: string;
+  vad_backend?: string;
+  capture_backend?: string;
+  tts_backend?: string;
+  tts_available?: boolean;
+  device_name?: string;
+  detected_language?: string;
+  session_resumable?: boolean;
+}
+
+export interface PermissionDecisionResult {
+  ok: boolean;
+  status?: string;
+  request?: PermissionRequestData;
+  error?: string;
+}
 
 interface WebSocketContextType {
   isConnected: boolean;
   systemStatus: SystemStatus;
   voiceStatus: string;
+  voiceMode: VoiceCaptureMode;
+  voiceLanguage: VoiceLanguage;
+  voiceError: string | null;
+  voiceLastTranscript: string | null;
+  voiceTtsEnabled: boolean;
+  voiceDiagnostics: VoiceDiagnosticsState;
+  clearVoiceError: () => void;
   chatMessages: ChatMessage[];
   systemLogs: SystemLogEntry[];
   clearSystemLogs: () => void;
@@ -176,13 +226,38 @@ interface WebSocketContextType {
   setChatPanelOpen: (open: boolean) => void;
   devPanelOpen: boolean;
   setDevPanelOpen: (open: boolean) => void;
-  sendDirective: (text: string, attachments?: ChatAttachment[]) => void;
+  sendDirective: (text: string, attachments?: ChatAttachment[]) => boolean;
   selectTemplate: (templateName: string) => void;
-  toggleVoice: (active: boolean) => void;
+  toggleVoice: (active: boolean, options?: { mode?: VoiceCaptureMode; language?: VoiceLanguage }) => void;
+  setVoiceMode: (mode: VoiceCaptureMode) => void;
+  setVoiceLanguage: (language: VoiceLanguage) => void;
+  setVoiceTtsEnabled: (enabled: boolean) => void;
+  cancelVoiceOperation: () => void;
+  stopVoiceSpeaking: () => void;
   runProject: (projectId?: string) => void;
   stopProject: () => void;
   clearChat: () => void;
   notes: string[];
+  obsidianVaultStatus: ObsidianVaultStatus;
+  isObsidianVaultLoading: boolean;
+  obsidianVaultError: string | null;
+  clearObsidianVaultError: () => void;
+  refreshObsidianVaultStatus: () => Promise<void>;
+  associateObsidianVault: () => Promise<void>;
+  removeObsidianVault: () => Promise<void>;
+  obsidianRagStatus: VaultRagStatusData | null;
+  obsidianRagSearchResults: VaultRagSource[];
+  isObsidianRagIndexing: boolean;
+  isObsidianRagSearching: boolean;
+  obsidianRagError: string | null;
+  clearObsidianRagError: () => void;
+  pendingVaultNoteRelPath: string | null;
+  consumePendingVaultNote: () => void;
+  getObsidianRagStatus: () => void;
+  reindexObsidianVault: (force?: boolean) => void;
+  cancelObsidianVaultReindex: () => void;
+  searchObsidianRag: (query: string, limit?: number) => void;
+  openVaultNoteFromChat: (relPath: string) => void;
   rules: RuleMemory[];
   architecture: ArchitectureMemory[];
   decisions: EngineeringDecision[];
@@ -297,7 +372,8 @@ interface WebSocketContextType {
     contentBase64?: string,
     contentText?: string,
     sourceType?: string,
-    filePath?: string
+    filePath?: string,
+    importToken?: string
   ) => void;
   ingestStudyVideoUrl: (
     url: string,
@@ -393,6 +469,9 @@ interface WebSocketContextType {
   studyModesApi: StudyModesBridge;
   studyPipelineStage: string;
   studyOperations: Record<string, StudyOperationStatusPayload>;
+  webResearchOperations: Record<string, WebResearchStatusPayload>;
+  cancelWebResearch: (operationId?: string) => void;
+  dismissWebResearchStatus: (operationId: string) => void;
   studyNavigationTarget: (StudyNavigatePayload & { nonce: number }) | null;
   studyReadingNotes: Record<string, StudyReadingNote[]>;
   studyHighlights: Record<string, StudyDocumentHighlight[]>;
@@ -411,11 +490,26 @@ interface WebSocketContextType {
   openSpatialBoard: (domain?: SpatialBoardDomain, query?: string) => void;
   closeSpatialBoard: () => void;
   focusSpatialCard: (cardIdOrQuery: string | null) => void;
-  approvePermissionRequest: (requestId: string, projectId?: string, missionId?: string) => void;
-  denyPermissionRequest: (requestId: string, reason?: string, projectId?: string, missionId?: string) => void;
+  approvePermissionRequest: (requestId: string, projectId?: string, missionId?: string) => Promise<PermissionDecisionResult>;
+  denyPermissionRequest: (requestId: string, reason?: string, projectId?: string, missionId?: string) => Promise<PermissionDecisionResult>;
   rollbackPermissionRequest: (requestId: string) => void;
   getPendingPermissions: () => void;
-  sendClientMessage: (msg: any) => void;
+  actionOperations: ActionOperationRecord[];
+  actionSyncMetrics: SyncMetrics;
+  orchestrationRuns: OrchestrationRunData[];
+  computerContext: ComputerEnvironmentContextData | null;
+  runtimeWorkerHealth: WorkerHealthSnapshot[] | null;
+  runtimePing: TauriPingResult | null;
+  runtimeDiagnosticsUpdatedAt: number | null;
+  runtimeDiagnosticsError: string | null;
+  isRefreshingRuntimeDiagnostics: boolean;
+  refreshRuntimeDiagnostics: () => Promise<void>;
+  cancelActionOperation: (operationId: string, reason?: string) => Promise<{ ok: boolean; error?: string }>;
+  syncActionOperations: () => void;
+  refreshComputerContext: (surface?: 'auto' | 'browser_dom' | 'windows_uia' | 'desktop_win32', url?: string, continuous?: boolean) => void;
+  queryOrchestrationRuns: (runId?: string) => void;
+  cancelOrchestrationRun: (runId: string, reason?: string) => void;
+  sendClientMessage: (msg: any) => boolean;
 }
 
 const WebSocketContext = createContext<WebSocketContextType | undefined>(undefined);
@@ -437,7 +531,51 @@ export const useWebSocket = () => {
 export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isConnected, setIsConnected] = useState(false);
   const [systemStatus, setSystemStatus] = useState<SystemStatus>('OFFLINE');
+  const operationSyncState = useOperationSyncStore();
+  const [runtimeWorkerHealth, setRuntimeWorkerHealth] = useState<WorkerHealthSnapshot[] | null>(null);
+  const [runtimePing, setRuntimePing] = useState<TauriPingResult | null>(null);
+  const [runtimeDiagnosticsUpdatedAt, setRuntimeDiagnosticsUpdatedAt] = useState<number | null>(null);
+  const [runtimeDiagnosticsError, setRuntimeDiagnosticsError] = useState<string | null>(null);
+  const [isRefreshingRuntimeDiagnostics, setIsRefreshingRuntimeDiagnostics] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState('offline');
+  const [voiceMode, setVoiceModeState] = useState<VoiceCaptureMode>(() => {
+    try {
+      const saved = localStorage.getItem('jarvis_voice_mode');
+      return saved === 'single' ? 'single' : 'hands_free';
+    } catch {
+      return 'hands_free';
+    }
+  });
+  const [voiceLanguage, setVoiceLanguageState] = useState<VoiceLanguage>(() => {
+    try {
+      const saved = localStorage.getItem('jarvis_voice_language');
+      return saved === 'pt' || saved === 'en' ? saved : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [voiceTtsEnabled, setVoiceTtsEnabledState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('jarvis_voice_tts_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceLastTranscript, setVoiceLastTranscript] = useState<string | null>(null);
+  const [voiceDiagnostics, setVoiceDiagnostics] = useState<VoiceDiagnosticsState>({});
+
+  const voiceStatusRef = useRef('offline');
+  const voiceModeRef = useRef<VoiceCaptureMode>(voiceMode);
+  const voiceLanguageRef = useRef<VoiceLanguage>(voiceLanguage);
+  const voiceTtsEnabledRef = useRef<boolean>(voiceTtsEnabled);
+  const pendingVoiceReplyRef = useRef<{
+    active: boolean;
+    spoke: boolean;
+    handsFree: boolean;
+    language: VoiceLanguage;
+  }>({ active: false, spoke: false, handsFree: true, language: 'auto' });
+  const voiceIdleResumeTimerRef = useRef<number | null>(null);
   const [chatSessions, setChatSessions] = useState<ChatSession[]>(() => {
     const loaded = loadStoredChatSessions();
     return loaded.length > 0 ? loaded : [createDefaultSession()];
@@ -469,6 +607,27 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [sentinelActions, setSentinelActions] = useState<SentinelActionData[]>([]);
   const [isSentinelAuditing, setIsSentinelAuditing] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
+  const [obsidianVaultStatus, setObsidianVaultStatus] = useState<ObsidianVaultStatus>({
+    state: 'unconfigured',
+    configured: false,
+    source: 'none',
+    vault_name: null,
+    display_location: null,
+    notes_count: 0,
+    error_code: null,
+    error_message: null,
+  });
+  const [isObsidianVaultLoading, setIsObsidianVaultLoading] = useState(false);
+  const [obsidianVaultError, setObsidianVaultError] = useState<string | null>(null);
+  const clearObsidianVaultError = useCallback(() => setObsidianVaultError(null), []);
+  const [obsidianRagStatus, setObsidianRagStatus] = useState<VaultRagStatusData | null>(null);
+  const [obsidianRagSearchResults, setObsidianRagSearchResults] = useState<VaultRagSource[]>([]);
+  const [isObsidianRagIndexing, setIsObsidianRagIndexing] = useState(false);
+  const [isObsidianRagSearching, setIsObsidianRagSearching] = useState(false);
+  const [obsidianRagError, setObsidianRagError] = useState<string | null>(null);
+  const clearObsidianRagError = useCallback(() => setObsidianRagError(null), []);
+  const [pendingVaultNoteRelPath, setPendingVaultNoteRelPath] = useState<string | null>(null);
+  const consumePendingVaultNote = useCallback(() => setPendingVaultNoteRelPath(null), []);
   const [rules, setRules] = useState<RuleMemory[]>([]);
   const [architecture, setArchitecture] = useState<ArchitectureMemory[]>([]);
   const [decisions, setDecisions] = useState<EngineeringDecision[]>([]);
@@ -517,6 +676,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [studyPipelineStage, setStudyPipelineStage] = useState<string>('');
   const [lastStudyDocumentError, setLastStudyDocumentError] = useState<{ filename: string; error: string; ts: number } | null>(null);
   const [studyOperations, setStudyOperations] = useState<Record<string, StudyOperationStatusPayload>>({});
+  const [webResearchOperations, setWebResearchOperations] = useState<Record<string, WebResearchStatusPayload>>({});
   const [studyNavigationTarget, setStudyNavigationTarget] = useState<(StudyNavigatePayload & { nonce: number }) | null>(null);
   const [studyReadingNotes, setStudyReadingNotes] = useState<Record<string, StudyReadingNote[]>>({});
   const [studyHighlights, setStudyHighlights] = useState<Record<string, StudyDocumentHighlight[]>>({});
@@ -551,8 +711,8 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const activeProjectIdRef = useRef<string | null>(null);
   const requestedProjectIdRef = useRef<string | null>(null);
 
-  const sendClientMessage = useCallback((message: ClientMessage) => {
-    transport.send(message);
+  const sendClientMessage = useCallback((message: ClientMessage): boolean => {
+    return transport.send(message);
   }, [transport]);
 
   // Keep active chat session synced in localStorage
@@ -736,6 +896,8 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       audio: msg.audio,
       timestamp,
       study_card: msg.study_card,
+      rag_sources: msg.rag_sources,
+      web_sources: msg.web_sources,
     };
 
     // Add genuine conversational messages to chatMessages
@@ -907,14 +1069,13 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const handleServerMessage = useCallback((msg: any) => {
     if (!msg || !msg.type) return;
 
-    // Deduplicate identical append/event messages arriving within 1.5s via dual transport (Electron IPC + WebSocket).
+    // Deduplicate identical append/event messages arriving within 1.5s across dual transports (Tauri IPC + WebSocket).
     // Never deduplicate idempotent state-hydration snapshots (project_context, coding_session, mission_list, etc.).
     const DEDUP_EVENT_TYPES = new Set([
       'system',
       'chat',
       'kanban',
       'project_output',
-      'voice_status',
       'ui_theme',
       'complete',
       'mission_event',
@@ -967,6 +1128,39 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         break;
       case 'chat':
         addChatMessage(msg);
+        if (
+          pendingVoiceReplyRef.current.active &&
+          voiceTtsEnabledRef.current &&
+          typeof msg.content === 'string' &&
+          msg.content.trim().length > 0 &&
+          !msg.audio
+        ) {
+          const upperSender = String(msg.sender || '').toUpperCase();
+          const lowerRole = String(msg.role || '').toLowerCase();
+          const isSpeakableAssistant =
+            !['CLIENTE', 'USER', 'SISTEMA', 'SYSTEM', 'TOOL'].includes(upperSender) &&
+            lowerRole !== 'logs' &&
+            lowerRole !== 'system';
+          if (isSpeakableAssistant && isReady()) {
+            pendingVoiceReplyRef.current.spoke = true;
+            if (voiceIdleResumeTimerRef.current !== null) {
+              window.clearTimeout(voiceIdleResumeTimerRef.current);
+              voiceIdleResumeTimerRef.current = null;
+            }
+            const shouldResume =
+              pendingVoiceReplyRef.current.handsFree && voiceStatusRef.current !== 'offline';
+            const speakLang = pendingVoiceReplyRef.current.language || voiceLanguageRef.current;
+            sendClientMessage({
+              type: 'voice_speak',
+              text: msg.content,
+              language: speakLang,
+              resume_listening: shouldResume,
+            });
+            if (upperSender === 'JARVIS' || upperSender === 'ASSISTANT' || upperSender === 'OPENCLAW') {
+              pendingVoiceReplyRef.current.active = false;
+            }
+          }
+        }
         break;
       case 'file':
         setProjectFiles((prev) => ({
@@ -982,14 +1176,105 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setSystemStatus('PROCESSING');
         } else {
           setSystemStatus('ONLINE');
+          if (pendingVoiceReplyRef.current.active && !pendingVoiceReplyRef.current.spoke) {
+            if (voiceIdleResumeTimerRef.current !== null) {
+              window.clearTimeout(voiceIdleResumeTimerRef.current);
+            }
+            voiceIdleResumeTimerRef.current = window.setTimeout(() => {
+              voiceIdleResumeTimerRef.current = null;
+              if (pendingVoiceReplyRef.current.active && !pendingVoiceReplyRef.current.spoke) {
+                const shouldResume =
+                  pendingVoiceReplyRef.current.handsFree && voiceStatusRef.current !== 'offline';
+                pendingVoiceReplyRef.current.active = false;
+                if (shouldResume && isReady()) {
+                  sendClientMessage({ type: 'voice_resume_listening' });
+                }
+              }
+            }, 180);
+          }
         }
         break;
-      case 'voice_status':
-        setVoiceStatus(msg.status);
-        if (msg.status === 'transcribed' && msg.text) {
-          addSystemMessage(`Transcrição de Voz: ${msg.text}`);
+      case 'voice_status': {
+        const nextStatus = msg.status || 'offline';
+        setVoiceStatus(nextStatus);
+        voiceStatusRef.current = nextStatus;
+        if (msg.mode === 'hands_free' || msg.mode === 'single') {
+          setVoiceModeState(msg.mode);
+          voiceModeRef.current = msg.mode;
+        }
+        if (msg.language === 'auto' || msg.language === 'pt' || msg.language === 'en') {
+          setVoiceLanguageState(msg.language);
+          voiceLanguageRef.current = msg.language;
+        }
+        if (
+          msg.engine ||
+          msg.model ||
+          msg.vad_backend ||
+          msg.capture_backend ||
+          msg.tts_backend ||
+          msg.device_name ||
+          msg.detected_language ||
+          typeof msg.tts_available === 'boolean' ||
+          typeof msg.session_resumable === 'boolean'
+        ) {
+          setVoiceDiagnostics((prev) => ({
+            ...prev,
+            ...(msg.engine ? { engine: msg.engine } : {}),
+            ...(msg.model ? { model: msg.model } : {}),
+            ...(msg.vad_backend ? { vad_backend: msg.vad_backend } : {}),
+            ...(msg.capture_backend ? { capture_backend: msg.capture_backend } : {}),
+            ...(msg.tts_backend ? { tts_backend: msg.tts_backend } : {}),
+            ...(typeof msg.tts_available === 'boolean' ? { tts_available: msg.tts_available } : {}),
+            ...(msg.device_name ? { device_name: msg.device_name } : {}),
+            ...(msg.detected_language ? { detected_language: msg.detected_language } : {}),
+            ...(typeof msg.session_resumable === 'boolean'
+              ? { session_resumable: msg.session_resumable }
+              : {}),
+          }));
+        }
+        if (msg.engine === 'gemini_live') {
+          pendingVoiceReplyRef.current.active = false;
+        }
+        if (nextStatus === 'error') {
+          const errMsg = msg.error || 'Erro no sistema de voz Gemini Live.';
+          setVoiceError(errMsg);
+          pendingVoiceReplyRef.current.active = false;
+        } else if (
+          nextStatus === 'listening' ||
+          nextStatus === 'capturing' ||
+          nextStatus === 'preparing' ||
+          nextStatus === 'connecting' ||
+          nextStatus === 'offline'
+        ) {
+          setVoiceError(null);
+          if (nextStatus === 'offline') {
+            pendingVoiceReplyRef.current.active = false;
+          }
+        }
+        if (nextStatus === 'transcribed' && msg.text) {
+          const spokenText = msg.text.trim();
+          setVoiceLastTranscript(spokenText);
+          addSystemMessage(`Transcrição de Voz: ${spokenText}`);
+          const lowered = spokenText.toLowerCase().replace(/[.!?,]+$/g, '').trim();
+          if (['silêncio', 'silencio', 'para de falar', 'calar', 'stop speaking'].includes(lowered)) {
+            if (isReady()) {
+              sendClientMessage({ type: 'voice_stop_speaking' });
+            }
+          } else if (msg.auto_send !== false && spokenText) {
+            pendingVoiceReplyRef.current = {
+              active: true,
+              spoke: false,
+              handsFree: msg.mode !== 'single' && msg.hands_free !== false,
+              language:
+                msg.detected_language === 'pt' || msg.detected_language === 'en'
+                  ? msg.detected_language
+                  : voiceLanguageRef.current,
+            };
+            sendDirective(spokenText);
+          }
         }
         break;
+      }
       case 'template_changed':
         handleTemplateChanged(msg);
         break;
@@ -1025,8 +1310,43 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       case 'complete':
         addSystemMessage(`Orquestração concluída: ${msg.result || 'Sucesso'}`);
         break;
+      case 'obsidian_vault_status':
+        setObsidianVaultStatus(msg.status);
+        setIsObsidianVaultLoading(false);
+        if (msg.status.state === 'connected') {
+          setNotes(msg.notes);
+          setObsidianVaultError(null);
+          if (isReady()) {
+            sendClientMessage({ type: 'obsidian_rag_status', scan_disk: true });
+          }
+        } else {
+          setNotes([]);
+          setCurrentNote(null);
+          setVaultDiagnostics(null);
+          setVaultImprovementQueue([]);
+          setObsidianRagStatus(null);
+          setObsidianRagSearchResults([]);
+          setIsObsidianRagIndexing(false);
+          setIsObsidianRagSearching(false);
+        }
+        break;
+      case 'obsidian_rag_status_result':
+        setObsidianRagStatus(msg.status);
+        setIsObsidianRagIndexing(false);
+        setObsidianRagError(msg.error || msg.status.error_message || null);
+        break;
+      case 'obsidian_rag_search_result':
+        setObsidianRagSearchResults(msg.hits);
+        setObsidianRagStatus(msg.status);
+        setIsObsidianRagSearching(false);
+        setObsidianRagError(null);
+        break;
       case 'notes_list':
-        setNotes(msg.notes);
+        if (msg.vault_state && msg.vault_state !== 'connected') {
+          setNotes([]);
+        } else {
+          setNotes(msg.notes);
+        }
         break;
       case 'note_content': {
         setCurrentNote({ filename: msg.filename, content: msg.content });
@@ -1378,6 +1698,25 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         break;
       }
+      case 'web_research_status': {
+        const opId = msg.operation_id || 'active_web';
+        setWebResearchOperations((prev) => ({
+          ...prev,
+          [opId]: {
+            operation_id: opId,
+            status: msg.status,
+            stage: msg.stage,
+            query: msg.query,
+            message: msg.message,
+            pages_consulted: msg.pages_consulted || [],
+            sources_count: msg.sources_count || 0,
+            error: msg.error ?? null,
+            correlation_id: msg.correlation_id,
+            updated_at: msg.updated_at,
+          },
+        }));
+        break;
+      }
       case 'study_navigate': {
         const nav = (msg as any).navigation as StudyNavigatePayload | undefined;
         if (nav && nav.tab) {
@@ -1632,6 +1971,25 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           addSystemMessage(`[AUTORIZAÇÃO NECESSÁRIA] ${msg.request.tool_name}: ${msg.request.reason}`);
         }
         break;
+      case 'action_status':
+        operationSyncStore.ingestActionStatus(msg as ActionStatusData);
+        if (msg.state === 'FAILED' && msg.error?.message) {
+          addSystemMessage(`[Ação ${msg.action} falhou] ${msg.error.message}`);
+        }
+        break;
+      case 'action_operations_list':
+        operationSyncStore.reconcileOperations((msg.operations || []) as ActionStatusData[]);
+        break;
+      case 'orchestration_status':
+        if (msg.run) {
+          operationSyncStore.ingestOrchestrationStatus(msg.run);
+        }
+        break;
+      case 'computer_context_updated':
+        if (msg.context) {
+          operationSyncStore.ingestComputerContext(msg.context);
+        }
+        break;
       case 'action_confirm_request': {
         const store = usePermissionStore.getState();
         const existing = store.pendingRequests.find((r) => r.request_id === msg.request_id);
@@ -1661,15 +2019,27 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       case 'permission_request_approved':
         if (msg.request_id) {
-          usePermissionStore.getState().markApproved(msg.request_id, msg.request);
-          addSystemMessage(`[AUTORIZAÇÃO CONCEDIDA] Pedido ${msg.request_id} aprovado.`);
+          if (msg.success === false) {
+            const errText = msg.error || `Autorização do pedido ${msg.request_id} falhou no servidor.`;
+            usePermissionStore.getState().markDecisionFailed(msg.request_id, errText);
+            addSystemMessage(`[AUTORIZAÇÃO FALHOU] ${errText}`);
+          } else {
+            usePermissionStore.getState().markApproved(msg.request_id, msg.request);
+            addSystemMessage(`[AUTORIZAÇÃO CONCEDIDA] Pedido ${msg.request_id} aprovado.`);
+          }
         }
         break;
       case 'permission_request_denied':
         if (msg.request_id) {
-          usePermissionStore.getState().markDenied(msg.request_id, msg.request);
-          const fbMsg = msg.fallback_available ? ` — fallback aplicado: ${msg.fallback_description || 'alternativa ativada'}` : '';
-          addSystemMessage(`[AUTORIZAÇÃO RECUSADA] Pedido ${msg.request_id} recusado${fbMsg}.`);
+          if (msg.success === false) {
+            const errText = msg.reason || `Recusa do pedido ${msg.request_id} falhou no servidor.`;
+            usePermissionStore.getState().markDecisionFailed(msg.request_id, errText);
+            addSystemMessage(`[RECUSA FALHOU] ${errText}`);
+          } else {
+            usePermissionStore.getState().markDenied(msg.request_id, msg.request);
+            const fbMsg = msg.fallback_available ? ` — fallback aplicado: ${msg.fallback_description || 'alternativa ativada'}` : '';
+            addSystemMessage(`[AUTORIZAÇÃO RECUSADA] Pedido ${msg.request_id} recusado${fbMsg}.`);
+          }
         }
         break;
       case 'permission_request_expired':
@@ -1751,13 +2121,14 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         window.setTimeout(() => {
           if (transport.system.isReady()) {
             transport.send({ type: 'list_projects' });
-            transport.send({ type: 'get_notes' });
+            transport.send({ type: 'obsidian_get_vault_status' });
             transport.send({ type: 'get_rules' });
             transport.send({ type: 'get_planner_state' });
             transport.send({ type: 'mission_list', project_id: 'ALL' });
             transport.send({ type: 'study_list_documents' });
             transport.send({ type: 'study_list_collections' });
             transport.send({ type: 'permission_get_pending' });
+            transport.send({ type: 'action_get_operations' });
           }
         }, 50)
       );
@@ -1777,21 +2148,27 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const connected = snapshot.status === 'CONNECTED';
       setIsConnected(connected);
       setSystemStatus(connected ? 'ONLINE' : 'OFFLINE');
-      missionRuntimeStore.setConnectionState(
-        connected
-          ? 'CONNECTED'
-          : snapshot.status === 'RECONNECTING'
-          ? 'RECONNECTING'
-          : 'OFFLINE'
-      );
+      const syncStatus = connected
+        ? 'CONNECTED'
+        : snapshot.status === 'RECONNECTING'
+        ? 'RECONNECTING'
+        : 'OFFLINE';
+      missionRuntimeStore.setConnectionState(syncStatus);
+      operationSyncStore.setConnectionStatus(syncStatus);
       if (!connected) {
         setVoiceStatus('offline');
+        voiceStatusRef.current = 'offline';
+        pendingVoiceReplyRef.current.active = false;
         setIsProjectRunning(false);
       }
     });
 
     const unsubConnected = transport.onConnected(scheduleInitialSync);
     const unsubMessages = transport.subscribeAny((msg) => {
+      if (msg === null) {
+        operationSyncStore.recordMalformedEvent();
+        return;
+      }
       handleServerMessageRef.current(msg);
     });
 
@@ -1815,13 +2192,13 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const handleSpatialBoardIntentRef = useRef<(rawText: string) => void>(() => {});
 
   // Action senders
-  const sendDirective = (text: string, attachments?: ChatAttachment[]) => {
+  const sendDirective = (text: string, attachments?: ChatAttachment[]): boolean => {
     const cleanText = text.trim();
-    if (!cleanText && (!attachments || attachments.length === 0)) return;
-    if (cleanText) {
-      handleSpatialBoardIntentRef.current(cleanText);
+    if (!cleanText && (!attachments || attachments.length === 0)) return false;
+    if (!isReady()) {
+      addSystemMessage('[Ligação indisponível] Não foi possível enviar a mensagem sem ligação ativa ao servidor.');
+      return false;
     }
-    if (!isReady()) return;
 
     const scopedStudyContext =
       activeDomainRef.current === 'study'
@@ -1833,12 +2210,19 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             chat_session_id: activeSessionId,
           };
 
-    sendClientMessage({
+    const sent = sendClientMessage({
       type: 'directive',
       text: cleanText,
       attachments: attachments && attachments.length > 0 ? attachments : undefined,
       study_context: scopedStudyContext,
     });
+    if (!sent) {
+      addSystemMessage('[Envio falhado] Transporte recusou o envio da diretiva.');
+      return false;
+    }
+    if (cleanText) {
+      handleSpatialBoardIntentRef.current(cleanText);
+    }
     const timestamp = new Date().toLocaleTimeString('pt-PT', { hour12: false });
     const userMsg: ChatMessage = {
       id: Math.random().toString(),
@@ -1870,6 +2254,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return next;
       });
     }
+    return true;
   };
 
   const selectTemplate = (templateName: string) => {
@@ -1878,9 +2263,95 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   };
 
-  const toggleVoice = (active: boolean) => {
+  const toggleVoice = (
+    active: boolean,
+    options?: { mode?: VoiceCaptureMode; language?: VoiceLanguage },
+  ) => {
+    const modeToUse = options?.mode ?? voiceModeRef.current;
+    const langToUse = options?.language ?? voiceLanguageRef.current;
+    if (options?.mode) {
+      setVoiceModeState(options.mode);
+      voiceModeRef.current = options.mode;
+      try {
+        localStorage.setItem('jarvis_voice_mode', options.mode);
+      } catch {}
+    }
+    if (options?.language) {
+      setVoiceLanguageState(options.language);
+      voiceLanguageRef.current = options.language;
+      try {
+        localStorage.setItem('jarvis_voice_language', options.language);
+      } catch {}
+    }
+    if (!active) {
+      pendingVoiceReplyRef.current.active = false;
+    } else {
+      setVoiceError(null);
+    }
     if (isReady()) {
-      sendClientMessage({ type: 'toggle_voice', active });
+      sendClientMessage({
+        type: 'toggle_voice',
+        active,
+        ...(active ? { mode: modeToUse, language: langToUse } : {}),
+      });
+    }
+  };
+
+  const setVoiceMode = (mode: VoiceCaptureMode) => {
+    setVoiceModeState(mode);
+    voiceModeRef.current = mode;
+    try {
+      localStorage.setItem('jarvis_voice_mode', mode);
+    } catch {}
+    if (isReady() && (voiceStatusRef.current !== 'offline' || mode !== 'off')) {
+      sendClientMessage({ type: 'voice_set_mode', mode, language: voiceLanguageRef.current });
+    }
+  };
+
+  const setVoiceLanguage = (language: VoiceLanguage) => {
+    setVoiceLanguageState(language);
+    voiceLanguageRef.current = language;
+    try {
+      localStorage.setItem('jarvis_voice_language', language);
+    } catch {}
+    if (isReady()) {
+      sendClientMessage({ type: 'voice_set_language', language });
+    }
+  };
+
+  const setVoiceTtsEnabled = (enabled: boolean) => {
+    setVoiceTtsEnabledState(enabled);
+    voiceTtsEnabledRef.current = enabled;
+    try {
+      localStorage.setItem('jarvis_voice_tts_enabled', String(enabled));
+    } catch {}
+    if (!enabled && isReady()) {
+      sendClientMessage({ type: 'voice_stop_speaking' });
+    }
+  };
+
+  const cancelVoiceOperation = () => {
+    pendingVoiceReplyRef.current.active = false;
+    if (voiceIdleResumeTimerRef.current !== null) {
+      window.clearTimeout(voiceIdleResumeTimerRef.current);
+      voiceIdleResumeTimerRef.current = null;
+    }
+    if (isReady()) {
+      sendClientMessage({ type: 'voice_cancel', reason: 'user_cancelled' });
+    }
+  };
+
+  const stopVoiceSpeaking = () => {
+    if (isReady()) {
+      sendClientMessage({ type: 'voice_stop_speaking' });
+    }
+  };
+
+  const clearVoiceError = () => {
+    setVoiceError(null);
+    if (voiceStatusRef.current === 'error') {
+      setVoiceStatus('offline');
+      voiceStatusRef.current = 'offline';
     }
   };
 
@@ -1904,11 +2375,92 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setDebateMessages([]);
   };
 
-  const getNotes = useCallback(() => {
-    if (isReady()) {
-      sendClientMessage({ type: 'get_notes' });
+  const applyVaultSnapshot = useCallback((snapshot: ObsidianVaultSnapshot) => {
+    setObsidianVaultStatus(snapshot.status);
+    setObsidianVaultError(null);
+    if (snapshot.status.state === 'connected') {
+      setNotes(snapshot.notes);
+      setObsidianRagSearchResults([]);
+      setObsidianRagError(null);
+      if (isReady()) {
+        sendClientMessage({ type: 'obsidian_rag_status', scan_disk: true });
+      }
+    } else {
+      setNotes([]);
+      setCurrentNote(null);
+      setVaultDiagnostics(null);
+      setVaultImprovementQueue([]);
+      setObsidianRagStatus(null);
+      setObsidianRagSearchResults([]);
+      setIsObsidianRagIndexing(false);
+      setIsObsidianRagSearching(false);
     }
   }, [isReady, sendClientMessage]);
+
+  const refreshObsidianVaultStatus = useCallback(async () => {
+    if (transport.system.isNativeDesktop() && transport.system.getObsidianVaultStatus) {
+      setIsObsidianVaultLoading(true);
+      try {
+        const snapshot = await transport.system.getObsidianVaultStatus();
+        if (snapshot) {
+          applyVaultSnapshot(snapshot);
+        }
+      } catch (err) {
+        setObsidianVaultError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIsObsidianVaultLoading(false);
+      }
+      return;
+    }
+    if (isReady()) {
+      setIsObsidianVaultLoading(true);
+      sendClientMessage({ type: 'obsidian_get_vault_status' });
+    }
+  }, [applyVaultSnapshot, isReady, sendClientMessage, transport]);
+
+  const associateObsidianVault = useCallback(async () => {
+    setObsidianVaultError(null);
+    if (!transport.system.isNativeDesktop() || !transport.system.pickAndAssociateObsidianVault) {
+      setObsidianVaultError('A seleção nativa do Vault do Obsidian está disponível apenas na aplicação desktop.');
+      return;
+    }
+    setIsObsidianVaultLoading(true);
+    try {
+      const snapshot = await transport.system.pickAndAssociateObsidianVault();
+      if (snapshot) {
+        applyVaultSnapshot(snapshot);
+      }
+    } catch (err) {
+      setObsidianVaultError(err instanceof Error ? err.message : 'Não foi possível associar a pasta selecionada.');
+    } finally {
+      setIsObsidianVaultLoading(false);
+    }
+  }, [applyVaultSnapshot, transport]);
+
+  const removeObsidianVault = useCallback(async () => {
+    setObsidianVaultError(null);
+    if (transport.system.isNativeDesktop() && transport.system.removeObsidianVault) {
+      setIsObsidianVaultLoading(true);
+      try {
+        const snapshot = await transport.system.removeObsidianVault();
+        if (snapshot) {
+          applyVaultSnapshot(snapshot);
+        }
+      } catch (err) {
+        setObsidianVaultError(err instanceof Error ? err.message : 'Falha ao remover associação do Vault.');
+      } finally {
+        setIsObsidianVaultLoading(false);
+      }
+      return;
+    }
+    if (isReady()) {
+      sendClientMessage({ type: 'obsidian_remove_vault' });
+    }
+  }, [applyVaultSnapshot, isReady, sendClientMessage, transport]);
+
+  const getNotes = useCallback(() => {
+    void refreshObsidianVaultStatus();
+  }, [refreshObsidianVaultStatus]);
 
   const readNote = useCallback((filename: string): Promise<string> => {
     return transport
@@ -1934,6 +2486,36 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       )
       .catch(() => '');
   }, [transport]);
+
+  const getObsidianRagStatus = useCallback(() => {
+    if (isReady()) {
+      sendClientMessage({ type: 'obsidian_rag_status', scan_disk: true });
+    }
+  }, [isReady, sendClientMessage]);
+
+  const reindexObsidianVault = useCallback((force: boolean = true) => {
+    if (!isReady()) return;
+    setObsidianRagError(null);
+    setIsObsidianRagIndexing(true);
+    sendClientMessage({ type: 'obsidian_rag_reindex', force });
+  }, [isReady, sendClientMessage]);
+
+  const cancelObsidianVaultReindex = useCallback(() => {
+    if (!isReady()) return;
+    sendClientMessage({ type: 'obsidian_rag_cancel' });
+  }, [isReady, sendClientMessage]);
+
+  const searchObsidianRag = useCallback((query: string, limit: number = 8) => {
+    const clean = query.trim();
+    if (!clean) {
+      setObsidianRagSearchResults([]);
+      return;
+    }
+    if (!isReady()) return;
+    setObsidianRagError(null);
+    setIsObsidianRagSearching(true);
+    sendClientMessage({ type: 'obsidian_rag_search', query: clean, limit });
+  }, [isReady, sendClientMessage]);
 
   const getVaultDiagnostics = useCallback(() => {
     if (isReady()) {
@@ -2431,7 +3013,8 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       contentBase64?: string,
       contentText?: string,
       sourceType?: string,
-      filePath?: string
+      filePath?: string,
+      importToken?: string
     ) => {
       setLastStudyDocumentError(null);
       sendClientMessage({
@@ -2443,6 +3026,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         content_text: contentText,
         source_type: sourceType,
         file_path: filePath,
+        ...(importToken ? { import_token: importToken } : {}),
       });
     },
     [sendClientMessage]
@@ -3539,14 +4123,32 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeDomainRef.current = domain;
       setActiveDomainState(domain);
 
+      if (domain === 'dashboard') {
+        setActiveBoard(buildDashboardSpatialBoard());
+        return;
+      }
+
+      if (domain === 'missions') {
+        if (missions.length === 0) getMissions();
+        setActiveBoard(buildMissionsSpatialBoard(missions.length));
+        return;
+      }
+
       if (domain === 'sentinel') {
         sendClientMessage({ type: 'sentinel_get_status' });
         setActiveBoard(buildSentinelSpatialBoard(sentinelStatus, sentinelEvents));
         return;
       }
 
+      if (domain === 'workflow') {
+        setActiveBoard(buildWorkflowSpatialBoard());
+        return;
+      }
+
       if (domain === 'obsidian') {
-        if (notes.length === 0) getNotes();
+        if (obsidianVaultStatus.state !== 'connected' && !isObsidianVaultLoading) {
+          void refreshObsidianVaultStatus();
+        }
         setActiveBoard(buildObsidianSpatialBoard(notes, studyDocuments));
         return;
       }
@@ -3581,15 +4183,20 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setActiveBoard(buildStudySpatialBoard(matchedDoc, studyDocuments.length));
     },
     [
+      getMissions,
       getNotes,
+      isObsidianVaultLoading,
       listProjects,
       listStudyDocuments,
+      missions.length,
       notes,
+      obsidianVaultStatus.state,
       openProject,
       previewUrl,
       projectContext,
       projectFiles,
       projects,
+      refreshObsidianVaultStatus,
       sendClientMessage,
       sentinelEvents,
       sentinelStatus,
@@ -3601,6 +4208,32 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setFocusedCardId(null);
     setActiveBoard(null);
   }, []);
+
+  const cancelWebResearch = useCallback((operationId?: string) => {
+    if (isReady()) {
+      sendClientMessage({ type: 'web_research_cancel', operation_id: operationId });
+    }
+  }, [isReady, sendClientMessage]);
+
+  const dismissWebResearchStatus = useCallback((operationId: string) => {
+    setWebResearchOperations((prev) => {
+      const next = { ...prev };
+      delete next[operationId];
+      return next;
+    });
+  }, []);
+
+  const openVaultNoteFromChat = useCallback((relPath: string) => {
+    const clean = (relPath || '').trim();
+    if (!clean) return;
+    setPendingVaultNoteRelPath(clean);
+    openSpatialBoard('obsidian', clean);
+    void readNote(clean).then((content) => {
+      if (content) {
+        setCurrentNote({ filename: clean, content });
+      }
+    });
+  }, [openSpatialBoard, readNote]);
 
   const focusSpatialCard = useCallback(
     (cardIdOrQuery: string | null) => {
@@ -3837,24 +4470,143 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setMissionIntentResult(null);
   }, []);
 
-  const approvePermissionRequest = useCallback((requestId: string, projectId?: string, missionId?: string) => {
-    sendClientMessage({
-      type: 'permission_approve',
-      request_id: requestId,
-      project_id: projectId,
-      mission_id: missionId,
-    });
-  }, [sendClientMessage]);
+  const approvePermissionRequest = useCallback(async (
+    requestId: string,
+    projectId?: string,
+    missionId?: string
+  ): Promise<PermissionDecisionResult> => {
+    if (!transport.system.isReady()) {
+      const msg = 'Sem ligação ativa ao runtime JARVIS para confirmar autorização.';
+      usePermissionStore.getState().markDecisionFailed(requestId, msg);
+      return { ok: false, error: msg };
+    }
+    try {
+      const reply = await transport.invoke<ServerMessage>(
+        {
+          type: 'permission_approve',
+          request_id: requestId,
+          project_id: projectId,
+          mission_id: missionId,
+        },
+        {
+          requestId,
+          timeoutMs: 25000,
+          matchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (msg.type === 'permission_request_approved' || msg.type === 'permission_request_expired') {
+              return { kind: 'resolve', value: msg };
+            }
+            if (msg.type === 'error') {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+          legacyMatchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (
+              (msg.type === 'permission_request_approved' || msg.type === 'permission_request_expired') &&
+              (msg as { request_id?: string }).request_id === requestId
+            ) {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+        }
+      );
 
-  const denyPermissionRequest = useCallback((requestId: string, reason = 'Recusado pelo operador humano', projectId?: string, missionId?: string) => {
-    sendClientMessage({
-      type: 'permission_deny',
-      request_id: requestId,
-      reason,
-      project_id: projectId,
-      mission_id: missionId,
-    });
-  }, [sendClientMessage]);
+      if (reply.type === 'permission_request_expired') {
+        const err = 'Pedido de autorização expirou antes de ser confirmado.';
+        usePermissionStore.getState().markExpired(requestId);
+        return { ok: false, status: 'EXPIRED', error: err };
+      }
+      if (reply.type === 'error') {
+        const err = reply.message || 'Erro no servidor ao aprovar autorização.';
+        usePermissionStore.getState().markDecisionFailed(requestId, err);
+        return { ok: false, error: err };
+      }
+      if (reply.type === 'permission_request_approved') {
+        if (reply.success === false) {
+          const err = reply.error || 'O PermissionGateway rejeitou a aprovação.';
+          usePermissionStore.getState().markDecisionFailed(requestId, err);
+          return { ok: false, error: err, request: reply.request };
+        }
+        return {
+          ok: true,
+          status: reply.request?.status || 'APPROVED',
+          request: reply.request,
+        };
+      }
+      return { ok: false, error: 'Resposta inesperada do servidor ao aprovar autorização.' };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      usePermissionStore.getState().markDecisionFailed(requestId, errMsg);
+      return { ok: false, error: errMsg };
+    }
+  }, [transport]);
+
+  const denyPermissionRequest = useCallback(async (
+    requestId: string,
+    reason = 'Recusado pelo operador humano',
+    projectId?: string,
+    missionId?: string
+  ): Promise<PermissionDecisionResult> => {
+    if (!transport.system.isReady()) {
+      const msg = 'Sem ligação ativa ao runtime JARVIS para registar recusa.';
+      usePermissionStore.getState().markDecisionFailed(requestId, msg);
+      return { ok: false, error: msg };
+    }
+    try {
+      const reply = await transport.invoke<ServerMessage>(
+        {
+          type: 'permission_deny',
+          request_id: requestId,
+          reason,
+          project_id: projectId,
+          mission_id: missionId,
+        },
+        {
+          requestId,
+          timeoutMs: 25000,
+          matchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (msg.type === 'permission_request_denied' || msg.type === 'error') {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+          legacyMatchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (
+              msg.type === 'permission_request_denied' &&
+              (msg as { request_id?: string }).request_id === requestId
+            ) {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+        }
+      );
+
+      if (reply.type === 'error') {
+        const err = reply.message || 'Erro no servidor ao recusar pedido.';
+        usePermissionStore.getState().markDecisionFailed(requestId, err);
+        return { ok: false, error: err };
+      }
+      if (reply.type === 'permission_request_denied') {
+        if (reply.success === false) {
+          const err = reply.reason || 'O PermissionGateway não confirmou a recusa.';
+          usePermissionStore.getState().markDecisionFailed(requestId, err);
+          return { ok: false, error: err, request: reply.request };
+        }
+        return {
+          ok: true,
+          status: reply.request?.status || 'DENIED',
+          request: reply.request,
+        };
+      }
+      return { ok: false, error: 'Resposta inesperada do servidor ao recusar autorização.' };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      usePermissionStore.getState().markDecisionFailed(requestId, errMsg);
+      return { ok: false, error: errMsg };
+    }
+  }, [transport]);
 
   const rollbackPermissionRequest = useCallback((requestId: string) => {
     sendClientMessage({
@@ -3869,12 +4621,114 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, [sendClientMessage]);
 
+  const cancelActionOperation = useCallback(async (
+    operationId: string,
+    reason = 'user_cancelled'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!operationId.trim()) {
+      return { ok: false, error: 'Identificador de operação inválido.' };
+    }
+    if (!transport.system.isReady()) {
+      return { ok: false, error: 'Sem ligação ativa para cancelar operação.' };
+    }
+    try {
+      const reply = await transport.invoke<ServerMessage>(
+        {
+          type: 'action_cancel',
+          operation_id: operationId,
+          reason,
+        },
+        {
+          timeoutMs: 15000,
+          matchResponse: (msg): ResponseDecision<ServerMessage> => {
+            if (msg.type === 'action_cancel_result' || msg.type === 'error') {
+              return { kind: 'resolve', value: msg };
+            }
+            return { kind: 'ignore' };
+          },
+        }
+      );
+      if (reply.type === 'error') {
+        return { ok: false, error: reply.message };
+      }
+      if (reply.type === 'action_cancel_result') {
+        return { ok: reply.success, error: reply.error };
+      }
+      return { ok: false, error: 'Resposta inesperada ao cancelar operação.' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [transport]);
+
+  const syncActionOperations = useCallback(() => {
+    sendClientMessage({ type: 'action_get_operations' });
+  }, [sendClientMessage]);
+
+  const refreshRuntimeDiagnostics = useCallback(async () => {
+    setIsRefreshingRuntimeDiagnostics(true);
+    setRuntimeDiagnosticsError(null);
+    try {
+      const [pingResult, workerRows] = await Promise.all([
+        transport.system.pingNative ? transport.system.pingNative() : Promise.resolve(null),
+        transport.system.getWorkerHealth ? transport.system.getWorkerHealth() : Promise.resolve(null),
+      ]);
+      setRuntimePing(pingResult);
+      setRuntimeWorkerHealth(workerRows);
+      setRuntimeDiagnosticsUpdatedAt(Date.now());
+      if (transport.system.isReady()) {
+        transport.send({ type: 'action_get_operations' });
+      }
+      if (!transport.system.isNativeDesktop() && !workerRows) {
+        setRuntimeDiagnosticsError('Telemetria nativa de workers indisponível fora do runtime Tauri IPC.');
+      } else if (workerRows === null) {
+        setRuntimeDiagnosticsError('Comando get_worker_health indisponível ou sem resposta do Core Rust.');
+      }
+    } catch (err) {
+      setRuntimeDiagnosticsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsRefreshingRuntimeDiagnostics(false);
+    }
+  }, [transport]);
+
+  const refreshComputerContext = useCallback((
+    surface: 'auto' | 'browser_dom' | 'windows_uia' | 'desktop_win32' = 'auto',
+    url?: string,
+    continuous?: boolean
+  ) => {
+    sendClientMessage({
+      type: 'computer_perceive',
+      surface,
+      ...(url ? { url } : {}),
+      ...(continuous !== undefined ? { continuous } : {}),
+    });
+  }, [sendClientMessage]);
+
+  const queryOrchestrationRuns = useCallback((runId?: string) => {
+    if (runId) {
+      sendClientMessage({ type: 'orchestration_query', operation: 'get', run_id: runId });
+    } else {
+      sendClientMessage({ type: 'orchestration_query', operation: 'list', limit: 20 });
+    }
+  }, [sendClientMessage]);
+
+  const cancelOrchestrationRun = useCallback((runId: string, reason = 'Cancelamento solicitado pelo operador') => {
+    if (!runId.trim()) return;
+    sendClientMessage({ type: 'orchestration_cancel', run_id: runId.trim(), reason });
+  }, [sendClientMessage]);
+
   return (
     <WebSocketContext.Provider
       value={{
         isConnected,
         systemStatus,
         voiceStatus,
+        voiceMode,
+        voiceLanguage,
+        voiceError,
+        voiceLastTranscript,
+        voiceTtsEnabled,
+        voiceDiagnostics,
+        clearVoiceError,
         chatMessages,
         systemLogs,
         clearSystemLogs,
@@ -3903,10 +4757,35 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sendDirective,
         selectTemplate,
         toggleVoice,
+        setVoiceMode,
+        setVoiceLanguage,
+        setVoiceTtsEnabled,
+        cancelVoiceOperation,
+        stopVoiceSpeaking,
         runProject,
         stopProject,
         clearChat,
         notes,
+        obsidianVaultStatus,
+        isObsidianVaultLoading,
+        obsidianVaultError,
+        clearObsidianVaultError,
+        refreshObsidianVaultStatus,
+        associateObsidianVault,
+        removeObsidianVault,
+        obsidianRagStatus,
+        obsidianRagSearchResults,
+        isObsidianRagIndexing,
+        isObsidianRagSearching,
+        obsidianRagError,
+        clearObsidianRagError,
+        pendingVaultNoteRelPath,
+        consumePendingVaultNote,
+        getObsidianRagStatus,
+        reindexObsidianVault,
+        cancelObsidianVaultReindex,
+        searchObsidianRag,
+        openVaultNoteFromChat,
         rules,
         architecture,
         decisions,
@@ -4051,6 +4930,9 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         studyModesApi,
         studyPipelineStage,
         studyOperations,
+        webResearchOperations,
+        cancelWebResearch,
+        dismissWebResearchStatus,
         studyNavigationTarget,
         studyReadingNotes,
         studyHighlights,
@@ -4073,6 +4955,21 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         denyPermissionRequest,
         rollbackPermissionRequest,
         getPendingPermissions,
+        actionOperations: operationSyncState.operations,
+        actionSyncMetrics: operationSyncState.metrics,
+        orchestrationRuns: operationSyncState.orchestrationRuns,
+        computerContext: operationSyncState.computerContext,
+        runtimeWorkerHealth,
+        runtimePing,
+        runtimeDiagnosticsUpdatedAt,
+        runtimeDiagnosticsError,
+        isRefreshingRuntimeDiagnostics,
+        refreshRuntimeDiagnostics,
+        cancelActionOperation,
+        syncActionOperations,
+        refreshComputerContext,
+        queryOrchestrationRuns,
+        cancelOrchestrationRun,
         sendClientMessage,
       }}
     >

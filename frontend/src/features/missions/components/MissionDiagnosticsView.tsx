@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Sparkles,
@@ -10,6 +10,10 @@ import {
   Cpu,
 } from 'lucide-react';
 import type { MissionControlStateData, CommandType } from '../../../protocol/websocket';
+import { useAppSession } from '../../../context/AppSessionContext';
+import { usePermissionStore } from '../../permissions/PermissionStore';
+import { useOperationSyncStore } from '../../sync/operationSyncStore';
+import { deriveRuntimeDiagnosticsSummary } from './runtimeDiagnosticsHelper';
 import {
   ProductionOperationsPanel,
   ReliabilityIntelligencePanel,
@@ -54,64 +58,152 @@ export const MissionDiagnosticsView: React.FC<MissionDiagnosticsViewProps> = ({
   onOpenInCode,
   onSendCommand,
 }) => {
-  const [activeCategory, setActiveCategory] = useState<DiagnosticCategory>('runtime');
+  const [activeCategory, setActiveCategory] = useState<DiagnosticCategory>('requirements');
   const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
   const [selectedAdvancedPhase, setSelectedAdvancedPhase] = useState<string>('F40');
+  const [showTechnicalInspector, setShowTechnicalInspector] = useState<boolean>(false);
+
+  const {
+    isConnected,
+    runtimeWorkerHealth,
+    runtimePing,
+    runtimeDiagnosticsUpdatedAt,
+    runtimeDiagnosticsError,
+    refreshRuntimeDiagnostics,
+    actionOperations,
+    orchestrationRuns,
+    computerContext,
+    sentinelStatus,
+    sentinelEvents,
+  } = useAppSession();
+  const syncState = useOperationSyncStore();
+  const { pendingRequests } = usePermissionStore();
+
+  useEffect(() => {
+    if (showTechnicalInspector && (activeCategory === 'runtime' || activeCategory === 'reliability')) {
+      void refreshRuntimeDiagnostics();
+    }
+  }, [showTechnicalInspector, activeCategory, refreshRuntimeDiagnostics]);
+
+  const diagSummary = deriveRuntimeDiagnosticsSummary({
+    isConnected,
+    connectionStatus: syncState.connectionStatus,
+    workerHealth: runtimeWorkerHealth,
+    runtimePing,
+    diagnosticsUpdatedAt: runtimeDiagnosticsUpdatedAt,
+    diagnosticsError: runtimeDiagnosticsError,
+    actionOperations,
+    orchestrationRuns,
+    computerContext,
+    syncMetrics: syncState.metrics,
+    pendingPermissionsCount: pendingRequests.length,
+  });
+
+  const tabs: Array<{ id: DiagnosticCategory; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'requirements', label: 'Requisitos & Diff', icon: Layers },
+    { id: 'planning', label: 'Planeamento & DAG', icon: GitBranch },
+    { id: 'execution', label: 'Execução & Cura', icon: Wrench },
+    { id: 'security', label: 'Segurança', icon: ShieldCheck },
+    { id: 'evidence', label: 'Evidência', icon: FileCheck },
+    ...(showTechnicalInspector
+      ? [
+          { id: 'runtime' as const, label: 'Runtime (Técnico)', icon: Activity },
+          { id: 'reliability' as const, label: 'Fiabilidade (Técnico)', icon: Sparkles },
+          { id: 'advanced' as const, label: 'Arquivo de Fases', icon: Cpu },
+        ]
+      : []),
+  ];
 
   return (
     <div className="space-y-4 max-w-7xl mx-auto">
-      {/* 1. COMPACT DIAGNOSTICS SUB-NAV (CLEAN PILLS) */}
-      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/8 pb-2.5">
-        {[
-          { id: 'runtime', label: 'Runtime (F71)', icon: Activity },
-          { id: 'reliability', label: 'Confiabilidade (F72)', icon: Sparkles },
-          { id: 'requirements', label: 'Requisitos', icon: Layers },
-          { id: 'planning', label: 'Planeamento & DAG', icon: GitBranch },
-          { id: 'execution', label: 'Execução & Cura', icon: Wrench },
-          { id: 'security', label: 'Segurança', icon: ShieldCheck },
-          { id: 'evidence', label: 'Evidência', icon: FileCheck },
-          { id: 'advanced', label: 'Arquivo de Fases', icon: Cpu },
-        ].map((tab) => {
-          const isActive = activeCategory === tab.id;
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              id={`diag-subtab-${tab.id}`}
-              onClick={() => setActiveCategory(tab.id as DiagnosticCategory)}
-              className={`flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                isActive
-                  ? 'bg-cyan-500/15 text-cyan-200 font-semibold border border-cyan-400/30'
-                  : 'text-gray-400 hover:bg-white/5 hover:text-gray-200'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
+      {/* 1. COMPACT DIAGNOSTICS SUB-NAV + OPT-IN TECHNICAL INSPECTOR TOGGLE */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto">
+          {tabs.map((tab) => {
+            const isActive = activeCategory === tab.id;
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                id={`diag-subtab-${tab.id}`}
+                onClick={() => setActiveCategory(tab.id)}
+                className={`flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-sky-500/15 text-sky-200 font-semibold border border-sky-400/30'
+                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            const next = !showTechnicalInspector;
+            setShowTechnicalInspector(next);
+            if (!next && ['runtime', 'reliability', 'advanced'].includes(activeCategory)) {
+              setActiveCategory('requirements');
+            }
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+            showTechnicalInspector
+              ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
+              : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:text-white'
+          }`}
+        >
+          <Cpu className="h-3.5 w-3.5" />
+          <span>{showTechnicalInspector ? 'Ocultar Inspector Técnico' : 'Inspector Técnico'}</span>
+        </button>
       </div>
 
-      {/* 2. TAB: RUNTIME (F71 PRODUCTION OPERATIONS) */}
+      {/* 2. TAB: RUNTIME (OBSERVED WORKER & IPC TELEMETRY) */}
       {activeCategory === 'runtime' && (
         <div className="space-y-4">
-          {/* Executive Runtime Summary */}
+          {/* Executive Runtime Summary (Strictly Observed) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
               <span className="text-[10px] text-gray-500 uppercase font-medium">Estado do Runtime</span>
-              <p className="mt-1 text-sm font-bold text-emerald-400">Saudável (Healthy)</p>
+              <p
+                className={`mt-1 text-sm font-bold ${
+                  diagSummary.operationalState === 'HEALTHY'
+                    ? 'text-emerald-400'
+                    : diagSummary.operationalState === 'DEGRADED'
+                    ? 'text-amber-300'
+                    : 'text-rose-300'
+                }`}
+              >
+                {diagSummary.operationalState}
+              </p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
-              <span className="text-[10px] text-gray-500 uppercase font-medium">Disponibilidade</span>
-              <p className="mt-1 text-sm font-bold text-cyan-300">99.9%</p>
+              <span className="text-[10px] text-gray-500 uppercase font-medium">Workers Ativos</span>
+              <p className="mt-1 text-sm font-bold text-cyan-300">
+                {runtimeWorkerHealth !== null
+                  ? `${diagSummary.runningWorkersCount}/${diagSummary.workers.length || 4}`
+                  : 'UNAVAILABLE'}
+              </p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
-              <span className="text-[10px] text-gray-500 uppercase font-medium">Incidentes Ativos</span>
-              <p className="mt-1 text-sm font-bold text-emerald-400">0</p>
+              <span className="text-[10px] text-gray-500 uppercase font-medium">Falhas ActionBus / Runs</span>
+              <p
+                className={`mt-1 text-sm font-bold ${
+                  diagSummary.failedActionsCount + diagSummary.failedRunsCount > 0
+                    ? 'text-rose-400'
+                    : 'text-slate-200'
+                }`}
+              >
+                {diagSummary.failedActionsCount + diagSummary.failedRunsCount}
+              </p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
               <span className="text-[10px] text-gray-500 uppercase font-medium">Último Healthcheck</span>
-              <p className="mt-1 text-sm font-bold text-gray-200">Há 2s</p>
+              <p className="mt-1 text-xs font-mono font-bold text-gray-200 truncate">
+                {diagSummary.lastCheckLabel}
+              </p>
             </div>
           </div>
 
@@ -119,30 +211,46 @@ export const MissionDiagnosticsView: React.FC<MissionDiagnosticsViewProps> = ({
         </div>
       )}
 
-      {/* 3. TAB: RELIABILITY (F72 RELIABILITY INTELLIGENCE) */}
+      {/* 3. TAB: RELIABILITY (OBSERVED SYNC & HONEST UNAVAILABILITY) */}
       {activeCategory === 'reliability' && (
         <div className="space-y-4">
-          {/* Executive Reliability Summary */}
+          {/* Executive Reliability Summary (Strictly Observed) */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
-              <span className="text-[10px] text-gray-500 uppercase font-medium">Nível de Risco</span>
-              <p className="mt-1 text-sm font-bold text-cyan-300">Baixo (Low Risk)</p>
+              <span className="text-[10px] text-gray-500 uppercase font-medium">Gate Observado</span>
+              <p
+                className={`mt-1 text-sm font-bold ${
+                  diagSummary.reliabilityGate === 'OBSERVED_OK'
+                    ? 'text-emerald-400'
+                    : diagSummary.reliabilityGate === 'ATTENTION_REQUIRED'
+                    ? 'text-amber-300'
+                    : diagSummary.reliabilityGate === 'DEGRADED'
+                    ? 'text-rose-400'
+                    : 'text-slate-300'
+                }`}
+              >
+                {diagSummary.reliabilityGate}
+              </p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
-              <span className="text-[10px] text-gray-500 uppercase font-medium">Anomalias</span>
-              <p className="mt-1 text-sm font-bold text-gray-300">0 detetadas</p>
+              <span className="text-[10px] text-gray-500 uppercase font-medium">Eventos Rejeitados</span>
+              <p className="mt-1 text-sm font-bold text-gray-200">
+                {diagSummary.rejectedSyncEventsCount}
+              </p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
-              <span className="text-[10px] text-gray-500 uppercase font-medium">Riscos Previstos</span>
-              <p className="mt-1 text-sm font-bold text-cyan-300">1 SLO Warning</p>
+              <span className="text-[10px] text-gray-500 uppercase font-medium">Restarts Workers</span>
+              <p className="mt-1 text-sm font-bold text-cyan-300">
+                {runtimeWorkerHealth !== null ? diagSummary.totalWorkerRestarts : 'UNAVAILABLE'}
+              </p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
-              <span className="text-[10px] text-gray-500 uppercase font-medium">Ações Preventivas</span>
-              <p className="mt-1 text-sm font-bold text-emerald-400">0 pendentes</p>
+              <span className="text-[10px] text-gray-500 uppercase font-medium">Aprovações Pendentes</span>
+              <p className="mt-1 text-sm font-bold text-amber-300">{pendingRequests.length}</p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
-              <span className="text-[10px] text-gray-500 uppercase font-medium">Baseline</span>
-              <p className="mt-1 text-sm font-bold text-emerald-400">Válida</p>
+              <span className="text-[10px] text-gray-500 uppercase font-medium">Motor Preditivo</span>
+              <p className="mt-1 text-sm font-bold text-amber-300">NOT_IMPLEMENTED</p>
             </div>
           </div>
 
@@ -181,21 +289,33 @@ export const MissionDiagnosticsView: React.FC<MissionDiagnosticsViewProps> = ({
         </div>
       )}
 
-      {/* 7. TAB: SECURITY (SENTINEL & POLICIES) */}
+      {/* 7. TAB: SECURITY (SENTINEL & POLICIES — REAL STATUS) */}
       {activeCategory === 'security' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-4 text-center">
-              <span className="text-xs text-gray-500 uppercase font-medium">Sentinela Ativo</span>
-              <p className="mt-1 text-base font-bold text-emerald-400">Protegido</p>
+              <span className="text-xs text-gray-500 uppercase font-medium">Estado do Sentinel</span>
+              <p
+                className={`mt-1 text-base font-bold ${
+                  sentinelStatus
+                    ? sentinelStatus.status === 'RUNNING'
+                      ? 'text-emerald-400'
+                      : 'text-amber-300'
+                    : 'text-slate-300'
+                }`}
+              >
+                {sentinelStatus
+                  ? `${sentinelStatus.status} (${sentinelStatus.posture})`
+                  : 'UNAVAILABLE'}
+              </p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-4 text-center">
-              <span className="text-xs text-gray-500 uppercase font-medium">Verificações de Política</span>
-              <p className="mt-1 text-base font-bold text-emerald-400">Aprovadas (Passed)</p>
+              <span className="text-xs text-gray-500 uppercase font-medium">Pedidos HITL Pendentes</span>
+              <p className="mt-1 text-base font-bold text-amber-300">{pendingRequests.length}</p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-4 text-center">
-              <span className="text-xs text-gray-500 uppercase font-medium">Tentativas Bloqueadas</span>
-              <p className="mt-1 text-base font-bold text-gray-300">0 incidentes</p>
+              <span className="text-xs text-gray-500 uppercase font-medium">Eventos Observados</span>
+              <p className="mt-1 text-base font-bold text-gray-300">{sentinelEvents.length}</p>
             </div>
           </div>
           <div className="rounded-lg border border-white/8 bg-white/[0.02] p-4 text-xs text-gray-300 leading-relaxed">

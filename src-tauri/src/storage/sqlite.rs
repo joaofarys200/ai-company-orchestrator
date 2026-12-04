@@ -21,6 +21,40 @@ use crate::storage::migrations::{
 
 const WRITER_QUEUE_CAPACITY: usize = 512;
 
+pub const OBSIDIAN_VAULT_PATH_SETTING_KEY: &str = "obsidian.vault_path";
+
+/// Synchronous read-only lookup of a persisted application setting from `database.db`.
+pub fn read_app_setting_sync(db_path: &Path, key: &str) -> Result<Option<String>, String> {
+    if !db_path.is_file() {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("Failed to open SQLite reader connection for settings: {e}"))?;
+    configure_reader_connection(&conn)?;
+
+    let table_exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("Failed checking app_settings table: {e}"))?;
+    if table_exists == 0 {
+        return Ok(None);
+    }
+
+    conn.query_row(
+        "SELECT value FROM app_settings WHERE key = ?1",
+        params![key],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|e| format!("read_app_setting_sync query failed: {e}"))
+}
+
 type WriteJob = Box<dyn FnOnce(&mut Connection) + Send + 'static>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1248,6 +1282,54 @@ impl SqliteDatabase {
         })
         .await
     }
+
+    pub async fn get_app_setting(&self, key: impl Into<String>) -> Result<Option<String>, String> {
+        let key = key.into();
+        self.read_with(move |conn| {
+            conn.query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("get_app_setting failed: {e}"))
+        })
+        .await
+    }
+
+    pub async fn set_app_setting(
+        &self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<(), String> {
+        let key = key.into();
+        let value = value.into();
+        let updated_at = utc_now_iso();
+        self.write_with(move |conn| {
+            conn.execute(
+                "INSERT INTO app_settings (key, value, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET
+                   value = excluded.value,
+                   updated_at = excluded.updated_at",
+                params![key, value, updated_at],
+            )
+            .map_err(|e| format!("set_app_setting failed: {e}"))?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete_app_setting(&self, key: impl Into<String>) -> Result<bool, String> {
+        let key = key.into();
+        self.write_with(move |conn| {
+            let changed = conn
+                .execute("DELETE FROM app_settings WHERE key = ?1", params![key])
+                .map_err(|e| format!("delete_app_setting failed: {e}"))?;
+            Ok(changed > 0)
+        })
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -1282,7 +1364,10 @@ mod tests {
         // Open twice to confirm migration + idempotency.
         for _ in 0..2 {
             let db = SqliteDatabase::open(&db_path).expect("open migrated db");
-            assert_eq!(db.schema_version().await.unwrap(), 1);
+            assert_eq!(
+                db.schema_version().await.unwrap(),
+                crate::storage::migrations::CURRENT_SCHEMA_VERSION
+            );
             assert_eq!(db.journal_mode().await.unwrap().to_ascii_lowercase(), "wal");
             assert_eq!(db.integrity_check().await.unwrap(), "ok");
 
@@ -1563,5 +1648,49 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn app_settings_persist_and_remove_across_reopen() {
+        let dir = tempdir().expect("create tempdir");
+        let db_path = dir.path().join("settings.db");
+
+        {
+            let db = SqliteDatabase::open(&db_path).expect("open sqlite");
+            assert_eq!(db.get_app_setting(OBSIDIAN_VAULT_PATH_SETTING_KEY).await.unwrap(), None);
+
+            db.set_app_setting(OBSIDIAN_VAULT_PATH_SETTING_KEY, r"C:\Users\Demo\NotesVault")
+                .await
+                .unwrap();
+            assert_eq!(
+                db.get_app_setting(OBSIDIAN_VAULT_PATH_SETTING_KEY).await.unwrap().as_deref(),
+                Some(r"C:\Users\Demo\NotesVault")
+            );
+
+            // Overwrite setting cleanly
+            db.set_app_setting(OBSIDIAN_VAULT_PATH_SETTING_KEY, r"D:\Vaults\WorkVault")
+                .await
+                .unwrap();
+        }
+
+        // Reopen fresh instance simulating app restart
+        let db2 = SqliteDatabase::open(&db_path).expect("reopen sqlite");
+        assert_eq!(
+            db2.get_app_setting(OBSIDIAN_VAULT_PATH_SETTING_KEY).await.unwrap().as_deref(),
+            Some(r"D:\Vaults\WorkVault")
+        );
+        assert_eq!(
+            read_app_setting_sync(&db_path, OBSIDIAN_VAULT_PATH_SETTING_KEY)
+                .unwrap()
+                .as_deref(),
+            Some(r"D:\Vaults\WorkVault")
+        );
+
+        assert!(db2.delete_app_setting(OBSIDIAN_VAULT_PATH_SETTING_KEY).await.unwrap());
+        assert!(!db2.delete_app_setting(OBSIDIAN_VAULT_PATH_SETTING_KEY).await.unwrap());
+        drop(db2);
+
+        let db3 = SqliteDatabase::open(&db_path).expect("reopen after delete");
+        assert_eq!(db3.get_app_setting(OBSIDIAN_VAULT_PATH_SETTING_KEY).await.unwrap(), None);
     }
 }

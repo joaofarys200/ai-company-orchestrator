@@ -106,13 +106,13 @@ export const SystemConsolePanel: React.FC<SystemConsolePanelProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-white tracking-wide">Consola Central de Sistema</span>
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-950/40 border border-emerald-500/30 text-emerald-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-xs font-semibold text-slate-100 tracking-wide">Consola Central de Sistema</span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono bg-emerald-950/50 border border-emerald-500/35 text-emerald-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                 Live Stream
               </span>
             </div>
-            <p className="text-[10px] text-gray-500 font-mono">
+            <p className="text-[11px] text-slate-400 font-mono">
               Sentinel, infraestrutura e telemetria isolados da conversa
             </p>
           </div>
@@ -122,39 +122,39 @@ export const SystemConsolePanel: React.FC<SystemConsolePanelProps> = ({
           <button
             onClick={() => setAutoScroll((prev) => !prev)}
             className={`h-7 px-2.5 rounded text-[11px] font-medium border flex items-center gap-1.5 transition-all cursor-pointer ${autoScroll
-                ? 'bg-cyan-950/40 border-cyan-500/30 text-cyan-200'
-                : 'bg-white/[0.04] border-white/8 text-gray-400 hover:text-white'
+                ? 'bg-cyan-950/40 border-cyan-500/35 text-cyan-200'
+                : 'bg-[#0f1722] border-slate-700/80 text-slate-300 hover:text-white'
               }`}
             title={autoScroll ? 'Pausar auto-scroll' : 'Ativar auto-scroll'}
           >
             {autoScroll ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-            <span className="hidden sm:inline">{autoScroll ? 'Pausar Scroll' : 'Seguir'}</span>
+            <span>{autoScroll ? 'Pausar Scroll' : 'Seguir'}</span>
           </button>
 
           <button
             onClick={handleCopyLogs}
             disabled={filteredLogs.length === 0}
-            className="h-7 px-2.5 rounded text-[11px] font-medium border border-white/8 bg-white/[0.04] text-gray-300 hover:text-white hover:bg-white/[0.08] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition-all cursor-pointer"
+            className="h-7 px-2.5 rounded text-[11px] font-medium border border-slate-700/80 bg-[#0f1722] text-slate-200 hover:text-white hover:border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition-all cursor-pointer"
             title="Copiar logs visíveis"
           >
             {copied ? <CheckCircle2 className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-            <span className="hidden sm:inline">{copied ? 'Copiado!' : 'Copiar'}</span>
+            <span>{copied ? 'Copiado!' : 'Copiar'}</span>
           </button>
 
           <button
             onClick={onClear}
             disabled={logs.length === 0}
-            className="h-7 px-2 rounded text-[11px] font-medium border border-white/8 bg-white/[0.04] text-gray-400 hover:text-rose-300 hover:bg-rose-950/20 hover:border-rose-500/30 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 transition-all cursor-pointer"
+            className="h-7 px-2.5 rounded text-[11px] font-medium border border-slate-700/80 bg-[#0f1722] text-slate-300 hover:text-rose-200 hover:bg-rose-950/30 hover:border-rose-500/35 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 transition-all cursor-pointer"
             title="Limpar consola"
           >
             <Trash2 className="w-3 h-3" />
-            <span className="hidden sm:inline">Limpar</span>
+            <span>Limpar</span>
           </button>
         </div>
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="px-4 py-2 border-b border-white/8 bg-black/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="px-4 py-2 border-b border-slate-800/80 bg-[#070b11] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-1">
           {(
             [
@@ -172,40 +172,40 @@ export const SystemConsolePanel: React.FC<SystemConsolePanelProps> = ({
               <button
                 key={cat.id}
                 onClick={() => setSelectedCategory(cat.id)}
-                className={`h-6 px-2 rounded text-[11px] font-mono border transition-all cursor-pointer flex items-center gap-1.5 ${active
-                    ? 'bg-purple-950/50 border-purple-400/40 text-purple-200 font-semibold'
-                    : 'bg-white/[0.02] border-white/5 text-gray-400 hover:text-white hover:bg-white/[0.05]'
+                className={`h-6.5 px-2 rounded text-[11px] font-mono border transition-all cursor-pointer flex items-center gap-1.5 ${active
+                    ? 'bg-purple-950/60 border-purple-400/45 text-purple-100 font-semibold'
+                    : 'bg-[#0f1722] border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
                   }`}
               >
                 <span>{cat.label}</span>
-                <span className={`text-[10px] ${active ? 'text-purple-300' : 'text-gray-600'}`}>({count})</span>
+                <span className={`text-[11px] ${active ? 'text-purple-200' : 'text-slate-400'}`}>({count})</span>
               </button>
             );
           })}
         </div>
 
         <div className="relative min-w-[160px] max-w-[240px] flex-1 sm:flex-initial">
-          <Search className="w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filtrar eventos..."
-            className="w-full h-6 pl-7 pr-2 text-[11px] bg-black/60 border border-white/10 rounded text-gray-200 placeholder-gray-600 outline-none focus:border-purple-400/30 font-mono"
+            className="w-full h-7 pl-8 pr-2 text-xs bg-[#0b111a] border border-slate-700/80 rounded text-slate-100 placeholder-slate-400 outline-none focus:border-purple-400/50 font-mono"
           />
         </div>
       </div>
 
       {/* Log Stream Output */}
       <div
-        className="flex-1 p-3 overflow-y-auto space-y-1 font-mono text-[11px] leading-relaxed scroll-smooth"
+        className="flex-1 p-3 overflow-y-auto space-y-1.5 font-mono text-xs leading-relaxed scroll-smooth"
         style={{ scrollbarWidth: 'thin' }}
       >
         {filteredLogs.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center py-16 text-gray-500">
-            <Terminal className="w-8 h-8 text-gray-600 mb-2" />
-            <p className="text-gray-400 text-xs font-semibold">Consola limpa ou sem eventos correspondentes</p>
-            <p className="text-gray-600 text-[11px] mt-1 max-w-sm">
+          <div className="h-full flex flex-col items-center justify-center text-center py-16 text-slate-400">
+            <Terminal className="w-8 h-8 text-slate-500 mb-2" />
+            <p className="text-slate-200 text-xs font-semibold">Consola limpa ou sem eventos correspondentes</p>
+            <p className="text-slate-400 text-xs mt-1 max-w-sm">
               Eventos de monitorização do Sentinel e estados do WebSocket surgirão aqui em tempo real.
             </p>
           </div>
@@ -215,11 +215,11 @@ export const SystemConsolePanel: React.FC<SystemConsolePanelProps> = ({
               key={log.id}
               className={`flex items-start gap-2 p-1.5 rounded border transition-colors ${getLogStyle(log.level)}`}
             >
-              <span className="text-gray-500 text-[10px] shrink-0 font-semibold select-none">
+              <span className="text-slate-400 text-[11px] shrink-0 font-semibold select-none">
                 [{log.timestamp}]
               </span>
               <span
-                className={`text-[9px] px-1 py-0.2 rounded border uppercase tracking-wider shrink-0 select-none ${getCategoryBadge(
+                className={`text-[11px] px-1.5 py-0.2 rounded border uppercase tracking-wider shrink-0 select-none ${getCategoryBadge(
                   log.category
                 )}`}
               >
@@ -233,7 +233,7 @@ export const SystemConsolePanel: React.FC<SystemConsolePanelProps> = ({
       </div>
 
       {/* Console Bottom Status Footer */}
-      <div className="px-4 py-2 border-t border-white/8 bg-[#020408] text-[10px] font-mono text-gray-500 flex items-center justify-between shrink-0">
+      <div className="px-4 py-2 border-t border-slate-800/80 bg-[#05080f] text-[11px] font-mono text-slate-300 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <span
             className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400' : 'bg-rose-400'}`}
@@ -242,7 +242,7 @@ export const SystemConsolePanel: React.FC<SystemConsolePanelProps> = ({
           <span>•</span>
           <span>{logs.length} eventos registados</span>
         </div>
-        <span className="text-gray-600 hidden sm:inline">JarvisOS Central Telemetry Core</span>
+        <span className="text-slate-400 hidden sm:inline">JarvisOS Central Telemetry Core</span>
       </div>
     </div>
   );

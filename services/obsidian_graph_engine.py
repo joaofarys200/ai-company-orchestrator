@@ -216,12 +216,13 @@ class ObsidianGraphEngine:
         self.worker_state_file = (self.data_dir / "improvement_worker_state.json").resolve()
         self.locks_dir = (self.data_dir / ".locks").resolve()
 
-        # Ensure directories exist
-        self.vault_root.mkdir(parents=True, exist_ok=True)
+        # Ensure directories exist unless Vault is bound read-only
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.history_dir.mkdir(parents=True, exist_ok=True)
         self.proposals_dir.mkdir(parents=True, exist_ok=True)
         self.locks_dir.mkdir(parents=True, exist_ok=True)
+        if not self._is_vault_read_only():
+            self.vault_root.mkdir(parents=True, exist_ok=True)
+            self.history_dir.mkdir(parents=True, exist_ok=True)
 
         self.canonical_notes: Dict[str, Path] = {}
         self.canonical_rel_paths: Dict[str, Path] = {}
@@ -428,6 +429,24 @@ class ObsidianGraphEngine:
     # 3. HIGH-RESOLUTION SNAPSHOTS & ATOMIC CAS WRITES
     # ──────────────────────────────────────────────────────────────────────────
 
+    def _is_vault_read_only(self, candidate: Optional[Path] = None) -> bool:
+        try:
+            from agents.obsidian_tools import (
+                is_external_vault_read_only,
+                path_is_inside_configured_vault,
+            )
+
+            target = candidate or self.vault_root
+            return is_external_vault_read_only() or path_is_inside_configured_vault(target)
+        except Exception:
+            return True
+
+    def _assert_vault_writable(self, candidate: Optional[Path] = None) -> None:
+        if self._is_vault_read_only(candidate):
+            raise ObsidianSecurityError(
+                "[VAULT_READ_ONLY] O Vault externo do Obsidian está associado em modo só de leitura."
+            )
+
     def create_note_backup_snapshot(self, rel_path: Any, reason: str = "backup") -> Tuple[Path, Dict[str, Any]]:
         """
         Creates a guaranteed non-colliding snapshot in self.history_dir with a sidecar JSON metadata file.
@@ -439,6 +458,7 @@ class ObsidianGraphEngine:
           5. Atomically rename/publish both files to final names
         Snapshot naming: snap_{rel_path_hash}_{timestamp_ns}_{content_sha_prefix}_{uuid_suffix}.md
         """
+        self._assert_vault_writable()
         full_path = self._resolve_contained_note_path(rel_path)
         rel_str = str(full_path.relative_to(self.vault_root)).replace("\\", "/")
         stem = full_path.stem
@@ -523,6 +543,7 @@ class ObsidianGraphEngine:
         8. Atomically replaces target via os.replace
         9. Verifies final SHA-256
         """
+        self._assert_vault_writable()
         target_path = self._resolve_contained_note_path(rel_path)
 
         with self._acquire_note_lock(target_path, timeout=5.0):
@@ -586,6 +607,7 @@ class ObsidianGraphEngine:
         - Replaces note atomically
         - Verifies resulting target content hash
         """
+        self._assert_vault_writable()
         target_file = self._resolve_contained_note_path(target_note)
         rel_str = str(target_file.relative_to(self.vault_root)).replace("\\", "/")
 
@@ -1287,6 +1309,7 @@ class ObsidianGraphEngine:
         else:
             ev_list = [str(e).strip() for e in evidence_refs if str(e).strip()]
 
+        self._assert_vault_writable()
         bridge_dir = self.vault_root / "09 - JARVIS" / "Bridge Notes"
         bridge_dir.mkdir(parents=True, exist_ok=True)
         filename = f"Bridge - {bridge_title}.md"

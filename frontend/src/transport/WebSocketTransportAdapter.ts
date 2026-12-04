@@ -1,4 +1,4 @@
-import type { ClientMessage, ServerMessage } from '../protocol/websocket';
+import { sanitizeOutgoingClientMessage, type ClientMessage, type ServerMessage } from '../protocol/websocket.ts';
 import {
   buildMediaCandidateUrls,
   getWindowHttpToken,
@@ -63,6 +63,13 @@ function defaultNormalizeMessage(raw: unknown): ServerMessage | null {
   return rec as unknown as ServerMessage;
 }
 
+/**
+ * Non-Tauri WebSocket transport adapter preserved exclusively for browser preview
+ * and Chromium Playwright E2E test harnesses.
+ *
+ * Production Tauri 2 Desktop builds always select `TauriTransportAdapter` via
+ * `createDefaultTransport()` when `isTauriRuntime()` is true.
+ */
 export class WebSocketTransportAdapter implements JarvisTransport {
   private readonly wsUrl: string;
   private readonly httpBaseUrl?: string;
@@ -381,7 +388,10 @@ export class WebSocketTransportAdapter implements JarvisTransport {
     }
     if (this.socket?.readyState === WS_READY_STATE_OPEN) {
       try {
-        this.socket.send(JSON.stringify(message));
+        const sanitized = sanitizeOutgoingClientMessage(
+          message as unknown as Record<string, unknown>
+        );
+        this.socket.send(JSON.stringify(sanitized));
         return true;
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : 'Serialization failure';

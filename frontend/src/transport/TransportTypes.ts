@@ -46,6 +46,17 @@ export interface TauriPingResult {
   timestamp_ms?: number;
 }
 
+export interface WorkerHealthSnapshot {
+  role: 'ai' | 'study' | 'mission' | 'voice' | 'echo';
+  running: boolean;
+  pid: number | null;
+  capabilities: string[];
+  rss_memory_mb: number;
+  active_tasks: number;
+  health: string;
+  restart_count: number;
+}
+
 export interface TauriLoopbackConfig {
   base_url: string;
   token: string;
@@ -56,6 +67,32 @@ export interface TauriMediaTicket {
   ticket: string;
   base_url?: string;
   expires_at_ms?: number;
+}
+
+export interface StagedStudyImport {
+  import_token: string;
+  filename: string;
+  size_bytes: number;
+  source_type: string;
+  extension: string;
+}
+
+export type ObsidianVaultConnectionState = 'unconfigured' | 'connected' | 'error';
+
+export interface ObsidianVaultStatus {
+  state: ObsidianVaultConnectionState;
+  configured: boolean;
+  source: string;
+  vault_name: string | null;
+  display_location: string | null;
+  notes_count: number;
+  error_code?: string | null;
+  error_message?: string | null;
+}
+
+export interface ObsidianVaultSnapshot {
+  status: ObsidianVaultStatus;
+  notes: string[];
 }
 
 export interface TransportStatusSnapshot {
@@ -166,6 +203,11 @@ export interface TransportSystemCapabilities {
   disconnect: () => void;
   selectFolder: () => Promise<string | null>;
   selectFile?: (options?: TauriSelectFileOptions) => Promise<string | string[] | null>;
+  selectAndStageStudyDocument?: (options?: TauriSelectFileOptions) => Promise<StagedStudyImport | null>;
+  stageDroppedStudyDocument?: (path: string) => Promise<StagedStudyImport>;
+  getObsidianVaultStatus?: () => Promise<ObsidianVaultSnapshot | null>;
+  pickAndAssociateObsidianVault?: () => Promise<ObsidianVaultSnapshot | null>;
+  removeObsidianVault?: () => Promise<ObsidianVaultSnapshot | null>;
   openPath: (targetPath: string) => Promise<{ ok: boolean; error?: string } | null>;
   getPathForFile: (file: File) => string;
   getHttpBaseUrl: () => string;
@@ -183,7 +225,9 @@ export interface TransportSystemCapabilities {
   onFileDrop?: (handler: (paths: string[]) => void) => () => void;
   getLastDroppedPaths?: () => string[];
   pingNative?: () => Promise<TauriPingResult | null>;
+  getWorkerHealth?: () => Promise<WorkerHealthSnapshot[] | null>;
   getPreviewBaseUrl?: () => string | null;
+  cancelRequest?: (requestId: string, reason?: string) => Promise<boolean>;
 }
 
 export interface WebSocketCloseEventLike {

@@ -22,3 +22,4 @@ export { MissionTasksView } from './MissionTasksView';
 export { MissionAgentsView } from './MissionAgentsView';
 export { MissionActivityView } from './MissionActivityView';
 export { MissionDiagnosticsView } from './MissionDiagnosticsView';
+export { MultiModuleOrchestrationPanel } from './MultiModuleOrchestrationPanel';

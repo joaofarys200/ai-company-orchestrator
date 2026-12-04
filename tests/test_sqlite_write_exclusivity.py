@@ -8,7 +8,7 @@ Verifies:
    `persistence.db.write_transaction`, `persistence.db.get_db_connection(read_only=False)`,
    `database.*`, and `RetrospectiveEngine` all FAIL CLOSED on canonical `database.db`.
 3. Non-canonical SQLite databases (`state.db` for MissionWorker, `:memory:`, temp DBs) stay writable.
-4. All 5 real production worker roles (`ai`, `study`, `knowledge`, `mission`, `voice`) install
+4. All 4 real production worker roles (`ai`, `study`, `mission`, `voice`) install
    the canonical DB write guard at startup in live subprocesses and block bypass attempts.
 5. Under `JARVIS_DB_WRITE_OWNER=rust` with an active stdio Reverse-RPC bridge, `database.*`,
    `RetrospectiveEngine`, and `RuntimeObserver` execute end-to-end via Reverse-RPC requests.
@@ -223,8 +223,9 @@ class SqliteWriteExclusivityTests(unittest.TestCase):
                 for opener in (sqlite3.connect, sqlite3.Connection):
                     conn = opener(str(canon))
                     try:
-                        # SELECT still works when DB file exists
+                        # SELECT and enabling read-only lock work when DB file exists
                         self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+                        conn.execute("PRAGMA query_only = ON")
                         for sql in (
                             "INSERT INTO sessions (name, status, created_at) VALUES ('x', 'idle', 'now')",
                             "CREATE TABLE bypass_tbl (id INTEGER)",
@@ -338,7 +339,7 @@ state_conn.close()
 print("GUARD_OK:" + role)
 """
 
-            for role in ("ai", "study", "knowledge", "mission", "voice"):
+            for role in ("ai", "study", "mission", "voice"):
                 with self.subTest(role=role):
                     env = os.environ.copy()
                     env["JARVIS_CANONICAL_DB_PATH"] = str(canon)

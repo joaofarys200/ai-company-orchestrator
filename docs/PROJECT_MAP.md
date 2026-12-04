@@ -11,22 +11,22 @@ JARVIS OS (ai-company-orchestrator)
 ├── agents/                  # Multi-agent swarm (Clara, Alex, Devon, Quinn), mission executors, tools
 ├── backend/                 # Domain dispatcher, contracts, Model Harness, runtime_bridge, agents/ alias
 ├── config/                  # Global system configuration and runtime parameters
-├── diagnostics/             # Environment diagnostic tools and system telemetry scripts
+├── diagnostics/             # Historical model harness benchmark outputs
 ├── docs/                    # Architectural specifications, benchmark reports, assets, diagrams, and ADRs
 │   ├── assets/              # Visual product screenshots linked in documentation
 │   ├── decisions/           # Architecture Decision Records (ADR-001 to ADR-006)
 │   └── diagrams/            # Standalone vector SVG architecture diagrams (01 to 10)
 ├── frontend/                # React 19 + Vite + Tailwind + Monaco Editor + JarvisTransport desktop HUD
 ├── intelligence/            # Coding Agent 2.0 (AST repair, repo graph, semantic resolver, build loop)
-├── obsidian_vault/          # Plain-text Markdown Knowledge Vault and Cornell study guides
-├── persistence/             # SQLite repositories for rules, decisions, projects and messages
-├── schemas/                 # Canonical JSON Schemas (Draft-07) for core data contracts
-├── security/                # Security Sentinel watchdog, EDR host monitors, safety classifier
+├── obsidian_vault/          # 240+ plain-text Markdown Knowledge Vault notes & Cornell study guides
+├── persistence/             # Shared SQLite WAL database helpers
+├── schemas/                 # 12 canonical JSON Schemas (Draft-07) for core data contracts
+├── security/                # Security Sentinel baseline/models & runtime safety classifier
 ├── sentinel/                # Sentinel quarantine store and response history audit log
-├── services/                # Specialized background services (StudyService, Lecture recorder/synthesizer)
-├── src-tauri/               # Tauri 2 + Rust Core native shell, SQLite writer, loopback HTTP, Win32 Job supervisor
-├── tests/                   # Automated pytest test suites covering all subsystems & 5-worker E2E IPC
-├── workers/                 # Role-isolated Python domain sidecar workers (`ai`, `study`, `knowledge`, `mission`, `voice`)
+├── services/                # Specialized engines (StudyService, Lecture synthesizer, WorkflowAiService)
+├── src-tauri/               # Tauri 2 + Rust Core native shell, SQLite writer, Workflows, Sentinel, Knowledge, Job supervisor
+├── tests/                   # Automated pytest suites covering subsystems & stdio worker E2E
+├── workers/                 # Role-isolated Python production sidecar workers (`ai`, `study`, `mission`, `voice`)
 └── workspace/               # Isolated project code sandboxes and AST metadata (.jarvis/)
 ```
 
@@ -54,8 +54,8 @@ JARVIS OS (ai-company-orchestrator)
   - `src-tauri/src/lib.rs` & `commands/dispatch.rs`: Tauri 2 native entry point, `RuntimeServices`, and IPC router.
   - `src-tauri/src/workers/{supervisor,rpc_client}.rs`: Win32 Job Object worker supervisor and JSON-RPC 2.0 pipe client.
   - `src-tauri/src/storage/{sqlite,study_store,atomic_fs}.rs`: Single-writer SQLite engine, `StudyStore`, and atomic file storage.
-  - `workers/worker_boot.py` & `workers/common/{stdio_rpc,domain_bridge}.py`: Stdio FD-isolated JSON-RPC 2.0 runtime for `ai`, `study`, `knowledge`, `mission`, and `voice` roles.
-  - `backend/runtime_bridge.py`: Decoupled bridge connecting `agents/` and legacy callers without circular `import server` cycles.
+  - `workers/worker_boot.py` & `workers/common/{stdio_rpc,domain_bridge}.py`: Stdio FD-isolated JSON-RPC 2.0 runtime for production workers (`ai`, `study`, `mission`, `voice`) — with `knowledge`, `sentinel`, `permissions`, and `workflows` served natively in `src-tauri/`.
+  - `backend/runtime_bridge.py`: Decoupled bridge connecting `agents/` and runtime callers without circular legacy `server.py` cycles (retired in Phase 7).
   - `backend/agents/__init__.py`: Dynamic alias finder/loader forwarding imports cleanly to canonical `agents/`.
   - `backend/websocket/{dispatcher,contracts}.py`: Message router and protocol contracts shared across Python workers and Rust IPC.
   - `backend/model_harness/{harness,router,validation,recovery}.py`: Multi-provider execution engine with profile routing and 7-stage validation.
@@ -104,7 +104,7 @@ JARVIS OS (ai-company-orchestrator)
 ---
 
 ### 6. `obsidian_vault/` — Plain-Text Knowledge Substrate
-- **Purpose**: 100+ interconnected markdown notes, Cornell study guides, and literature references.
+- **Purpose**: 240+ interconnected markdown notes, Cornell study guides, and literature references.
 - **Structure**:
   - `00 - MOC/`: Maps of Content for AI, Distributed Systems, Software Engineering.
   - `01 - Fleeting Notes/`: Quick conceptual captures and ideas.

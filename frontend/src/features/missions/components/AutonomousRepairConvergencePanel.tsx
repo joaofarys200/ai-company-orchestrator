@@ -13,6 +13,7 @@ import {
   Sliders,
   Check,
 } from 'lucide-react';
+import { Modal } from '../../../components/Modal';
 
 export const AutonomousRepairConvergencePanel: React.FC = () => {
   const [activeSubTab, setActiveSubTab] = useState<
@@ -558,49 +559,47 @@ export const AutonomousRepairConvergencePanel: React.FC = () => {
       </div>
 
       {/* Cryptographic Certificate Modal */}
-      {showCertModal && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-700 rounded-xl p-6 max-w-xl w-full space-y-4 text-xs">
-            <div className="flex justify-between items-center border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2 text-cyan-400 font-bold text-sm">
-                <FileCheck2 className="w-5 h-5" />
-                <span>Certificado Formal de Convergência (Fase 56)</span>
-              </div>
-              <button onClick={() => setShowCertModal(false)} className="text-slate-400 hover:text-white">
-                ✕
-              </button>
+      <Modal
+        isOpen={showCertModal}
+        onClose={() => setShowCertModal(false)}
+        title={(
+          <span className="inline-flex items-center gap-2 text-sky-400">
+            <FileCheck2 className="w-4 h-4" />
+            <span className="text-slate-100">Certificado Formal de Convergência</span>
+          </span>
+        )}
+        size="xl"
+        footer={(
+          <div className="flex w-full items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-emerald-400">
+              <ShieldCheck className="w-4 h-4" />
+              <span>Security Sentinel: APROVADO</span>
             </div>
-
-            <div className="space-y-2 font-mono text-slate-300">
-              <div><span className="text-slate-500">ID Certificado:</span> {certificate.certificateId}</div>
-              <div><span className="text-slate-500">ID Transação:</span> {certificate.transactionId}</div>
-              <div><span className="text-slate-500">Razão Terminação:</span> <span className="text-cyan-400">{certificate.terminationReason}</span></div>
-              <div><span className="text-slate-500">Veredicto Final:</span> <span className="text-emerald-400 font-bold">{certificate.convergenceVerdict}</span></div>
-              <div><span className="text-slate-500">Hash Inicial:</span> {certificate.initialStateHash}</div>
-              <div><span className="text-slate-500">Hash Final:</span> {certificate.finalStateHash}</div>
-              <div><span className="text-slate-500">Total Passos:</span> {certificate.totalIterations} em {certificate.totalDurationSeconds}s</div>
-              <div className="p-3 bg-black/40 rounded border border-cyan-500/30 text-cyan-300 break-all">
-                <span className="text-slate-500 block text-[10px]">Assinatura Criptográfica SHA-256:</span>
-                {certificate.signature}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-3 border-t border-slate-800">
-              <div className="flex items-center gap-2 text-emerald-400">
-                <ShieldCheck className="w-4 h-4" />
-                <span>Security Sentinel: APROVADO</span>
-              </div>
-              <button
-                id="verify-cert-button"
-                onClick={() => setCertVerified(true)}
-                className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium transition"
-              >
-                {certVerified ? 'Assinatura Verificada ✓' : 'Validar Assinatura'}
-              </button>
-            </div>
+            <button
+              id="verify-cert-button"
+              type="button"
+              onClick={() => setCertVerified(true)}
+              className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition cursor-pointer"
+            >
+              {certVerified ? 'Assinatura Verificada ✓' : 'Validar Assinatura'}
+            </button>
+          </div>
+        )}
+      >
+        <div className="space-y-2 font-mono text-xs text-slate-300">
+          <div><span className="text-slate-500">ID Certificado:</span> {certificate.certificateId}</div>
+          <div><span className="text-slate-500">ID Transação:</span> {certificate.transactionId}</div>
+          <div><span className="text-slate-500">Razão Terminação:</span> <span className="text-sky-400">{certificate.terminationReason}</span></div>
+          <div><span className="text-slate-500">Veredicto Final:</span> <span className="text-emerald-400 font-bold">{certificate.convergenceVerdict}</span></div>
+          <div><span className="text-slate-500">Hash Inicial:</span> {certificate.initialStateHash}</div>
+          <div><span className="text-slate-500">Hash Final:</span> {certificate.finalStateHash}</div>
+          <div><span className="text-slate-500">Total Passos:</span> {certificate.totalIterations} em {certificate.totalDurationSeconds}s</div>
+          <div className="p-3 bg-[#080c12] rounded border border-sky-500/30 text-sky-300 break-all">
+            <span className="text-slate-500 block text-[10px]">Assinatura Criptográfica SHA-256:</span>
+            {certificate.signature}
           </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 };

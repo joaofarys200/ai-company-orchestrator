@@ -12,6 +12,29 @@ except ImportError:
 from services.lecture_recorder import LectureRecorderService, LectureSession
 
 
+class _FakeInputStream:
+    """Deterministic headless stand-in for sounddevice.InputStream in CI."""
+
+    def __init__(self, *args, **kwargs):
+        self.started = False
+        self.stopped = False
+        self.closed = False
+
+    def start(self):
+        self.started = True
+
+    def stop(self):
+        self.stopped = True
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeSoundDevice:
+    def InputStream(self, *args, **kwargs):
+        return _FakeInputStream(*args, **kwargs)
+
+
 def test_lecture_session_dataclass():
     session = LectureSession(
         session_id="lec_123",
@@ -28,7 +51,10 @@ def test_lecture_session_dataclass():
     assert data["status"] == "IDLE"
 
 
-def test_recorder_start_and_stop(tmp_path):
+def test_recorder_start_and_stop(tmp_path, monkeypatch):
+    import services.lecture_recorder as lr_mod
+
+    monkeypatch.setattr(lr_mod, "sd", _FakeSoundDevice())
     levels = []
     statuses = []
 
@@ -82,7 +108,10 @@ def test_recorder_start_and_stop(tmp_path):
     assert history[0]["session_id"] == session.session_id
 
 
-def test_recorder_prevents_double_start(tmp_path):
+def test_recorder_prevents_double_start(tmp_path, monkeypatch):
+    import services.lecture_recorder as lr_mod
+
+    monkeypatch.setattr(lr_mod, "sd", _FakeSoundDevice())
     recorder = LectureRecorderService(output_dir=str(tmp_path))
     recorder.start_recording("Matemática", "Cálculo")
 
@@ -95,3 +124,28 @@ def test_recorder_prevents_double_start(tmp_path):
 
     assert error_raised, "Deveria ter lançado RuntimeError ao tentar iniciar segunda gravação."
     recorder.stop_recording()
+
+
+def test_recorder_fails_closed_when_audio_input_unavailable(tmp_path, monkeypatch):
+    import services.lecture_recorder as lr_mod
+
+    class _NoMicSd:
+        @staticmethod
+        def InputStream(*args, **kwargs):
+            raise OSError("Error querying device -1")
+
+    monkeypatch.setattr(lr_mod, "sd", _NoMicSd())
+    recorder = LectureRecorderService(output_dir=str(tmp_path))
+    if pytest is not None:
+        with pytest.raises(RuntimeError, match="Erro ao inicializar microfone"):
+            recorder.start_recording("Sistemas", "Sem Microfone")
+    else:
+        raised = False
+        try:
+            recorder.start_recording("Sistemas", "Sem Microfone")
+        except RuntimeError as exc:
+            raised = "Erro ao inicializar microfone" in str(exc)
+        assert raised
+    assert not recorder.is_recording
+    assert recorder._wave_file is not None  # closed in error path, handle cleaned in stop_recording
+    assert recorder._current_session is None or recorder._current_session.status in {"FAILED", "IDLE"}

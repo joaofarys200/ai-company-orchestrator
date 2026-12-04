@@ -1,12 +1,15 @@
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::body::{to_bytes, Body};
 use axum::extract::{Path as AxumPath, Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use hmac::{Hmac, Mac};
 use http::{header, HeaderMap, Method, StatusCode};
@@ -56,12 +59,27 @@ pub struct MediaTicketResponse {
 }
 
 #[derive(Clone)]
+pub struct LoopbackWebhookRequest {
+    pub hook_name: String,
+    pub hmac_key: [u8; 32],
+    pub signature: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub body: Value,
+    pub raw_body: Vec<u8>,
+}
+
+pub type WebhookDispatchFuture = Pin<Box<dyn Future<Output = Result<usize, String>> + Send>>;
+pub type WebhookDispatchFn =
+    Arc<dyn Fn(LoopbackWebhookRequest) -> WebhookDispatchFuture + Send + Sync>;
+
+#[derive(Clone)]
 struct LoopbackState {
     project_root: PathBuf,
     resource_root: PathBuf,
     port: u16,
     token: String,
     hmac_key: [u8; 32],
+    webhook_handler: Arc<RwLock<Option<WebhookDispatchFn>>>,
 }
 
 /// Running handle for the authenticated Rust loopback media and static helper server.
@@ -118,6 +136,7 @@ impl LoopbackHandle {
             port,
             token,
             hmac_key,
+            webhook_handler: Arc::new(RwLock::new(None)),
         };
 
         let app = build_router(state.clone());
@@ -205,6 +224,15 @@ impl LoopbackHandle {
     }
 }
 
+impl LoopbackHandle {
+    /// Registers the async handler invoked for authenticated `POST /workflows/hooks/{hook_name}` requests.
+    pub fn set_webhook_handler(&self, handler: WebhookDispatchFn) {
+        if let Ok(mut slot) = self.state.webhook_handler.write() {
+            *slot = Some(handler);
+        }
+    }
+}
+
 fn build_router(state: LoopbackState) -> Router {
     Router::new()
         .route("/healthz", get(handle_healthz))
@@ -217,6 +245,7 @@ fn build_router(state: LoopbackState) -> Router {
             get(handle_doc_media),
         )
         .route("/data/study/{*subpath}", get(handle_data_study))
+        .route("/workflows/hooks/{hook_name}", post(handle_workflow_webhook))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_guard,
@@ -263,7 +292,9 @@ async fn security_guard(State(state): State<LoopbackState>, req: Request, next: 
         return resp;
     }
 
-    if !matches!(method, Method::GET | Method::HEAD) {
+    let allow_webhook_post =
+        method == Method::POST && raw_path.starts_with("/workflows/hooks/");
+    if !matches!(method, Method::GET | Method::HEAD) && !allow_webhook_post {
         return plain_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
 
@@ -611,6 +642,126 @@ fn extract_query_param(query: Option<&str>, key_name: &str) -> Option<String> {
         }
     }
     None
+}
+
+const MAX_WEBHOOK_BODY_BYTES: usize = 64 * 1024;
+
+async fn handle_workflow_webhook(
+    State(state): State<LoopbackState>,
+    AxumPath(hook_name): AxumPath<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !is_safe_identifier(&hook_name) {
+        return plain_error(StatusCode::BAD_REQUEST, "Invalid webhook hook_name");
+    }
+
+    let supplied_bearer = extract_bearer_or_header_token(&headers);
+    let bearer_ok = match supplied_bearer {
+        Some(ref tok) => {
+            if !constant_time_str_eq(&state.hmac_key, tok, &state.token) {
+                return plain_error(StatusCode::UNAUTHORIZED, "Unauthorized");
+            }
+            true
+        }
+        None => false,
+    };
+
+    let sig_hdr = headers
+        .get("x-jarvis-signature")
+        .or_else(|| headers.get("x-hub-signature-256"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if !bearer_ok && sig_hdr.is_none() {
+        return plain_error(StatusCode::UNAUTHORIZED, "Authentication required");
+    }
+
+    let raw_bytes = match to_bytes(body, MAX_WEBHOOK_BODY_BYTES).await {
+        Ok(b) => b.to_vec(),
+        Err(_) => {
+            return plain_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Webhook payload exceeds 64 KiB limit",
+            );
+        }
+    };
+
+    if let Some(ref sig) = sig_hdr {
+        if !verify_webhook_hmac(&state.hmac_key, &raw_bytes, sig) {
+            return plain_error(StatusCode::UNAUTHORIZED, "Invalid webhook HMAC signature");
+        }
+    }
+
+    let json_body: Value = if raw_bytes.is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_slice(&raw_bytes) {
+            Ok(v) => v,
+            Err(_) => {
+                return plain_error(StatusCode::BAD_REQUEST, "Webhook body must be valid JSON")
+            }
+        }
+    };
+
+    let idempotency_key = headers
+        .get("x-idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let dispatch_fn = match state.webhook_handler.read() {
+        Ok(guard) => guard.clone(),
+        Err(_) => None,
+    };
+    let Some(dispatch) = dispatch_fn else {
+        return plain_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Workflow webhook dispatcher unavailable",
+        );
+    };
+
+    let req = LoopbackWebhookRequest {
+        hook_name: hook_name.clone(),
+        hmac_key: state.hmac_key,
+        signature: sig_hdr,
+        idempotency_key,
+        body: json_body,
+        raw_body: raw_bytes,
+    };
+
+    match dispatch(req).await {
+        Ok(runs_started) => {
+            let payload = serde_json::json!({
+                "status": "ok",
+                "hook_name": hook_name,
+                "runs_started": runs_started,
+            })
+            .to_string();
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+                .body(Body::from(payload))
+                .unwrap_or_else(|_| plain_error(StatusCode::INTERNAL_SERVER_ERROR, "Encode error"))
+        }
+        Err(err) if err.starts_with("SECURITY_VIOLATION") => {
+            plain_error(StatusCode::FORBIDDEN, "Webhook security check failed")
+        }
+        Err(_) => plain_error(StatusCode::INTERNAL_SERVER_ERROR, "Webhook dispatch failed"),
+    }
+}
+
+fn verify_webhook_hmac(hmac_key: &[u8; 32], raw_body: &[u8], sig_header: &str) -> bool {
+    let sig_raw = sig_header.strip_prefix("sha256=").unwrap_or(sig_header);
+    let Ok(sig_bytes) = hex::decode(sig_raw) else {
+        return false;
+    };
+    let Ok(mut mac) = HmacSha256::new_from_slice(hmac_key) else {
+        return false;
+    };
+    mac.update(raw_body);
+    mac.verify_slice(&sig_bytes).is_ok()
 }
 
 fn authorize_doc_request(
@@ -1044,6 +1195,94 @@ mod tests {
         .await;
         assert_eq!(st, 200);
         assert!(String::from_utf8_lossy(&docs_body).contains("doc_alpha"));
+
+        handle.shutdown();
+    }
+
+    #[tokio::test]
+    async fn loopback_webhook_validates_hmac_bearer_and_limits() {
+        let (_dir, root) = setup_fixture_project();
+        let handle = LoopbackHandle::start(root).await.unwrap();
+        let port = handle.port();
+        let tok = handle.token().to_string();
+        let hmac_key = handle.state.hmac_key;
+
+        let seen = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+        let seen_clone = Arc::clone(&seen);
+        handle.set_webhook_handler(Arc::new(move |req| {
+            let seen_inner = Arc::clone(&seen_clone);
+            Box::pin(async move {
+                seen_inner
+                    .lock()
+                    .unwrap()
+                    .push((req.hook_name, req.idempotency_key));
+                Ok(1)
+            })
+        }));
+
+        let payload = br#"{"event":"push","repo":"jarvis"}"#;
+        let len = payload.len();
+        let body_str = std::str::from_utf8(payload).unwrap();
+
+        // 1. Unauthenticated POST rejected with 401
+        let (st, _, _) = send_raw_http(
+            port,
+            &format!(
+                "POST /workflows/hooks/git_sync HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body_str}"
+            ),
+        )
+        .await;
+        assert_eq!(st, 401);
+
+        // 2. Invalid HMAC signature rejected with 401
+        let (st, _, _) = send_raw_http(
+            port,
+            &format!(
+                "POST /workflows/hooks/git_sync HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Jarvis-Signature: sha256=deadbeef\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body_str}"
+            ),
+        )
+        .await;
+        assert_eq!(st, 401);
+
+        // 3. Valid HMAC-signed webhook accepted with 200 and forwards idempotency key
+        let valid_sig = sign_hmac_hex(&hmac_key, body_str);
+        let (st, _, resp_body) = send_raw_http(
+            port,
+            &format!(
+                "POST /workflows/hooks/git_sync HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Jarvis-Signature: sha256={valid_sig}\r\nX-Idempotency-Key: delivery-42\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body_str}"
+            ),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(String::from_utf8_lossy(&resp_body).contains("\"runs_started\":1"));
+
+        // 4. Valid Bearer token also works for trusted local callers
+        let (st, _, _) = send_raw_http(
+            port,
+            &format!(
+                "POST /workflows/hooks/local_sync HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body_str}"
+            ),
+        )
+        .await;
+        assert_eq!(st, 200);
+
+        // 5. Payload larger than 64 KiB rejected with 413
+        let oversized = "a".repeat(70 * 1024);
+        let over_json = format!(r#"{{"blob":"{oversized}"}}"#);
+        let over_len = over_json.len();
+        let (st, _, _) = send_raw_http(
+            port,
+            &format!(
+                "POST /workflows/hooks/local_sync HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: {over_len}\r\nConnection: close\r\n\r\n{over_json}"
+            ),
+        )
+        .await;
+        assert_eq!(st, 413);
+
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0], ("git_sync".to_string(), Some("delivery-42".to_string())));
+        assert_eq!(recorded[1], ("local_sync".to_string(), None));
 
         handle.shutdown();
     }

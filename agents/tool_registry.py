@@ -92,6 +92,8 @@ def infer_permissions(tool_name: str) -> tuple[str, ...]:
     }:
         return ("memory",)
     if tool_name in {
+        "web_search",
+        "fetch_web_page",
         "firecrawl_scrape_url",
         "browserbase_load_page",
         "youtube_get_transcript",

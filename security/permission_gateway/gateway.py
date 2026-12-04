@@ -307,6 +307,8 @@ class PermissionGatewayService:
 
             # 4. Avaliação estrita da Política Sentinel / Workspace
             decision = PermissionPolicyEngine.evaluate(req)
+            if decision.effective_risk and not decision.is_blocked_by_policy:
+                req.risk_level = decision.effective_risk
             req.status = decision.initial_status.value
             req.policy_reason = decision.reason
             req.decision_evidence["policy_evaluation"] = decision.to_dict()
@@ -386,15 +388,22 @@ class PermissionGatewayService:
             if mission_id and req.mission_id and mission_id != req.mission_id:
                 raise CrossProjectApprovalError("Aprovação rejeitada: mission_id não corresponde ao pedido original.")
 
-            # Idempotência: se já foi aprovado e processado, retorna o registo sem duplicar ações
+            if req.status == PermissionRequestStatus.EXECUTED.value:
+                raise InvalidApprovalStateError(
+                    f"Autorização '{request_id}' já foi executada/consumida (single-use) e não pode ser reutilizada."
+                )
+
+            # Idempotência para aprovação em modal enquanto ainda não executado
             if req.status in {
                 PermissionRequestStatus.APPROVED.value,
                 PermissionRequestStatus.AVAILABLE.value,
                 PermissionRequestStatus.ADMIN_PRIVILEGE_REQUIRED.value,
                 PermissionRequestStatus.INSTALLATION_REQUIRED.value,
                 PermissionRequestStatus.EXECUTION_READY.value,
-                PermissionRequestStatus.EXECUTED.value,
             }:
+                if time.time() > req.expires_at:
+                    req.status = PermissionRequestStatus.EXPIRED.value
+                    raise PermissionExpiredError("O pedido de autorização expirou e não pode ser reutilizado.")
                 return req
 
             # Verificação estrita de Expiração (TTL)
@@ -548,7 +557,12 @@ class PermissionGatewayService:
 
             req = self._requests[request_id]
 
-            # Invariante de Segurança: Só executa se tiver sido aprovado e estiver pronto
+            # Invariante de Segurança: Só executa se tiver sido aprovado, não expirado e não consumido
+            now = time.time()
+            if now > req.expires_at and req.status != PermissionRequestStatus.EXECUTED.value:
+                req.status = PermissionRequestStatus.EXPIRED.value
+                self._persist_request(req)
+                raise PermissionExpiredError("Autorização expirou antes da execução (fail-closed).")
             if req.status not in {
                 PermissionRequestStatus.EXECUTION_READY.value,
                 PermissionRequestStatus.AVAILABLE.value,

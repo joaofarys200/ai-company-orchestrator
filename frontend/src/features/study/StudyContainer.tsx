@@ -78,6 +78,7 @@ export type StudyTab =
 export interface StudyUploadPayload {
   filename: string;
   file_path?: string;
+  import_token?: string;
   content_base64?: string;
   content_text?: string;
   video_url?: string;
@@ -366,6 +367,15 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
   // Upload progress state
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [uploadStatus, setUploadStatus] = useState<string>('');
+  const uploadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (uploadTimeoutRef.current) {
+        clearTimeout(uploadTimeoutRef.current);
+      }
+    };
+  }, []);
 
   // Report light active study context to JARVIS chat orchestration
   useEffect(() => {
@@ -467,6 +477,10 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
     if (initialDocuments) {
       setDocuments(initialDocuments);
       setActiveDocumentId((current) => current || initialDocuments[0]?.document_id || null);
+      if (uploadTimeoutRef.current) {
+        clearTimeout(uploadTimeoutRef.current);
+        uploadTimeoutRef.current = null;
+      }
       setIsUploading(false);
       setUploadStatus('');
     }
@@ -474,6 +488,10 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
 
   useEffect(() => {
     if (!lastDocumentError) return;
+    if (uploadTimeoutRef.current) {
+      clearTimeout(uploadTimeoutRef.current);
+      uploadTimeoutRef.current = null;
+    }
     setIsUploading(false);
     setUploadStatus(
       `Erro: ${lastDocumentError.error || `Falha ao processar ${lastDocumentError.filename}`}`
@@ -602,7 +620,21 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
         const inferredType = inferContainerSourceType(file.name);
         setIsUploading(true);
         setUploadStatus(`A processar ${file.name}...`);
-        if (nativePath) {
+        if (nativePath && transportSystem.isNativeDesktop() && transportSystem.stageDroppedStudyDocument) {
+          try {
+            const staged = await transportSystem.stageDroppedStudyDocument(nativePath);
+            await onUploadDocument({
+              filename: staged.filename,
+              import_token: staged.import_token,
+              subject: 'Estudos',
+              source_type: staged.source_type || inferredType,
+            });
+          } catch (err) {
+            setIsUploading(false);
+            setUploadStatus(`Erro: ${err instanceof Error ? err.message : String(err)}`);
+            return;
+          }
+        } else if (nativePath) {
           await onUploadDocument({
             filename: file.name,
             file_path: nativePath,
@@ -635,12 +667,29 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
           const filename = basenameFromPath(filePath);
           setIsUploading(true);
           setUploadStatus(`A processar ${filename}...`);
-          await onUploadDocument({
-            filename,
-            file_path: filePath,
-            subject: 'Estudos',
-            source_type: inferContainerSourceType(filename),
-          });
+          if (transportSystem.isNativeDesktop() && transportSystem.stageDroppedStudyDocument) {
+            try {
+              const staged = await transportSystem.stageDroppedStudyDocument(filePath);
+              await onUploadDocument({
+                filename: staged.filename,
+                import_token: staged.import_token,
+                subject: 'Estudos',
+                source_type: staged.source_type || inferContainerSourceType(staged.filename),
+              });
+            } catch (err) {
+              setIsUploading(false);
+              setUploadStatus(`Erro: ${err instanceof Error ? err.message : String(err)}`);
+              setActiveTab('library');
+              return;
+            }
+          } else {
+            await onUploadDocument({
+              filename,
+              file_path: filePath,
+              subject: 'Estudos',
+              source_type: inferContainerSourceType(filename),
+            });
+          }
         }
         setActiveTab('library');
       })();
@@ -771,7 +820,7 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                 ? 'bg-sky-500/20 text-sky-200 font-semibold shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
-            title="Documento de Estudo Estruturado (Qwen 3.5)"
+            title="Compor documento de estudo aprofundado com IA"
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>Documento IA</span>
@@ -949,6 +998,10 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
               if (initialTab) setActiveTab(initialTab);
             }}
             onUpload={async (payload) => {
+              if (uploadTimeoutRef.current) {
+                clearTimeout(uploadTimeoutRef.current);
+                uploadTimeoutRef.current = null;
+              }
               setIsUploading(true);
               setUploadStatus(`A processar ${payload.filename}...`);
               if (onUploadDocument) {
@@ -957,10 +1010,11 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                 } catch (err: any) {
                   setIsUploading(false);
                   setUploadStatus(`Erro: ${err?.message || 'Falha ao processar'}`);
+                  return;
                 }
               }
-              // Timeout de segurança: resetar estado de upload se não houver resposta em 60s
-              setTimeout(() => {
+              // Timeout de segurança: resetar estado de upload se não houver resposta em 300s
+              uploadTimeoutRef.current = setTimeout(() => {
                 setIsUploading((prev) => {
                   if (prev) {
                     setUploadStatus('');
@@ -968,7 +1022,8 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                   }
                   return prev;
                 });
-              }, 60000);
+                uploadTimeoutRef.current = null;
+              }, 300000);
             }}
             isUploading={isUploading}
             uploadStatus={uploadStatus}
@@ -994,10 +1049,6 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
               <StudyVideoReaderView
                 key={activeDocument.document_id}
                 document={activeDocument}
-                documents={documents}
-                onSelectDocument={(id) => setActiveDocumentId(id)}
-                onOpenGeneratedDocument={() => setActiveTab('generated_doc')}
-                onOpenSummary={() => setActiveTab('summary')}
                 onRetryDocument={onRetryDocument}
                 onUpdateProgress={handleUpdateProgress}
                 onSaveHighlight={handleSaveHighlight}
@@ -1011,10 +1062,6 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
               <StudyReaderView
                 key={activeDocument.document_id}
                 document={activeDocument}
-                documents={documents}
-                onSelectDocument={(id) => setActiveDocumentId(id)}
-                onOpenGeneratedDocument={() => setActiveTab('generated_doc')}
-                onOpenSummary={() => setActiveTab('summary')}
                 onUpdateProgress={handleUpdateProgress}
                 onSaveHighlight={handleSaveHighlight}
                 onSaveNote={handleSaveNote}
@@ -1029,17 +1076,17 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
               />
             )
           ) : (
-            <div className="flex h-full flex-col items-center justify-center p-8 text-center bg-[#0d1217]">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-cyan-400/20 bg-cyan-400/10 mb-3 text-cyan-400">
+            <div className="flex h-full flex-col items-center justify-center p-8 text-center bg-[#080c12]">
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-sky-400/20 bg-sky-400/10 mb-3 text-sky-400">
                 <BookOpen className="h-6 w-6" />
               </div>
               <h3 className="text-sm font-semibold text-white">Nenhum documento aberto no leitor</h3>
-              <p className="mt-1 max-w-sm text-xs text-gray-400 mb-4">
+              <p className="mt-1 max-w-sm text-xs text-slate-400 mb-4">
                 Começa por carregar um artigo, slides ou gravação na Biblioteca.
               </p>
               <button
                 onClick={() => setActiveTab('library')}
-                className="rounded-md bg-cyan-600 px-4 py-2 text-xs font-semibold text-white hover:bg-cyan-500"
+                className="rounded-md bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 cursor-pointer"
               >
                 Abrir Biblioteca
               </button>
@@ -1048,7 +1095,7 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
         )}
 
         {activeTab === 'generated_doc' && (
-          <div className="h-full overflow-y-auto bg-[#070b10] p-6">
+          <div className="h-full overflow-y-auto bg-[#080c12] p-6">
             <div className="mx-auto max-w-5xl">
               {activeDocument ? (
                 <StudyGeneratedDocumentView
@@ -1060,8 +1107,8 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                   pipelineStage={pipelineStage}
                 />
               ) : (
-                <div className="rounded-xl border border-white/10 bg-[#0b1016] p-8 text-center text-xs text-zinc-400">
-                  Seleciona um documento na Biblioteca ou no seletor superior para gerar e ler o Documento IA (Fase 5).
+                <div className="rounded-xl border border-slate-800 bg-[#0b111a] p-8 text-center text-xs text-slate-400">
+                  Seleciona um documento na Biblioteca ou no seletor superior para gerar e ler o Documento IA.
                 </div>
               )}
             </div>
@@ -1078,9 +1125,6 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
             onSynthesizeDocuments={onSynthesizeDocuments}
             onGetEditorialPlan={onGetEditorialPlan}
             onGenerateEditorialPlan={onGenerateEditorialPlan}
-            onGetGeneratedDocumentStatus={onGetGeneratedDocumentStatus}
-            onGenerateStudyDocument={onGenerateStudyDocument}
-            onGetGeneratedDocumentFile={onGetGeneratedDocumentFile}
             onOpenGeneratedDocument={() => setActiveTab('generated_doc')}
           />
         )}

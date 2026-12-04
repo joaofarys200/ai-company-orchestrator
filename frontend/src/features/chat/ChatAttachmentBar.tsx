@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { FileText, Image as ImageIcon, Code2, X, ZoomIn, FileCheck } from 'lucide-react';
+import { Modal } from '../../components/Modal';
 import type { ChatAttachment } from './types';
 
 interface ChatAttachmentBarProps {
@@ -36,7 +37,7 @@ export const ChatAttachmentBar: React.FC<ChatAttachmentBarProps> = ({
 
   return (
     <>
-      <div className="flex flex-col gap-1.5 p-2 rounded-lg bg-black/40 border border-white/8 backdrop-blur-md">
+      <div className="flex flex-col gap-1.5 p-2 rounded-lg bg-[#0f1722] border border-slate-700/80">
         {/* Attachment preview items list */}
         <div className="flex flex-wrap items-center gap-2">
           {attachments.map((att) => {
@@ -44,7 +45,7 @@ export const ChatAttachmentBar: React.FC<ChatAttachmentBarProps> = ({
             return (
               <div
                 key={att.id}
-                className="group relative flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-white/[0.04] border border-white/10 hover:border-cyan-300/30 transition-all text-xs"
+                className="group relative flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#0b111a] border border-slate-700/80 hover:border-cyan-400/35 transition-all text-xs"
               >
                 {isImage ? (
                   <div
@@ -68,20 +69,20 @@ export const ChatAttachmentBar: React.FC<ChatAttachmentBarProps> = ({
                 )}
 
                 <div className="flex flex-col min-w-0 pr-1">
-                  <span className="font-mono text-[11px] text-gray-200 truncate max-w-[150px] sm:max-w-[190px]">
+                  <span className="font-mono text-xs text-slate-100 truncate max-w-[150px] sm:max-w-[190px]">
                     {att.name}
                   </span>
-                  <div className="flex items-center gap-1.5 text-[9px] text-gray-500 font-mono">
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono">
                     <span>{formatFileSize(att.size)}</span>
                     <span>•</span>
-                    <span className="text-cyan-300/80">~{att.tokenEstimate || Math.ceil(att.size / 4)} tok</span>
+                    <span className="text-cyan-300">~{att.tokenEstimate || Math.ceil(att.size / 4)} tok</span>
                   </div>
                 </div>
 
                 {!readOnly && onRemove && (
                   <button
                     onClick={() => onRemove(att.id)}
-                    className="p-1 text-gray-400 hover:text-rose-300 hover:bg-rose-950/30 rounded transition-all cursor-pointer"
+                    className="p-1 text-slate-400 hover:text-rose-300 hover:bg-rose-950/30 rounded transition-all cursor-pointer"
                     title="Remover anexo"
                   >
                     <X className="w-3 h-3" />
@@ -93,40 +94,36 @@ export const ChatAttachmentBar: React.FC<ChatAttachmentBarProps> = ({
         </div>
 
         {/* Budget and context indicator */}
-        <div className="flex items-center justify-between px-1 text-[10px] text-gray-500 font-mono">
-          <div className="flex items-center gap-1.5 text-cyan-200/80">
-            <FileCheck className="w-3 h-3 text-cyan-400" />
+        <div className="flex items-center justify-between px-1 text-[11px] text-slate-400 font-mono">
+          <div className="flex items-center gap-1.5 text-cyan-200">
+            <FileCheck className="w-3.5 h-3.5 text-cyan-400" />
             <span>
               {attachments.length} {attachments.length === 1 ? 'anexo pronto' : 'anexos prontos'} ({formatFileSize(totalBytes)})
             </span>
           </div>
-          <span className="text-gray-400">
+          <span className="text-slate-300">
             Estimativa de contexto: <span className="text-cyan-300 font-semibold">~{totalTokens} tokens</span>
           </span>
         </div>
       </div>
 
       {/* Image Zoom Modal */}
-      {previewImage && (
-        <div
-          onClick={() => setPreviewImage(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 cursor-pointer"
-        >
-          <div className="relative max-w-4xl max-h-[90vh] rounded-lg overflow-hidden border border-white/20 bg-black/90 p-2">
-            <button
-              onClick={() => setPreviewImage(null)}
-              className="absolute top-3 right-3 p-1.5 rounded-full bg-black/60 border border-white/20 text-white hover:bg-white/20 transition-all cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+      <Modal
+        isOpen={Boolean(previewImage)}
+        onClose={() => setPreviewImage(null)}
+        title="Pré-visualização de Imagem"
+        size="4xl"
+      >
+        {previewImage && (
+          <div className="flex items-center justify-center">
             <img
               src={previewImage}
               alt="Visualização ampliada"
-              className="max-w-full max-h-[82vh] object-contain rounded"
+              className="max-w-full max-h-[72vh] object-contain rounded"
             />
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </>
   );
 };

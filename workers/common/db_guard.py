@@ -230,8 +230,13 @@ def _strict_readonly_authorizer(
         return _SQLITE_DENY
     if action == _SQLITE_PRAGMA:
         pragma_name = (arg1 or "").strip().lower()
-        if arg2 is not None and pragma_name not in _ALLOWED_READONLY_PRAGMAS:
-            return _SQLITE_DENY
+        if arg2 is not None:
+            if pragma_name == "query_only":
+                if str(arg2).strip().lower() in {"1", "on", "true", "yes"}:
+                    return _SQLITE_OK
+                return _SQLITE_DENY
+            if pragma_name not in _ALLOWED_READONLY_PRAGMAS:
+                return _SQLITE_DENY
     return _SQLITE_OK
 
 

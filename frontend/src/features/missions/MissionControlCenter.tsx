@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   LayoutDashboard,
   Layers,
@@ -6,6 +6,7 @@ import {
   Activity,
   Sparkles,
   Lock,
+  GitBranch,
 } from 'lucide-react';
 import { usePermissionStore } from '../permissions/PermissionStore';
 import type {
@@ -24,6 +25,7 @@ import {
   MissionAgentsView,
   MissionActivityView,
   MissionDiagnosticsView,
+  MultiModuleOrchestrationPanel,
 } from './components';
 
 export interface MissionControlCenterProps {
@@ -249,7 +251,7 @@ const FALLBACK_INTERACTIVE_STATE: MissionControlStateData = {
   artifacts: [],
 };
 
-export type MissionPrimarySection = 'overview' | 'tasks' | 'agents' | 'activity' | 'diagnostics';
+export type MissionPrimarySection = 'overview' | 'tasks' | 'agents' | 'orchestration' | 'activity' | 'diagnostics';
 
 export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
   onOpenInCode,
@@ -258,6 +260,7 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
   activeMissionId,
 }) => {
   const {
+    isConnected,
     missionControlState,
     missionControlCommandResult,
     missionIntentPreviewResult,
@@ -266,6 +269,13 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
     sendMissionControlCommand,
     sendMissionIntentPreview,
     sendMissionIntentChange,
+    orchestrationRuns,
+    computerContext,
+    actionOperations,
+    refreshComputerContext,
+    queryOrchestrationRuns,
+    cancelOrchestrationRun,
+    cancelActionOperation,
   } = useAppSession();
 
   const [selectedScenario, setSelectedScenario] = useState<ScenarioKey>('INTERACTIVE');
@@ -297,6 +307,17 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
   const [currentIntentPreview, setCurrentIntentPreview] = useState<any | null>(null);
   const [isAnalyzingIntent, setIsAnalyzingIntent] = useState(false);
   const [isApplyingIntent, setIsApplyingIntent] = useState(false);
+  const [intentError, setIntentError] = useState<string | null>(null);
+  const commandInFlightRef = useRef(false);
+  const commandTimeoutRef = useRef<number | null>(null);
+  const intentTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (commandTimeoutRef.current !== null) clearTimeout(commandTimeoutRef.current);
+      if (intentTimeoutRef.current !== null) clearTimeout(intentTimeoutRef.current);
+    };
+  }, []);
 
   // Sync real-time state from WebSocket if live
   useEffect(() => {
@@ -323,6 +344,11 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
   // Sync command feedback when received from server
   useEffect(() => {
     if (missionControlCommandResult) {
+      if (commandTimeoutRef.current !== null) {
+        clearTimeout(commandTimeoutRef.current);
+        commandTimeoutRef.current = null;
+      }
+      commandInFlightRef.current = false;
       setIsSubmittingCommand(false);
       setLastCommandFeedback({
         status: missionControlCommandResult.status,
@@ -335,8 +361,17 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
   // Sync intent preview response from WebSocket
   useEffect(() => {
     if (missionIntentPreviewResult) {
+      if (intentTimeoutRef.current !== null) {
+        clearTimeout(intentTimeoutRef.current);
+        intentTimeoutRef.current = null;
+      }
       setIsAnalyzingIntent(false);
       const res = missionIntentPreviewResult as any;
+      if (res.success === false) {
+        setIntentError(res.reason || res.error || 'O servidor recusou a análise de intenção.');
+        return;
+      }
+      setIntentError(null);
       const rawImpact = res.impact !== undefined ? res.impact : (res.data?.impact || 'LOCAL');
       const normalizedImpact =
         typeof rawImpact === 'object' && rawImpact !== null
@@ -351,13 +386,13 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
         impact: normalizedImpact,
         requires_pause:
           res.data?.requires_pause !== undefined ? res.data.requires_pause : normalizedImpact === 'STRUCTURAL',
-        tasks_affected: res.data?.affected_tasks || ['TSK_02', 'TSK_03'],
-        evidence_affected: res.data?.affected_evidence || ['EVD_01'],
+        tasks_affected: res.data?.affected_tasks || [],
+        evidence_affected: res.data?.affected_evidence || [],
         approval_status: res.data?.approval_status || 'CONFIRM_REQUIRED',
         conflicts: res.conflicts || res.data?.conflicts || [],
-        confidence: 0.98,
+        confidence: typeof res.data?.confidence === 'number' ? res.data.confidence : undefined,
         base_intent_version: res.data?.base_intent_version || missionState.intent_version || 1,
-        suggested_replan: res.data?.suggested_replan || 'Adicionar tarefas de compensação no DAG',
+        suggested_replan: res.data?.suggested_replan || '',
       });
     }
   }, [missionIntentPreviewResult, missionState.intent_version]);
@@ -365,16 +400,25 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
   // Sync applied intent change result
   useEffect(() => {
     if (missionIntentResult) {
+      if (intentTimeoutRef.current !== null) {
+        clearTimeout(intentTimeoutRef.current);
+        intentTimeoutRef.current = null;
+      }
       setIsApplyingIntent(false);
+      const res = missionIntentResult as any;
+      if (res.success === false) {
+        setIntentError(res.reason || res.error || 'O servidor não autorizou a alteração de intenção.');
+        return;
+      }
+      setIntentError(null);
       setShowIntentModal(false);
       setCurrentIntentPreview(null);
-      const res = missionIntentResult as any;
       if (res) {
         const liveData = res.data || res;
         const newIntentVer =
-          res.intent_version || liveData.intent_version || (missionState.intent_version || 1) + 1;
+          res.intent_version || liveData.intent_version || missionState.intent_version || 1;
         const newPlanVer =
-          res.plan_version || liveData.plan_version || (missionState.plan_version || 1) + 1;
+          res.plan_version || liveData.plan_version || missionState.plan_version || 1;
         setMissionState((prev) => ({
           ...prev,
           ...(typeof liveData === 'object' ? liveData : {}),
@@ -397,120 +441,98 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
     payload: Record<string, any> = {},
     reason?: string
   ) => {
+    if (commandInFlightRef.current || isSubmittingCommand) {
+      return;
+    }
+    if (!isConnected) {
+      setLastCommandFeedback({
+        status: 'ERROR',
+        reason: `Sem ligação ativa ao servidor JARVIS: comando ${cmdType} não enviado.`,
+        timestamp: Date.now(),
+      });
+      return;
+    }
+
+    commandInFlightRef.current = true;
     setIsSubmittingCommand(true);
-    setTimeout(() => {
+    if (commandTimeoutRef.current !== null) clearTimeout(commandTimeoutRef.current);
+    commandTimeoutRef.current = window.setTimeout(() => {
+      commandInFlightRef.current = false;
       setIsSubmittingCommand(false);
-    }, 300);
+      setLastCommandFeedback({
+        status: 'ERROR',
+        reason: `Sem resposta confirmada do servidor para o comando ${cmdType}.`,
+        timestamp: Date.now(),
+      });
+    }, 15000);
+
     const commandPayload = {
       command_id: `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       command_type: cmdType,
       mission_id: missionState.mission_id,
       target_task_id: taskId || undefined,
-      user_id: 'operador_humano',
       expected_mission_version: missionState.mission_version || 1,
       payload,
       reason: reason || `Comando ${cmdType} executado pelo utilizador`,
       idempotency_key: `idemp_${Date.now()}`,
     };
 
-    sendMissionControlCommand(commandPayload as any);
-
-    // Optimistic local state updates
-    if (cmdType === 'PAUSE') {
-      setMissionState((prev) => ({
-        ...prev,
-        status: 'PAUSED',
-        mission_version: (prev.mission_version || 1) + 1,
-      }));
-    } else if (cmdType === 'RESUME') {
-      setMissionState((prev) => ({
-        ...prev,
-        status: 'RUNNING',
-        mission_version: (prev.mission_version || 1) + 1,
-      }));
-    } else if (cmdType === 'CANCEL') {
-      setMissionState((prev) => ({
-        ...prev,
-        status: 'CANCELLED',
-        mission_version: (prev.mission_version || 1) + 1,
-      }));
-    } else if (cmdType === 'APPROVE' && taskId) {
-      setMissionState((prev) => ({
-        ...prev,
-        tasks: prev.tasks.map((t) =>
-          t.id === taskId
-            ? { ...t, status: 'DONE' as const, evidence: 'Aprovado pelo operador humano' }
-            : t
-        ),
-        mission_version: (prev.mission_version || 1) + 1,
-      }));
-    } else if (cmdType === 'CHANGE_PRIORITY' && taskId) {
-      const newPrio = payload.new_priority || 'HIGH';
-      setMissionState((prev) => ({
-        ...prev,
-        tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, priority: newPrio } : t)),
-        mission_version: (prev.mission_version || 1) + 1,
-      }));
-    } else if (cmdType === 'REORDER' && taskId) {
-      const dir = payload.direction || 'UP';
-      setMissionState((prev) => {
-        const tasks = [...prev.tasks];
-        const idx = tasks.findIndex((t) => t.id === taskId);
-        if (idx < 0) return prev;
-        const targetIdx = dir === 'UP' ? idx - 1 : idx + 1;
-        if (targetIdx < 0 || targetIdx >= tasks.length) return prev;
-        const temp = tasks[idx];
-        tasks[idx] = tasks[targetIdx];
-        tasks[targetIdx] = temp;
-        return {
-          ...prev,
-          tasks,
-          mission_version: (prev.mission_version || 1) + 1,
-        };
+    try {
+      sendMissionControlCommand(commandPayload as any);
+    } catch (err) {
+      if (commandTimeoutRef.current !== null) clearTimeout(commandTimeoutRef.current);
+      commandInFlightRef.current = false;
+      setIsSubmittingCommand(false);
+      setLastCommandFeedback({
+        status: 'ERROR',
+        reason: err instanceof Error ? err.message : String(err),
+        timestamp: Date.now(),
       });
     }
   };
 
   const handleAnalyzeIntent = (presetText?: string) => {
-    const textToAnalyze = presetText || intentInputText;
-    if (!textToAnalyze.trim()) return;
+    if (isAnalyzingIntent || isApplyingIntent) return;
+    const textToAnalyze = (presetText ?? intentInputText).trim();
+    if (!textToAnalyze) {
+      setIntentError('Escreve a alteração de objetivo antes de analisar.');
+      return;
+    }
+    if (!isConnected) {
+      setIntentError('Sem ligação ativa ao servidor JARVIS. A análise de intenção requer ligação ao runtime.');
+      return;
+    }
+    setIntentError(null);
     setIsAnalyzingIntent(true);
-
-    const lower = textToAnalyze.toLowerCase();
-    const isStructural = lower.includes('auth') || lower.includes('autentica') || lower.includes('react');
-    setCurrentIntentPreview({
-      resolved: true,
-      operation: isStructural ? 'ADD_REQUIREMENT' : 'MODIFY_SCOPE',
-      target: 'REQ_NEW',
-      payload: { instruction: textToAnalyze },
-      impact: isStructural ? 'STRUCTURAL' : 'LOCAL',
-      scope: isStructural ? 'CROSS_MODULE' : 'LOCAL',
-      risk: isStructural ? 'MEDIUM' : 'LOW',
-      tasks_affected: isStructural ? ['TSK_02', 'TSK_03'] : ['TSK_01'],
-      files_count: isStructural ? '3 direct, 2 indirect' : '1 direct',
-      requires_pause: isStructural,
-      evidence_affected: ['EVD_01'],
-      approval_status: 'CONFIRM_REQUIRED',
-      conflicts: [],
-      confidence: 0.98,
-      base_intent_version: missionState.intent_version || 1,
-      suggested_replan: 'Adicionar tarefas de compensação no DAG',
-    });
+    if (intentTimeoutRef.current !== null) clearTimeout(intentTimeoutRef.current);
+    intentTimeoutRef.current = window.setTimeout(() => {
+      setIsAnalyzingIntent(false);
+      setIntentError('Tempo limite excedido ao aguardar análise do servidor.');
+    }, 15000);
 
     try {
       sendMissionIntentPreview(missionState.mission_id, textToAnalyze);
-    } catch {
-      // Offline fallback
-    } finally {
-      setTimeout(() => {
-        setIsAnalyzingIntent(false);
-      }, 400);
+    } catch (err) {
+      if (intentTimeoutRef.current !== null) clearTimeout(intentTimeoutRef.current);
+      setIsAnalyzingIntent(false);
+      setIntentError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleApplyIntent = () => {
-    if (!currentIntentPreview) return;
+    if (isApplyingIntent || !currentIntentPreview) return;
+    if (!isConnected) {
+      setIntentError('Sem ligação ativa ao servidor JARVIS. Não é possível aplicar alteração offline.');
+      return;
+    }
+    setIntentError(null);
     setIsApplyingIntent(true);
+    if (intentTimeoutRef.current !== null) clearTimeout(intentTimeoutRef.current);
+    intentTimeoutRef.current = window.setTimeout(() => {
+      setIsApplyingIntent(false);
+      setIntentError('Tempo limite excedido ao aguardar confirmação de aplicação no servidor.');
+    }, 15000);
+
     const baseVersion = missionState.intent_version || 1;
     const delta = {
       delta_id: `delta_${Date.now()}`,
@@ -519,27 +541,16 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
       operation: currentIntentPreview.operation || 'ADD_REQUIREMENT',
       target: currentIntentPreview.target || 'REQ_NEW',
       payload: currentIntentPreview.payload || {},
-      reason: intentInputText || 'Alteração semântica solicitada pelo operador',
-      requested_by: 'operador_humano',
+      reason: intentInputText.trim() || 'Alteração semântica solicitada pelo operador',
       created_at: Date.now() / 1000,
     };
 
-    setMissionState((prev) => ({
-      ...prev,
-      intent_version: (prev.intent_version || 1) + 1,
-      plan_version: (prev.plan_version || 1) + 1,
-    }));
-
     try {
-      sendMissionIntentChange(missionState.mission_id, delta, true);
-    } catch {
-      // Offline fallback
-    } finally {
-      setTimeout(() => {
-        setIsApplyingIntent(false);
-        setShowIntentModal(false);
-        setCurrentIntentPreview(null);
-      }, 400);
+      sendMissionIntentChange(missionState.mission_id, delta, false);
+    } catch (err) {
+      if (intentTimeoutRef.current !== null) clearTimeout(intentTimeoutRef.current);
+      setIsApplyingIntent(false);
+      setIntentError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -557,7 +568,7 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
   }, [missionState.events]);
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[#091217] text-gray-100">
+    <div className="flex h-full flex-col overflow-hidden bg-[#080c12] text-slate-100">
       {/* 1. COMPACT HEADER WITH ACTIONS */}
       <MissionHeader
         scenarios={SCENARIOS}
@@ -586,7 +597,7 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
       {missionState.status === 'AWAITING_HUMAN_APPROVAL' && (
         <div className="mx-6 mt-3 p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 flex items-center justify-between text-amber-200 text-xs">
           <div className="flex items-center gap-2.5">
-            <Lock className="w-4 h-4 text-amber-400 shrink-0 animate-pulse" />
+            <Lock className="w-4 h-4 text-amber-400 shrink-0" />
             <div>
               <span className="font-semibold text-amber-100">É necessária uma autorização.</span>
               <span className="text-amber-300/80 ml-2">Esta missão solicitou uma ferramenta externa ou privilégio e está pausada a aguardar confirmação.</span>
@@ -607,6 +618,7 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
           { id: 'overview', label: 'Visão geral', icon: LayoutDashboard },
           { id: 'tasks', label: 'Tarefas', icon: Layers },
           { id: 'agents', label: 'Agentes', icon: Cpu },
+          { id: 'orchestration', label: 'Orquestração & Computer', icon: GitBranch },
           { id: 'activity', label: 'Atividade', icon: Activity },
           { id: 'diagnostics', label: 'Diagnóstico', icon: Sparkles },
         ].map((tab) => {
@@ -655,6 +667,21 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
           />
         )}
 
+        {activeViewSection === 'orchestration' && (
+          <MultiModuleOrchestrationPanel
+            isConnected={isConnected}
+            runs={orchestrationRuns}
+            computerContext={computerContext}
+            actionOperations={actionOperations}
+            onRefreshContext={refreshComputerContext}
+            onRefreshRuns={() => queryOrchestrationRuns()}
+            onCancelRun={cancelOrchestrationRun}
+            onCancelOperation={(opId, reason) => {
+              void cancelActionOperation(opId, reason);
+            }}
+          />
+        )}
+
         {activeViewSection === 'activity' && (
           <MissionActivityView events={deduplicatedEvents} />
         )}
@@ -686,12 +713,14 @@ export const MissionControlCenter: React.FC<MissionControlCenterProps> = ({
         isAnalyzingIntent={isAnalyzingIntent}
         isApplyingIntent={isApplyingIntent}
         currentIntentPreview={currentIntentPreview}
+        errorMessage={intentError}
         onChangeInputText={setIntentInputText}
         onAnalyzeIntent={handleAnalyzeIntent}
         onApplyIntent={handleApplyIntent}
         onClose={() => {
           setShowIntentModal(false);
           setCurrentIntentPreview(null);
+          setIntentError(null);
         }}
       />
     </div>

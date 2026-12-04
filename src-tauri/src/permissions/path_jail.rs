@@ -25,7 +25,7 @@ pub struct AppPaths {
 
 fn looks_like_project_root(dir: &Path) -> bool {
     dir.join("package.json").is_file()
-        && (dir.join("src-tauri").is_dir() || dir.join("server.py").is_file())
+        && (dir.join("src-tauri").is_dir() || dir.join("workers").join("worker_boot.py").is_file())
 }
 
 fn looks_like_resource_root(dir: &Path) -> bool {
@@ -298,6 +298,166 @@ pub fn validate_syntactic_path_safety(raw: &str, candidate: &Path) -> Result<(),
     Ok(())
 }
 
+/// Returns true when `path` itself is an OS symbolic link or a redirected Windows NTFS junction/reparse point.
+pub fn is_symlink_or_junction(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            let Some(parent) = path.parent() else {
+                return true;
+            };
+            let Some(name) = path.file_name() else {
+                return true;
+            };
+            let Ok(canon_self) = dunce::canonicalize(path) else {
+                return true;
+            };
+            let Ok(canon_parent) = dunce::canonicalize(parent) else {
+                return true;
+            };
+            let expected = canon_parent.join(name);
+            if !canon_self
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&expected.to_string_lossy())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Verifies that no segment along `path` (or the leaf itself on POSIX) is a symlink or NTFS junction.
+pub fn verify_no_symlinks_or_junctions_on_path(path: &Path) -> Result<(), AppError> {
+    #[cfg(windows)]
+    {
+        let mut cursor = PathBuf::new();
+        for comp in path.components() {
+            match comp {
+                Component::Prefix(p) => cursor.push(p.as_os_str()),
+                Component::RootDir => cursor.push(comp.as_os_str()),
+                Component::Normal(seg) => {
+                    cursor.push(seg);
+                    if cursor.exists() && is_symlink_or_junction(&cursor) {
+                        return Err(AppError::new(
+                            "SYMLINK_BLOCKED",
+                            "Atalhos simbólicos e junctions não são permitidos.",
+                        ));
+                    }
+                }
+                Component::CurDir | Component::ParentDir => {
+                    return Err(AppError::new(
+                        "PATH_TRAVERSAL_BLOCKED",
+                        "Travessia de diretório ('..') não permitida.",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        if path.exists() && is_symlink_or_junction(path) {
+            return Err(AppError::new(
+                "SYMLINK_BLOCKED",
+                "Atalhos simbólicos não são permitidos.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Validates and canonicalizes an explicitly user-authorized external Obsidian Vault directory
+/// without creating missing directories, mutating files, or loosening general filesystem confinement.
+pub fn authorize_external_vault_root(candidate: &Path) -> Result<PathBuf, AppError> {
+    let raw_str = candidate.to_string_lossy();
+    validate_syntactic_path_safety(&raw_str, candidate)?;
+    if !candidate.is_absolute() {
+        return Err(AppError::new(
+            "VAULT_INVALID_PATH",
+            "O caminho do Vault do Obsidian tem de ser absoluto.",
+        ));
+    }
+
+    let raw_meta = fs::symlink_metadata(candidate).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            AppError::new(
+                "VAULT_NOT_FOUND",
+                "A pasta do Vault associada não existe ou foi removida.",
+            )
+        } else {
+            AppError::new(
+                "VAULT_INACCESSIBLE",
+                format!("Não foi possível aceder à pasta do Vault: {err}"),
+            )
+        }
+    })?;
+
+    if raw_meta.file_type().is_symlink() || is_symlink_or_junction(candidate) {
+        return Err(AppError::new(
+            "SYMLINK_BLOCKED",
+            "A pasta selecionada usa um symlink ou junction e foi bloqueada por segurança.",
+        ));
+    }
+    verify_no_symlinks_or_junctions_on_path(candidate)?;
+
+    if !raw_meta.is_dir() {
+        return Err(AppError::new(
+            "VAULT_NOT_A_DIRECTORY",
+            "O caminho selecionado não corresponde a uma pasta válida.",
+        ));
+    }
+
+    let canon = dunce::canonicalize(candidate).map_err(|err| {
+        AppError::new(
+            "VAULT_INACCESSIBLE",
+            format!("Falha ao resolver caminho canónico do Vault: {err}"),
+        )
+    })?;
+    let canon_meta = fs::symlink_metadata(&canon).map_err(|err| {
+        AppError::new(
+            "VAULT_INACCESSIBLE",
+            format!("Pasta canónica do Vault inacessível: {err}"),
+        )
+    })?;
+    if !canon_meta.is_dir() || is_symlink_or_junction(&canon) {
+        return Err(AppError::new(
+            "SYMLINK_BLOCKED",
+            "Destino canónico inválido ou simbólico bloqueado.",
+        ));
+    }
+
+    if canon.parent().is_none() {
+        return Err(AppError::new(
+            "SECURITY_VIOLATION",
+            "Não é permitido associar a raiz completa de uma unidade como Vault.",
+        ));
+    }
+    if is_blocked_system_path(&canon) {
+        return Err(AppError::new(
+            "SECURITY_VIOLATION",
+            "Não é permitido associar diretórios protegidos do sistema operativo como Vault.",
+        ));
+    }
+
+    fs::read_dir(&canon).map_err(|err| {
+        AppError::new(
+            "VAULT_INACCESSIBLE",
+            format!("Sem permissão de leitura na pasta do Vault selecionada: {err}"),
+        )
+    })?;
+
+    Ok(canon)
+}
+
 /// Confines a path strictly inside `root`, supporting existing and pre-creation targets and guarding against symlinks.
 pub fn resolve_confined_path(root: &Path, target: &Path) -> Result<PathBuf, AppError> {
     let raw_display = target.to_string_lossy();
@@ -318,19 +478,41 @@ pub fn resolve_confined_path(root: &Path, target: &Path) -> Result<PathBuf, AppE
 
     validate_syntactic_path_safety(&joined.to_string_lossy(), &joined)?;
 
-    if joined.exists() {
-        if let Ok(meta) = fs::symlink_metadata(&joined) {
-            if meta.file_type().is_symlink() {
-                let canon_link = dunce::canonicalize(&joined).map_err(|_| {
-                    AppError::new("SYMLINK_ESCAPE", "Unable to resolve symbolic link safely.")
-                })?;
-                if !canon_link.starts_with(&canon_root) {
+    if let Ok(rel_sub) = joined.strip_prefix(&canon_root) {
+        let mut seg_cursor = canon_root.clone();
+        for comp in rel_sub.components() {
+            if let Component::Normal(seg) = comp {
+                seg_cursor.push(seg);
+                if (seg_cursor.exists() || fs::symlink_metadata(&seg_cursor).is_ok())
+                    && is_symlink_or_junction(&seg_cursor)
+                {
                     return Err(AppError::new(
-                        "PATH_JAIL_VIOLATION",
-                        "Symlink target resolves outside allowed root.",
+                        "SYMLINK_BLOCKED",
+                        "Symlinks and NTFS junctions are not permitted.",
                     ));
                 }
             }
+        }
+    } else if fs::symlink_metadata(&joined).is_ok() && is_symlink_or_junction(&joined) {
+        return Err(AppError::new(
+            "SYMLINK_BLOCKED",
+            "Symlinks and NTFS junctions are not permitted.",
+        ));
+    }
+
+    if fs::symlink_metadata(&joined).is_ok() && is_symlink_or_junction(&joined) {
+        return Err(AppError::new(
+            "SYMLINK_BLOCKED",
+            "Symlinks and NTFS junctions are not permitted.",
+        ));
+    }
+
+    if joined.exists() {
+        if is_symlink_or_junction(&joined) {
+            return Err(AppError::new(
+                "SYMLINK_BLOCKED",
+                "Symlinks and NTFS junctions are not permitted.",
+            ));
         }
         let canon = dunce::canonicalize(&joined).map_err(|err| {
             AppError::new(
@@ -538,12 +720,13 @@ pub fn ensure_confined_existing_file(root: &Path, target: &Path) -> Result<PathB
         for comp in raw_rel.components() {
             if let Component::Normal(seg) = comp {
                 raw_cursor.push(seg);
-                let meta = fs::symlink_metadata(&raw_cursor)
-                    .map_err(|_| AppError::new("NOT_FOUND", "Target path does not exist."))?;
-                if meta.file_type().is_symlink() {
+                if !raw_cursor.exists() && fs::symlink_metadata(&raw_cursor).is_err() {
+                    return Err(AppError::new("NOT_FOUND", "Target path does not exist."));
+                }
+                if is_symlink_or_junction(&raw_cursor) {
                     return Err(AppError::new(
                         "SYMLINK_BLOCKED",
-                        "Symbolic links are not permitted.",
+                        "Symbolic links and junctions are not permitted.",
                     ));
                 }
             }
@@ -553,19 +736,20 @@ pub fn ensure_confined_existing_file(root: &Path, target: &Path) -> Result<PathB
     let mut cursor = canon_root;
     for comp in rel.components() {
         cursor.push(comp);
-        let meta = fs::symlink_metadata(&cursor)
-            .map_err(|_| AppError::new("NOT_FOUND", "Target path does not exist."))?;
-        if meta.file_type().is_symlink() {
+        if !cursor.exists() && fs::symlink_metadata(&cursor).is_err() {
+            return Err(AppError::new("NOT_FOUND", "Target path does not exist."));
+        }
+        if is_symlink_or_junction(&cursor) {
             return Err(AppError::new(
                 "SYMLINK_BLOCKED",
-                "Symbolic links are not permitted.",
+                "Symbolic links and junctions are not permitted.",
             ));
         }
     }
 
     let meta = fs::symlink_metadata(&canon_target)
         .map_err(|_| AppError::new("NOT_FOUND", "Target file does not exist."))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if is_symlink_or_junction(&canon_target) || !meta.is_file() {
         return Err(AppError::new(
             "NOT_A_REGULAR_FILE",
             "Target must be a regular non-symlink file.",
@@ -649,5 +833,107 @@ mod tests {
             dunce::canonicalize(&smoke_root).unwrap()
         );
         assert_eq!(override_paths.resource_root, canon_dev);
+    }
+
+    #[test]
+    fn external_vault_root_validation_blocks_invalid_system_traversal_and_junctions() {
+        let dir = tempdir().unwrap();
+        let valid_vault = dir.path().join("MyExternalVault");
+        fs::create_dir_all(&valid_vault).unwrap();
+        let file_not_dir = dir.path().join("note.md");
+        fs::write(&file_not_dir, b"# note").unwrap();
+
+        // Valid external directory authorizes cleanly
+        let canon = authorize_external_vault_root(&valid_vault).unwrap();
+        assert_eq!(canon, dunce::canonicalize(&valid_vault).unwrap());
+
+        // Missing path
+        let missing = dir.path().join("MissingVault");
+        assert_eq!(
+            authorize_external_vault_root(&missing).unwrap_err().code,
+            "VAULT_NOT_FOUND"
+        );
+        assert!(!missing.exists(), "must never auto-create missing external vault");
+
+        // Regular file instead of directory
+        assert_eq!(
+            authorize_external_vault_root(&file_not_dir).unwrap_err().code,
+            "VAULT_NOT_A_DIRECTORY"
+        );
+
+        // Relative / traversal / reserved names
+        assert_eq!(
+            authorize_external_vault_root(Path::new("relative_vault"))
+                .unwrap_err()
+                .code,
+            "VAULT_INVALID_PATH"
+        );
+        assert_eq!(
+            authorize_external_vault_root(&valid_vault.join("..").join("MyExternalVault"))
+                .unwrap_err()
+                .code,
+            "PATH_TRAVERSAL_BLOCKED"
+        );
+
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                authorize_external_vault_root(Path::new(r"C:\"))
+                    .unwrap_err()
+                    .code,
+                "SECURITY_VIOLATION"
+            );
+            assert_eq!(
+                authorize_external_vault_root(Path::new(r"C:\Windows"))
+                    .unwrap_err()
+                    .code,
+                "SECURITY_VIOLATION"
+            );
+
+            // NTFS directory junction as vault root AND inside vault pointing outside must be blocked
+            let outside_secret = dir.path().join("OutsideSecret");
+            fs::create_dir_all(&outside_secret).unwrap();
+            fs::write(outside_secret.join("secret.md"), b"top secret").unwrap();
+
+            let junc_root = dir.path().join("JunctionVault");
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &junc_root.to_string_lossy(),
+                    &outside_secret.to_string_lossy(),
+                ])
+                .status()
+                .expect("spawn mklink");
+            if status.success() {
+                assert_eq!(
+                    authorize_external_vault_root(&junc_root).unwrap_err().code,
+                    "SYMLINK_BLOCKED"
+                );
+
+                let inner_junc = valid_vault.join("linked_escape");
+                let status2 = std::process::Command::new("cmd")
+                    .args([
+                        "/c",
+                        "mklink",
+                        "/J",
+                        &inner_junc.to_string_lossy(),
+                        &outside_secret.to_string_lossy(),
+                    ])
+                    .status()
+                    .expect("spawn inner mklink");
+                if status2.success() {
+                    let confined_err = ensure_confined_existing_file(
+                        &canon,
+                        Path::new("linked_escape/secret.md"),
+                    )
+                    .unwrap_err();
+                    assert_eq!(confined_err.code, "SYMLINK_BLOCKED");
+                    let _ = fs::remove_dir(&inner_junc);
+                }
+                let _ = fs::remove_dir(&junc_root);
+            }
+        }
     }
 }

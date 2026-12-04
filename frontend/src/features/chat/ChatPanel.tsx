@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAppSession } from '../../context/AppSessionContext';
+import { useTransportSystem } from '../../transport';
 import {
   Bot,
   User,
@@ -15,6 +16,9 @@ import {
   Copy,
   Check,
   Users,
+  Globe,
+  Loader2,
+  XCircle,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ChatSidebar } from './ChatSidebar';
@@ -22,9 +26,24 @@ import { SystemConsolePanel } from './SystemConsolePanel';
 import { ChatPromptInput } from './ChatPromptInput';
 import { ChatAttachmentBar } from './ChatAttachmentBar';
 import { ChatStudyResultCard } from './ChatStudyResultCard';
+import { ChatVaultSourcesCard } from './ChatVaultSourcesCard';
+import { ChatWebSourcesCard } from './ChatWebSourcesCard';
 import { AgentLibrary } from '../settings/AgentLibrary';
 import type { ChatMessage } from '../../protocol/websocket';
 import type { ChatAttachment } from './types';
+import {
+  buildCanonicalAgentDirective,
+  type CanonicalAgentId,
+  type DomainContextSummary,
+} from '../workspace/unifiedNavigation.ts';
+
+interface ChatPanelProps {
+  embedded?: boolean;
+  topSlot?: React.ReactNode;
+  selectedAgentId?: CanonicalAgentId | null;
+  contextSummary?: DomainContextSummary;
+  onExpandChange?: (wide: boolean) => void;
+}
 
 const escapeHtml = (value: string) =>
   value
@@ -34,7 +53,13 @@ const escapeHtml = (value: string) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
 
-export const ChatPanel: React.FC = () => {
+export const ChatPanel: React.FC<ChatPanelProps> = ({
+  embedded = false,
+  topSlot,
+  selectedAgentId = null,
+  contextSummary,
+  onExpandChange,
+}) => {
   const {
     chatMessages,
     systemLogs,
@@ -49,14 +74,27 @@ export const ChatPanel: React.FC = () => {
     projectFiles,
     activeTemplate,
     voiceStatus,
+    voiceMode,
+    voiceLanguage,
+    voiceError,
+    voiceTtsEnabled,
     sendDirective,
     toggleVoice,
+    setVoiceLanguage,
+    setVoiceTtsEnabled,
+    cancelVoiceOperation,
+    stopVoiceSpeaking,
     clearChat,
     isConnected,
     studyOperations,
     navigateToStudyTarget,
     cancelStudyOperation,
+    openVaultNoteFromChat,
+    webResearchOperations,
+    cancelWebResearch,
+    dismissWebResearchStatus,
   } = useAppSession();
+  const transportSystem = useTransportSystem();
 
   const [activeTab, setActiveTab] = useState<'chat' | 'system'>('chat');
   const [showSidebar, setShowSidebar] = useState(false);
@@ -130,10 +168,13 @@ export const ChatPanel: React.FC = () => {
   }, [chatMessages]);
 
   const activeSession = chatSessions.find((s) => s.id === activeSessionId);
-  const isHandsFree = voiceStatus !== 'offline';
+  const isHandsFree = voiceStatus !== 'offline' && voiceStatus !== 'error';
 
-  const handleSendMessage = (text: string, attachments: ChatAttachment[]) => {
-    sendDirective(text, attachments);
+  const handleSendMessage = (text: string, attachments: ChatAttachment[]): boolean => {
+    const formatted = selectedAgentId
+      ? buildCanonicalAgentDirective(selectedAgentId, text, contextSummary)
+      : text;
+    return sendDirective(formatted, attachments);
   };
 
   const renderMessageContent = (msg: ChatMessage) => {
@@ -152,7 +193,10 @@ export const ChatPanel: React.FC = () => {
   };
 
   return (
-    <div className={`flex h-full w-full overflow-hidden bg-[#080c12] transition-all duration-300 ${isWide ? 'lg:min-w-[820px]' : ''}`}>
+    <div
+      className={`flex h-full w-full overflow-hidden bg-[#080c12] transition-all duration-200 ${!embedded && isWide ? 'lg:min-w-[820px]' : ''
+        }`}
+    >
       {/* ── SIDEBAR DE HISTÓRICO DE CONVERSAS (ESTILO CHATGPT) ── */}
       <AnimatePresence>
         {showSidebar && (
@@ -185,115 +229,212 @@ export const ChatPanel: React.FC = () => {
       </AnimatePresence>
 
       {/* ── CONTEÚDO PRINCIPAL (CHAT OU CONSOLA CENTRAL) ── */}
-      <div className="flex flex-col flex-1 h-full min-w-0 overflow-hidden bg-transparent">
-        
-        {/* Top Navigation & Channel Switcher */}
-        <div className="flex items-center justify-between px-3 py-2.5 border-b border-slate-800/80 bg-[#0b111a]/90 backdrop-blur-sm shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            {/* Sidebar Toggle Button */}
-            <button
-              onClick={() => setShowSidebar((prev) => !prev)}
-              className={`p-1.5 rounded-md border text-xs transition-all cursor-pointer flex items-center gap-1.5 ${
-                showSidebar
-                  ? 'bg-sky-500/15 border-sky-400/35 text-sky-200'
-                  : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-100 hover:bg-slate-800/70'
-              }`}
-              title={showSidebar ? 'Ocultar histórico de conversas' : 'Ver histórico de conversas (estilo ChatGPT)'}
-            >
-              {showSidebar ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeft className="w-4 h-4" />}
-              <span className="hidden sm:inline font-medium text-[11px]">Histórico</span>
-            </button>
-
-            {/* Quick New Chat Button */}
-            <button
-              onClick={() => createNewChatSession()}
-              className="p-1.5 rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:text-sky-200 hover:border-sky-500/30 hover:bg-slate-800/70 transition-all cursor-pointer flex items-center gap-1 text-[11px]"
-              title="Nova conversa"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span className="hidden md:inline font-medium">Novo chat</span>
-            </button>
-
-            {/* Channel Tabs: Conversa IA vs Consola de Sistema */}
-            <div className="flex items-center rounded-lg bg-[#070b11] border border-slate-800 p-0.5 ml-1">
+      <div className="@container flex flex-col flex-1 h-full min-w-0 overflow-hidden bg-transparent">
+        {/* Top Navigation & Channel Switcher: two-tier hierarchy prevents collision across 320px-680px */}
+        <div
+          data-testid="chat-panel-header"
+          className="flex flex-col gap-2 px-3 py-2.5 border-b border-slate-800/90 bg-[#0b111a] shrink-0"
+        >
+          {/* Row 1: Session History, New Chat & Panel Actions */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <button
-                onClick={() => setActiveTab('chat')}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === 'chat'
-                    ? 'bg-sky-500/15 border border-sky-400/30 text-sky-100 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                }`}
+                type="button"
+                onClick={() => setShowSidebar((prev) => !prev)}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${showSidebar
+                  ? 'bg-sky-500/15 border-sky-400/40 text-sky-100'
+                  : 'bg-[#0f1722] border-slate-700/80 text-slate-200 hover:border-slate-600 hover:text-white'
+                  }`}
+                title={showSidebar ? 'Ocultar histórico de conversas' : 'Ver histórico de conversas'}
               >
-                <Sparkles className="w-3 h-3 text-sky-400" />
-                <span>Conversa IA</span>
-                <span className="text-[10px] text-slate-500 font-mono">({chatMessages.length})</span>
+                {showSidebar ? <PanelLeftClose className="w-3.5 h-3.5 shrink-0" /> : <PanelLeft className="w-3.5 h-3.5 shrink-0" />}
+                <span>Histórico</span>
               </button>
 
               <button
-                onClick={() => setActiveTab('system')}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === 'system'
-                    ? 'bg-slate-800/90 border border-slate-600/50 text-slate-100 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                }`}
+                type="button"
+                onClick={() => createNewChatSession()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700/80 bg-[#0f1722] px-2.5 text-xs font-medium text-slate-200 hover:text-sky-100 hover:border-sky-400/40 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                title="Nova conversa"
               >
-                <Terminal className="w-3 h-3 text-amber-400" />
-                <span>Consola Central</span>
-                <span className={`text-[10px] font-mono px-1 py-0.2 rounded ${
-                  systemLogs.length > 0 ? 'bg-amber-500/15 text-amber-300' : 'text-slate-500'
-                }`}>
-                  {systemLogs.length}
-                </span>
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Novo chat</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsWide((prev) => {
+                    const next = !prev;
+                    onExpandChange?.(next);
+                    return next;
+                  });
+                }}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#0f1722] text-slate-300 hover:text-white hover:border-slate-600 transition-colors cursor-pointer shrink-0"
+                title={isWide ? 'Largura normal' : 'Expandir largura'}
+                aria-label={isWide ? 'Largura normal' : 'Expandir largura'}
+              >
+                {isWide ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={activeTab === 'chat' ? clearChat : clearSystemLogs}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-700/80 bg-[#0f1722] text-slate-300 hover:text-rose-200 hover:bg-rose-950/40 hover:border-rose-500/40 transition-colors cursor-pointer shrink-0"
+                title={activeTab === 'chat' ? 'Limpar mensagens da conversa' : 'Limpar consola central'}
+                aria-label={activeTab === 'chat' ? 'Limpar mensagens da conversa' : 'Limpar consola central'}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
 
-          {/* Right Top Actions */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Row 2: Conversa IA / Consola Central Switcher & Specialists Access */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+            <div className="inline-flex items-center rounded-lg bg-[#070b11] border border-slate-800 p-0.5 max-w-full min-w-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('chat')}
+                className={`inline-flex h-7 items-center gap-1 px-2 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${activeTab === 'chat'
+                  ? 'bg-sky-500/15 border border-sky-400/35 text-sky-100 shadow-sm'
+                  : 'text-slate-300 hover:text-white border border-transparent'
+                  }`}
+              >
+                <Sparkles className="w-3 h-3 text-sky-400 shrink-0" />
+                <span>Conversa IA</span>
+                <span className="text-[11px] text-slate-300 font-mono">({chatMessages.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('system')}
+                className={`inline-flex h-7 items-center gap-1 px-2 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${activeTab === 'system'
+                  ? 'bg-slate-800 border border-slate-600/60 text-white shadow-sm'
+                  : 'text-slate-300 hover:text-white border border-transparent'
+                  }`}
+              >
+                <Terminal className="w-3 h-3 text-amber-400 shrink-0" />
+                <span>Consola Central</span>
+                <span
+                  className={`text-[11px] font-mono px-1 rounded ${systemLogs.length > 0 ? 'bg-amber-500/20 text-amber-200' : 'text-slate-300'
+                    }`}
+                >
+                  {systemLogs.length}
+                </span>
+              </button>
+            </div>
+
             <button
+              type="button"
               onClick={() => setAgentLibraryOpen(true)}
-              className="p-1.5 rounded-md border border-slate-800 bg-white/[0.03] text-slate-300 hover:text-sky-300 hover:border-sky-500/30 transition-all cursor-pointer flex items-center gap-1 text-[11px]"
+              className="inline-flex h-7.5 items-center gap-1.5 rounded-md border border-slate-700/80 bg-[#0f1722] px-2 text-xs font-medium text-slate-200 hover:text-sky-200 hover:border-sky-400/40 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
               title="Biblioteca de subagentes especializados"
             >
-              <Users className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Especialistas</span>
-            </button>
-
-            {/* Width Expand Toggle */}
-            <button
-              onClick={() => setIsWide((prev) => !prev)}
-              className="p-1.5 rounded-md border border-white/8 bg-white/[0.035] text-gray-400 hover:text-white hover:bg-white/[0.08] transition-all cursor-pointer hidden md:flex items-center justify-center"
-              title={isWide ? 'Largura normal' : 'Expandir largura'}
-            >
-              {isWide ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            </button>
-
-            {/* Clear Channel Button */}
-            <button
-              onClick={activeTab === 'chat' ? clearChat : clearSystemLogs}
-              className="p-1.5 rounded-md border border-white/8 bg-white/[0.035] text-gray-400 hover:text-rose-300 hover:bg-rose-950/30 hover:border-rose-500/30 transition-all cursor-pointer flex items-center justify-center"
-              title={activeTab === 'chat' ? 'Limpar mensagens da conversa' : 'Limpar consola central'}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Users className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+              <span>Especialistas</span>
             </button>
           </div>
         </div>
+
+        {/* Optional Unified Context + Canonical Agents Slot */}
+        {topSlot}
 
         {/* ── TAB 1: CONVERSA IA (DIALOGO LIMPO + ANEXOS) ── */}
         {activeTab === 'chat' && (
           <div className="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
             {/* Active Session Title Sub-header */}
-            <div className="px-4 py-1.5 border-b border-slate-800/70 bg-[#0b111a]/60 flex items-center justify-between text-[11px] text-slate-400">
-              <div className="flex items-center gap-2 truncate">
-                <MessageSquare className="w-3 h-3 text-sky-400 shrink-0" />
-                <span className="font-semibold text-slate-200 truncate">
+            <div className="px-3.5 py-2 border-b border-slate-800/80 bg-[#0b111a] flex items-center justify-between gap-2 text-xs text-slate-300">
+              <div className="flex items-center gap-2 min-w-0 truncate">
+                <MessageSquare className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="font-semibold text-slate-100 truncate">
                   {activeSession?.title || 'Conversa ativa'}
                 </span>
               </div>
-              <span className="text-[10px] text-slate-500 font-mono shrink-0">
+              <span className="text-[11px] text-slate-400 font-mono shrink-0 whitespace-nowrap">
                 Jarvis AI Assistant
               </span>
             </div>
+
+            {(() => {
+              const allWebOps = Object.values(webResearchOperations || {});
+              const activeWebOp =
+                allWebOps.find((op) =>
+                  op.status === 'SEARCHING' || op.status === 'FETCHING_PAGES' || op.status === 'SYNTHESIZING'
+                ) ||
+                [...allWebOps].reverse().find((op) => op.status === 'FAILED' || op.status === 'CANCELLED');
+              if (!activeWebOp) return null;
+              const isRunningWeb =
+                activeWebOp.status === 'SEARCHING' ||
+                activeWebOp.status === 'FETCHING_PAGES' ||
+                activeWebOp.status === 'SYNTHESIZING';
+              const isFailedWeb = activeWebOp.status === 'FAILED';
+              return (
+                <div
+                  data-testid="chat-web-research-banner"
+                  className={`mx-3 mt-2.5 rounded-lg border px-3 py-2 text-xs space-y-1.5 ${isFailedWeb
+                    ? 'border-rose-500/35 bg-rose-950/30 text-rose-100'
+                    : activeWebOp.status === 'CANCELLED'
+                      ? 'border-amber-500/35 bg-amber-950/25 text-amber-100'
+                      : 'border-cyan-500/30 bg-[#091522] text-cyan-100'
+                    }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {isRunningWeb ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300 shrink-0" />
+                      ) : (
+                        <Globe className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                      )}
+                      <span className="font-medium truncate">
+                        {activeWebOp.message || activeWebOp.stage}
+                      </span>
+                    </div>
+                    {isRunningWeb ? (
+                      <button
+                        type="button"
+                        data-testid="chat-web-research-cancel-btn"
+                        onClick={() => cancelWebResearch(activeWebOp.operation_id)}
+                        className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-950/40 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-900/50 cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <XCircle className="h-3 w-3" />
+                        <span>Cancelar</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => dismissWebResearchStatus(activeWebOp.operation_id)}
+                        className="text-[11px] text-slate-300 hover:text-white cursor-pointer shrink-0"
+                      >
+                        Fechar
+                      </button>
+                    )}
+                  </div>
+                  {activeWebOp.pages_consulted && activeWebOp.pages_consulted.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {activeWebOp.pages_consulted.map((p, pIdx) => (
+                        <span
+                          key={`${p.url}:${pIdx}`}
+                          className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-[#0d1929] px-1.5 py-0.5 text-[10px] font-mono text-slate-300 max-w-[200px] truncate"
+                          title={p.url}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${p.status === 'fetched'
+                              ? 'bg-emerald-400'
+                              : p.status === 'failed'
+                                ? 'bg-rose-400'
+                                : 'bg-cyan-400'
+                              }`}
+                          />
+                          <span className="truncate">{p.domain || p.title}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Dialogue Bubbles Stream */}
             <div
@@ -302,13 +443,13 @@ export const ChatPanel: React.FC = () => {
               style={{ scrollbarWidth: 'thin' }}
             >
               {chatMessages.length === 0 ? (
-                <div className="text-slate-500 text-center py-20 text-sm flex flex-col items-center justify-center gap-3 select-none">
-                  <div className="h-14 w-14 rounded-xl border border-sky-400/20 bg-sky-500/10 flex items-center justify-center">
+                <div className="text-slate-300 text-center py-20 text-sm flex flex-col items-center justify-center gap-3 select-none">
+                  <div className="h-14 w-14 rounded-xl border border-sky-400/25 bg-sky-500/10 flex items-center justify-center">
                     <Bot className="w-7 h-7 text-sky-300" />
                   </div>
-                  <span className="text-gray-200 font-semibold text-base">Olá, em que posso ajudar hoje?</span>
-                  <p className="text-gray-500 text-xs max-w-sm leading-relaxed">
-                    Podes dar instruções por voz, escrever tarefas de código, anexar fotos e documentos para contexto, ou referenciar ficheiros com <kbd className="bg-white/[0.06] border border-white/10 px-1 py-0.5 rounded text-gray-300 font-mono">@ficheiro</kbd>.
+                  <span className="text-slate-100 font-semibold text-base">Olá, em que posso ajudar hoje?</span>
+                  <p className="text-slate-400 text-xs max-w-sm leading-relaxed">
+                    Podes dar instruções por voz, escrever tarefas de código, anexar fotos e documentos para contexto, ou referenciar ficheiros com <kbd className="bg-slate-800/90 border border-slate-700 px-1.5 py-0.5 rounded text-slate-200 font-mono">@ficheiro</kbd>.
                   </p>
                 </div>
               ) : (
@@ -331,9 +472,9 @@ export const ChatPanel: React.FC = () => {
                           initial={{ opacity: 0, y: 4 }}
                           animate={{ opacity: 1, y: 0 }}
                           key={msg.id}
-                          className="text-cyan-200/80 leading-relaxed text-xs text-center py-1 px-3 rounded-full bg-cyan-950/20 border border-cyan-400/10 max-w-[85%] mx-auto select-text"
+                          className="text-cyan-200 leading-relaxed text-xs text-center py-1 px-3 rounded-full bg-cyan-950/30 border border-cyan-400/20 max-w-[85%] mx-auto select-text"
                         >
-                          <span className="text-gray-500 mr-1.5 font-mono">[{msg.timestamp}]</span>
+                          <span className="text-slate-400 mr-1.5 font-mono">[{msg.timestamp}]</span>
                           {msg.content}
                         </motion.div>
                       );
@@ -350,25 +491,24 @@ export const ChatPanel: React.FC = () => {
                         <div className="flex flex-col max-w-[88%] gap-1.5">
                           {/* Bubble Header */}
                           <div
-                            className={`flex items-center gap-1.5 px-1 text-[10px] text-gray-500 ${
-                              isUser ? 'justify-end' : 'justify-start'
-                            }`}
+                            className={`flex items-center gap-1.5 px-1 text-[11px] text-slate-400 ${isUser ? 'justify-end' : 'justify-start'
+                              }`}
                           >
                             {isUser ? (
                               <>
                                 <button
                                   onClick={() => handleCopy(msg.id, msg.content)}
-                                  className="opacity-0 group-hover:opacity-100 hover:text-cyan-200 p-0.5 rounded transition-all cursor-pointer flex items-center gap-1 text-[9px] text-gray-500 hover:bg-white/10 mr-1 select-none"
+                                  className="opacity-0 group-hover:opacity-100 hover:text-cyan-200 px-1 py-0.5 rounded transition-all cursor-pointer flex items-center gap-1 text-[11px] text-slate-400 hover:bg-white/10 mr-1 select-none"
                                   title="Copiar mensagem"
                                 >
                                   {copiedId === msg.id ? (
                                     <>
-                                      <Check className="w-2.5 h-2.5 text-emerald-400" />
-                                      <span className="text-emerald-400">Copiado</span>
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                      <span className="text-emerald-300">Copiado</span>
                                     </>
                                   ) : (
                                     <>
-                                      <Copy className="w-2.5 h-2.5" />
+                                      <Copy className="w-3 h-3" />
                                       <span>Copiar</span>
                                     </>
                                   )}
@@ -381,21 +521,21 @@ export const ChatPanel: React.FC = () => {
                               <>
                                 <Bot className="w-3 h-3 text-cyan-300" />
                                 <span className="text-cyan-300 font-bold uppercase">{displaySender}</span>
-                                <span className="text-[9px] text-gray-500">({msg.role})</span>
+                                <span className="text-[11px] text-slate-400">({msg.role})</span>
                                 <span className="font-mono">{msg.timestamp}</span>
                                 <button
                                   onClick={() => handleCopy(msg.id, msg.content)}
-                                  className="opacity-0 group-hover:opacity-100 hover:text-cyan-200 p-0.5 rounded transition-all cursor-pointer flex items-center gap-1 text-[9px] text-gray-500 hover:bg-white/10 ml-1 select-none"
+                                  className="opacity-0 group-hover:opacity-100 hover:text-cyan-200 px-1 py-0.5 rounded transition-all cursor-pointer flex items-center gap-1 text-[11px] text-slate-400 hover:bg-white/10 ml-1 select-none"
                                   title="Copiar mensagem"
                                 >
                                   {copiedId === msg.id ? (
                                     <>
-                                      <Check className="w-2.5 h-2.5 text-emerald-400" />
-                                      <span className="text-emerald-400">Copiado</span>
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                      <span className="text-emerald-300">Copiado</span>
                                     </>
                                   ) : (
                                     <>
-                                      <Copy className="w-2.5 h-2.5" />
+                                      <Copy className="w-3 h-3" />
                                       <span>Copiar</span>
                                     </>
                                   )}
@@ -406,17 +546,16 @@ export const ChatPanel: React.FC = () => {
 
                           {/* Bubble Body */}
                           <div
-                            className={`p-3.5 rounded-lg shadow-sm border text-sm leading-relaxed transition-all font-sans select-text cursor-text ${
-                              isUser
-                                ? 'bg-sky-500/10 border-sky-400/25 text-sky-50'
-                                : isSafety
+                            className={`p-3.5 rounded-lg shadow-sm border text-sm leading-relaxed transition-all font-sans select-text cursor-text ${isUser
+                              ? 'bg-sky-500/10 border-sky-400/25 text-sky-50'
+                              : isSafety
                                 ? 'bg-rose-950/25 border-rose-500/35 text-rose-100'
                                 : isError
-                                ? 'bg-red-950/25 border-red-500/35 text-red-100'
-                                : isMission
-                                ? 'bg-[#0f1722] border-sky-500/30 text-slate-100'
-                                : 'bg-[#0f1722]/90 border-slate-800/90 text-slate-100'
-                            }`}
+                                  ? 'bg-red-950/25 border-red-500/35 text-red-100'
+                                  : isMission
+                                    ? 'bg-[#0f1722] border-sky-500/30 text-slate-100'
+                                    : 'bg-[#0f1722]/90 border-slate-800/90 text-slate-100'
+                              }`}
                           >
                             {/* Attached Media/Docs in Message */}
                             {msg.attachments && msg.attachments.length > 0 && (
@@ -432,6 +571,22 @@ export const ChatPanel: React.FC = () => {
                                 liveOp={studyOperations[msg.study_card.operation_id]}
                                 onNavigate={navigateToStudyTarget}
                                 onCancelOperation={cancelStudyOperation}
+                              />
+                            )}
+                            {msg.rag_sources && msg.rag_sources.length > 0 && (
+                              <ChatVaultSourcesCard
+                                sources={msg.rag_sources}
+                                onOpenNote={openVaultNoteFromChat}
+                              />
+                            )}
+                            {msg.web_sources && msg.web_sources.length > 0 && (
+                              <ChatWebSourcesCard
+                                sources={msg.web_sources}
+                                onOpenUrl={
+                                  transportSystem.isNativeDesktop()
+                                    ? (url) => transportSystem.openPath(url)
+                                    : undefined
+                                }
                               />
                             )}
                           </div>
@@ -465,7 +620,18 @@ export const ChatPanel: React.FC = () => {
               projectFiles={projectFiles}
               isHandsFree={isHandsFree}
               voiceStatus={voiceStatus}
-              onToggleHandsFree={() => toggleVoice(!isHandsFree)}
+              voiceMode={voiceMode}
+              voiceLanguage={voiceLanguage}
+              voiceError={voiceError}
+              voiceTtsEnabled={voiceTtsEnabled}
+              onToggleHandsFree={() =>
+                toggleVoice(voiceStatus === 'offline' || voiceStatus === 'error', { mode: 'hands_free' })
+              }
+              onStartSingleVoice={() => toggleVoice(true, { mode: 'single' })}
+              onSetVoiceLanguage={setVoiceLanguage}
+              onToggleTts={setVoiceTtsEnabled}
+              onCancelVoice={cancelVoiceOperation}
+              onStopSpeaking={stopVoiceSpeaking}
             />
           </div>
         )}

@@ -8,6 +8,7 @@ pub mod protocol;
 pub mod sentinel;
 pub mod storage;
 pub mod workers;
+pub mod workflows;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -66,12 +67,14 @@ pub fn run() {
             );
 
             let app_handle_for_perm = app.handle().clone();
+            let app_handle_for_worker_ev = app.handle().clone();
+            let app_handle_for_action_bus = app.handle().clone();
             let db_for_setup = Arc::clone(&db);
             let gateway_for_setup = Arc::clone(&permission_gateway);
             let workers_for_setup = Arc::clone(&worker_supervisor);
             let root_for_loopback = project_root.clone();
             let resource_for_loopback = resource_root.clone();
-            let (loopback, preview) = tauri::async_runtime::block_on(async move {
+            let (action_bus_ref, loopback, preview) = tauri::async_runtime::block_on(async move {
                 gateway_for_setup
                     .set_notifier(Arc::new(move |record| {
                         let _ = app_handle_for_perm.emit("permission.requested", record);
@@ -84,11 +87,35 @@ pub fn run() {
                         );
                     }))
                     .await;
+                let action_bus_sink: workers::rpc_client::WorkerEventHandler = Arc::new(move |ev| {
+                    let _ = app_handle_for_action_bus.emit(
+                        commands::dispatch::JARVIS_EVENT_NAME,
+                        &ev,
+                    );
+                });
+                let action_bus = workers::action_bus::ActionBus::new(
+                    Arc::downgrade(&workers_for_setup),
+                    Arc::clone(&db_for_setup),
+                    Some(Arc::clone(&gateway_for_setup)),
+                    Some(action_bus_sink),
+                );
+                let action_bus_for_ret = Arc::clone(&action_bus);
                 workers_for_setup
-                    .set_reverse_handler(workers::reverse_rpc::build_composite_reverse_rpc_handler(
-                        db_for_setup,
-                        gateway_for_setup,
-                    ))
+                    .set_reverse_handler(
+                        workers::reverse_rpc::build_composite_reverse_rpc_handler_with_bus(
+                            db_for_setup,
+                            gateway_for_setup,
+                            Some(action_bus),
+                        ),
+                    )
+                    .await;
+                workers_for_setup
+                    .set_event_handler(Arc::new(move |ev| {
+                        let _ = app_handle_for_worker_ev.emit(
+                            commands::dispatch::JARVIS_EVENT_NAME,
+                            &ev,
+                        );
+                    }))
                     .await;
                 let loopback = protocol::loopback::LoopbackHandle::start_with_roots(
                     root_for_loopback,
@@ -101,13 +128,58 @@ pub fn run() {
                 )
                 .await
                 .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)?;
-                Ok::<_, Box<dyn std::error::Error>>((loopback, preview))
+                Ok::<_, Box<dyn std::error::Error>>((action_bus_for_ret, loopback, preview))
             })?;
 
             let sentinel_watchdog = sentinel::watchdog_store::SentinelWatchdog::open(
                 &project_root,
                 Arc::clone(&sentinel_scheduler),
             );
+            let workflow_engine = workflows::WorkflowEngine::open(
+                project_root.clone(),
+                Arc::clone(&db),
+                Arc::clone(&permission_gateway),
+                Some(Arc::clone(&worker_supervisor)),
+                Some(Arc::clone(&study_store)),
+            );
+            action_bus_ref.set_workflow_engine(&workflow_engine);
+            workflow_engine.set_action_bus(&action_bus_ref);
+            let app_handle_for_wf = app.handle().clone();
+            workflow_engine.monitor.set_ui_emitter(Arc::new(move |payload| {
+                let _ = app_handle_for_wf.emit(commands::dispatch::JARVIS_EVENT_NAME, &payload);
+            }));
+            let wf_for_bg = Arc::clone(&workflow_engine);
+            tauri::async_runtime::spawn(async move {
+                wf_for_bg.start_background().await;
+            });
+            let wf_for_webhook = Arc::clone(&workflow_engine);
+            loopback.set_webhook_handler(Arc::new(move |req| {
+                let engine = Arc::clone(&wf_for_webhook);
+                Box::pin(async move {
+                    let launched = engine
+                        .triggers
+                        .dispatch_webhook(
+                            &req.hook_name,
+                            &req.hmac_key,
+                            req.signature.as_deref(),
+                            req.idempotency_key.as_deref(),
+                            req.body,
+                            &req.raw_body,
+                        )
+                        .await?;
+                    Ok(launched.len())
+                })
+            }));
+            let study_imports = Arc::new(commands::study_import::StudyImportRegistry::new(
+                project_root.clone(),
+            ));
+            let _ = commands::study_import::cleanup_stale_staged_imports(
+                &project_root,
+                commands::study_import::STALE_IMPORT_FILE_MAX_AGE,
+            );
+            let ollama_manager = Arc::new(process::ollama_manager::OllamaManager::new(
+                process::ollama_manager::OllamaManagerConfig::from_env(&project_root),
+            ));
             app.manage(commands::media::RuntimeServices {
                 project_root,
                 resource_root,
@@ -119,6 +191,10 @@ pub fn run() {
                 permissions: permission_gateway,
                 sentinel: sentinel_scheduler,
                 sentinel_watchdog,
+                workflows: workflow_engine,
+                action_bus: action_bus_ref,
+                study_imports,
+                ollama: ollama_manager,
                 active_dispatches: Arc::new(Mutex::new(HashMap::new())),
             });
             if let Some(report_path) = std::env::var_os("JARVIS_VERIFY_BUNDLED_WORKERS_REPORT") {
@@ -186,6 +262,19 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
+                    event
+                {
+                    if let Some(services) =
+                        window.try_state::<commands::media::RuntimeServices>()
+                    {
+                        services.study_imports.record_native_drop(paths);
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::system::system_ping,
             commands::system::system_info,
@@ -226,11 +315,22 @@ pub fn run() {
             commands::study::study_store_get_document,
             commands::study::study_store_list_collections,
             commands::study::study_store_list_flashcards,
+            commands::study_import::study_pick_and_stage_document,
+            commands::study_import::study_stage_dropped_document,
+            commands::vault::obsidian_get_vault_status,
+            commands::vault::obsidian_pick_and_associate_vault,
+            commands::vault::obsidian_remove_vault,
             commands::projects::confined_read_file,
             commands::projects::confined_write_file,
             commands::dispatch::dispatch_client_message,
             commands::dispatch::cancel_client_request,
             commands::dispatch::trigger_initial_sync,
+            commands::system::ollama_diagnose_status,
+            commands::system::ollama_start_service,
+            commands::system::ollama_open_official_download,
+            commands::system::ollama_start_model_pull,
+            commands::system::ollama_cancel_model_pull,
+            commands::system::ollama_get_pull_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building JARVIS OS Tauri shell");
@@ -238,6 +338,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(services) = app_handle.try_state::<commands::media::RuntimeServices>() {
+                services.workflows.shutdown();
                 services.preview.shutdown();
                 tauri::async_runtime::block_on(services.workers.shutdown_all());
             }

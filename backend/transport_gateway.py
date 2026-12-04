@@ -1,6 +1,6 @@
 """
 JARVIS OS - Unified Stdio / Native IPC Transport Gateway
-Permite que o Electron Main e processos locais comuniquem com o JARVIS via STDIO JSON-RPC,
+Permite que o host Rust/Tauri e harnesses stdio comuniquem com o JARVIS via JSON-lines,
 eliminando a necessidade de sockets de rede ou portas TCP no modo Desktop.
 """
 

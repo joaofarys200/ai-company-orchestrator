@@ -308,9 +308,11 @@ def main():
     print(f"\nDocumento guardado em: {docs_file}", flush=True)
 
     # Guardar no Obsidian Vault
+    from workspace_policy import ensure_path_outside_readonly_vault
     obsidian_dir = Path("obsidian_vault/10 - Lectures/GPTSI")
-    obsidian_dir.mkdir(parents=True, exist_ok=True)
     obsidian_file = obsidian_dir / "2026-10-01 - Reunião GPTSI - Transcrição e Síntese.md"
+    ensure_path_outside_readonly_vault(obsidian_file)
+    obsidian_dir.mkdir(parents=True, exist_ok=True)
     with open(obsidian_file, "w", encoding="utf-8") as f:
         f.write(final_doc)
     print(f"Documento guardado no Obsidian Vault em: {obsidian_file}", flush=True)

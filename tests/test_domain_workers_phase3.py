@@ -61,7 +61,7 @@ def _fake_ctx(request_id: str = "req-test-1") -> tuple[WorkerContext, _Recording
 class DomainWorkersPhase3Tests(unittest.TestCase):
     def test_all_domain_worker_subprocesses_boot_and_isolate_stdout(self) -> None:
         boot_script = REPO_ROOT / "workers" / "worker_boot.py"
-        for role in ("ai", "study", "knowledge", "mission", "voice"):
+        for role in ("ai", "study", "mission", "voice"):
             with self.subTest(role=role):
                 proc = subprocess.Popen(
                     [sys.executable, str(boot_script), "--worker", role],
@@ -223,7 +223,7 @@ class DomainWorkersPhase3Tests(unittest.TestCase):
     def test_worker_role_domains_map_covers_all_production_roles(self) -> None:
         self.assertEqual(
             set(WORKER_ROLE_DOMAINS.keys()),
-            {"ai", "study", "knowledge", "mission", "voice"},
+            {"ai", "study", "mission", "voice"},
         )
 
 

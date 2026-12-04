@@ -213,11 +213,11 @@ export const StudyEditorialPlanView: React.FC<StudyEditorialPlanViewProps> = ({
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       {/* Barra de Estado & Controlo do Planeamento Editorial */}
-      <div className="rounded-xl border border-[#a1bebf]/15 bg-[#121921] p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="rounded-xl border border-slate-800/80 bg-[#0b111a] p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <h3 className="text-sm font-semibold text-white">
-              Fase 4 — Inteligência Editorial & Design do Documento de Estudo
+              Plano Editorial & Estrutura do Documento de Estudo
             </h3>
             {stateBadge()}
             {status?.is_stale && (
@@ -226,14 +226,14 @@ export const StudyEditorialPlanView: React.FC<StudyEditorialPlanViewProps> = ({
               </span>
             )}
           </div>
-          <p className="text-xs text-gray-400">
-            AST Fase 2: <strong className="text-gray-200">{status?.has_ast ? 'Disponível' : 'Não gerada'}</strong>
+          <p className="text-xs text-slate-400">
+            Estrutura: <strong className="text-slate-200">{status?.has_ast ? 'Disponível' : 'Não gerada'}</strong>
             {' • '}
-            Dossier Fase 3: <strong className="text-gray-200">{status?.has_dossier ? 'Disponível' : 'Não gerado'}</strong>
+            Dossier de estudo: <strong className="text-slate-200">{status?.has_dossier ? 'Disponível' : 'Não gerado'}</strong>
             {plan?.metadata?.model_name ? (
-              <>
-                {' • '}Modelo Local: <strong className="text-cyan-300 font-mono">{plan.metadata.model_name}</strong>
-              </>
+              <span className="text-slate-500" title={`Modelo: ${plan.metadata.model_name}`}>
+                {' • '}Inferência local concluída
+              </span>
             ) : null}
           </p>
         </div>
@@ -241,7 +241,7 @@ export const StudyEditorialPlanView: React.FC<StudyEditorialPlanViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {isGenerating ? (
             <>
-              <span className="inline-flex items-center gap-2 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 border border-cyan-500/30">
+              <span className="inline-flex items-center gap-2 rounded-md bg-sky-500/15 px-3 py-1.5 text-xs text-sky-300 border border-sky-500/30">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 <span>{pipelineStage || 'A executar planeamento editorial local...'}</span>
               </span>
@@ -260,7 +260,7 @@ export const StudyEditorialPlanView: React.FC<StudyEditorialPlanViewProps> = ({
                 <button
                   onClick={() => handleGenerate(false, !status?.has_dossier)}
                   disabled={isLoading || !onGenerateEditorialPlan}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50 cursor-pointer"
                 >
                   <Layers className="h-3.5 w-3.5" />
                   <span>
@@ -268,7 +268,7 @@ export const StudyEditorialPlanView: React.FC<StudyEditorialPlanViewProps> = ({
                       ? 'Retomar Planeamento Editorial'
                       : status?.has_dossier
                         ? 'Gerar Plano Editorial'
-                        : 'Analisar Dossier (Fase 3) + Gerar Plano Editorial'}
+                        : 'Analisar Dossier + Gerar Plano Editorial'}
                   </span>
                 </button>
               ) : (

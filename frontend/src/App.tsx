@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useAppSession } from './context/AppSessionContext';
-import { ChatPanel } from './features/chat';
 import { HologramCore, WorkspaceViewer } from './features/workspace';
+import { UnifiedAssistantPanel } from './features/assistant/UnifiedAssistantPanel';
+import {
+  buildCanonicalAgentDirective,
+  buildDomainContextSummary,
+  type CanonicalAgentId,
+} from './features/workspace/unifiedNavigation.ts';
 import { PermissionApprovalModal } from './features/permissions';
-import { X, Activity } from 'lucide-react';
+import { OllamaHudWatcher } from './features/ollama';
 import { motion, AnimatePresence } from 'framer-motion';
 
 function App() {
@@ -19,9 +24,13 @@ function App() {
     focusSpatialCard,
     studyNavigationTarget,
     setActiveDomain,
+    sendDirective,
+    sentinelStatus,
   } = useAppSession();
 
   const [dismissedNavNonce, setDismissedNavNonce] = useState<number | null>(null);
+  const [standbyAgentId, setStandbyAgentId] = useState<CanonicalAgentId | null>(null);
+  const [standbyAssistantWide, setStandbyAssistantWide] = useState(false);
   const fullWorkspaceNavActive = Boolean(
     studyNavigationTarget && dismissedNavNonce !== studyNavigationTarget.nonce
   );
@@ -93,52 +102,54 @@ function App() {
         </AnimatePresence>
       </main>
 
-      {/* Left Drawer: Full Chat Panel & Consola Central */}
+      {/* Standby Mode Right-Docked Unified JARVIS Assistant Drawer */}
       <AnimatePresence>
-        {chatPanelOpen && (
+        {chatPanelOpen && !workspaceOpen && (
           <>
             <motion.div
               initial={{ opacity: 0 }}
-              animate={{ opacity: 0.55 }}
+              animate={{ opacity: 0.45 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
+              transition={{ duration: 0.16 }}
               onClick={() => setChatPanelOpen(false)}
-              className="fixed inset-0 bg-black/75 z-[55] backdrop-blur-sm"
+              className="fixed inset-0 bg-black/70 z-[55] backdrop-blur-xs"
             />
 
             <motion.div
-              initial={{ x: '-100%', opacity: 0 }}
+              initial={{ x: '100%', opacity: 0 }}
               animate={{ x: 0, opacity: 1 }}
-              exit={{ x: '-100%', opacity: 0 }}
-              transition={{ duration: 0.18, ease: 'easeOut' }}
-              className="fixed inset-y-0 left-0 w-full sm:w-[580px] md:w-[720px] lg:w-[840px] xl:w-[960px] bg-[#080c12]/98 border-r border-slate-800 shadow-[24px_0_90px_rgba(0,0,0,0.85)] z-[60] flex flex-col backdrop-blur-2xl"
+              exit={{ x: '100%', opacity: 0 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+              className={`fixed inset-y-0 right-0 z-[60] flex w-full flex-col border-l border-slate-800 bg-[#080c12]/98 shadow-[-20px_0_70px_rgba(0,0,0,0.8)] ${
+                standbyAssistantWide ? 'sm:w-[680px] lg:w-[780px]' : 'sm:w-[440px] lg:w-[460px]'
+              }`}
             >
-              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-800/80 bg-[#0b111a] shrink-0">
-                <div className="flex items-center gap-2.5">
-                  <div className="h-7 w-7 rounded-md border border-sky-400/25 bg-sky-500/10 flex items-center justify-center">
-                    <Activity className="w-3.5 h-3.5 text-sky-300" />
-                  </div>
-                  <div>
-                    <div className="text-xs font-semibold text-slate-100">Assistente & Consola JARVIS</div>
-                    <div className="text-[10px] text-slate-400 font-mono">Jarvis OS • Unified Workspace</div>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setChatPanelOpen(false)}
-                  className="text-slate-400 hover:text-slate-100 h-7 w-7 rounded-md border border-slate-800 bg-slate-900/70 hover:bg-slate-800 transition-all cursor-pointer flex items-center justify-center"
-                  title="Fechar painel"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <div className="flex-grow overflow-hidden">
-                <ChatPanel />
-              </div>
+              <UnifiedAssistantPanel
+                contextSummary={buildDomainContextSummary({
+                  domain: 'dashboard',
+                  sentinelPosture: sentinelStatus?.posture,
+                })}
+                selectedAgentId={standbyAgentId}
+                onSelectAgent={setStandbyAgentId}
+                onQuickPrompt={(prompt, preferredAgent) => {
+                  const ctx = buildDomainContextSummary({
+                    domain: 'dashboard',
+                    sentinelPosture: sentinelStatus?.posture,
+                  });
+                  sendDirective(
+                    buildCanonicalAgentDirective(preferredAgent ?? standbyAgentId, prompt, ctx)
+                  );
+                }}
+                onClose={() => setChatPanelOpen(false)}
+                onExpandChange={setStandbyAssistantWide}
+              />
             </motion.div>
           </>
         )}
       </AnimatePresence>
+
+      {/* Ollama Standby HUD Watcher (hidden when Unified Topbar hosts single badge) */}
+      <OllamaHudWatcher hidden={workspaceOpen} />
 
       {/* Global Human-in-the-Loop Permission Gateway Modal */}
       <PermissionApprovalModal />

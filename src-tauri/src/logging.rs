@@ -371,6 +371,18 @@ impl RotatingFileLogger {
     }
 }
 
+fn is_llm_token_count_metric(key: &str, val: &Value) -> bool {
+    matches!(val, Value::Number(_))
+        && matches!(
+            key.trim().to_ascii_lowercase().as_str(),
+            "prompt_tokens"
+                | "output_tokens"
+                | "total_tokens"
+                | "initial_prompt_tokens"
+                | "initial_output_tokens"
+        )
+}
+
 fn sanitize_json_value(val: Value) -> Value {
     match val {
         Value::String(s) => Value::String(redact_sensitive_text(&s)),
@@ -378,7 +390,10 @@ fn sanitize_json_value(val: Value) -> Value {
         Value::Object(map) => {
             let mut next = Map::with_capacity(map.len());
             for (k, v) in map {
-                if is_sensitive_key_name(&k) && !matches!(v, Value::Null) {
+                if is_sensitive_key_name(&k)
+                    && !matches!(v, Value::Null)
+                    && !is_llm_token_count_metric(&k, &v)
+                {
                     next.insert(k, Value::String("[REDACTED]".to_string()));
                 } else {
                     next.insert(k, sanitize_json_value(v));

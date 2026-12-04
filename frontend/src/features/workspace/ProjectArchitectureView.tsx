@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowRight,
   Braces,
@@ -18,10 +17,10 @@ import {
   Sparkles,
   Terminal,
   Workflow,
-  X,
   Zap,
 } from 'lucide-react';
 import { useAppSession } from '../../context/AppSessionContext';
+import { Modal } from '../../components/Modal';
 import { CodeIntelligenceHud } from './CodeIntelligenceHud';
 import type { ArchitectureKeySymbol, ArchitectureEntrypoint } from '../../protocol/websocket';
 
@@ -30,7 +29,7 @@ interface ProjectArchitectureViewProps {
   onOpenChanges?: () => void;
 }
 
-const PANEL_CARD = 'rounded-xl border border-white/10 bg-[#080d14]/90 p-5 shadow-[0_16px_50px_rgba(0,0,0,0.35)] backdrop-blur-xl';
+const PANEL_CARD = 'rounded-xl border border-slate-800 bg-[#0b111a] p-5 shadow-[0_16px_50px_rgba(0,0,0,0.35)]';
 
 export const ProjectArchitectureView: React.FC<ProjectArchitectureViewProps> = ({
   onNavigateToFile,
@@ -849,198 +848,170 @@ export const ProjectArchitectureView: React.FC<ProjectArchitectureViewProps> = (
 
       </div>
 
-      {/* ── 8. MODAL: ENTRYPOINT EXPLANATION (Section 7) ── */}
-      <AnimatePresence>
+      {/* ── 8. MODAL: ENTRYPOINT EXPLANATION ── */}
+      <Modal
+        isOpen={Boolean(selectedEntrypoint)}
+        onClose={() => setSelectedEntrypoint(null)}
+        title={(
+          <span className="inline-flex items-center gap-2 text-amber-300">
+            <Zap className="h-4 w-4" />
+            <span className="text-slate-100">Explicação do Entrypoint</span>
+          </span>
+        )}
+        size="md"
+        footer={selectedEntrypoint && (
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedEntrypoint(null)}
+              className="rounded-md border border-slate-700 bg-[#0f1722] px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              Fechar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onNavigateToFile?.(selectedEntrypoint.path, 1);
+                setSelectedEntrypoint(null);
+              }}
+              className="rounded-md border border-sky-400/35 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30 cursor-pointer"
+            >
+              Abrir no Editor
+            </button>
+          </div>
+        )}
+      >
         {selectedEntrypoint && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md rounded-xl border border-white/10 bg-[#0d121c] p-5 shadow-2xl space-y-4"
-            >
-              <div className="flex items-center justify-between border-b border-white/8 pb-3">
-                <div className="flex items-center gap-2 text-amber-300">
-                  <Zap className="h-4 w-4" />
-                  <span className="text-sm font-bold text-white uppercase tracking-wider">Explicação do Entrypoint</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedEntrypoint(null)}
-                  className="rounded p-1 text-gray-400 hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+          <div className="space-y-3 font-mono text-xs">
+            <div className="rounded-lg bg-[#080c12] border border-slate-800 p-3 space-y-2">
+              <div className="flex justify-between">
+                <span className="text-slate-400 uppercase text-[10px]">Ficheiro:</span>
+                <span className="font-bold text-sky-200">{selectedEntrypoint.path}</span>
               </div>
-
-              <div className="space-y-3 font-mono text-xs">
-                <div className="rounded-lg bg-black/40 border border-white/6 p-3 space-y-2">
-                  <div className="flex justify-between">
-                    <span className="text-gray-400 uppercase text-[10px]">Ficheiro:</span>
-                    <span className="font-bold text-cyan-200">{selectedEntrypoint.path}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400 uppercase text-[10px]">Camada (Layer):</span>
-                    <span className="text-orange-300 font-semibold">{selectedEntrypoint.kind}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400 uppercase text-[10px]">Confiança:</span>
-                    <span className="text-emerald-300 font-semibold">
-                      {Math.round((selectedEntrypoint.confidence ?? 1) * 100)}%
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400 uppercase text-[10px]">Estado de Evidência:</span>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] bg-emerald-400/15 text-emerald-300 border border-emerald-400/25">
-                      {selectedEntrypoint.status || 'VERIFIED'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-lg border border-white/6 bg-white/[0.02] text-gray-300 font-sans leading-relaxed">
-                  <div className="text-[11px] font-bold text-white uppercase mb-1 font-mono">Porquê (Why):</div>
-                  <p className="text-xs text-gray-400">
-                    {selectedEntrypoint.path.endsWith('.html')
-                      ? 'Detetado como raiz HTML do cliente com scripts ou folhas de estilo de interface web associadas.'
-                      : 'Detetado através do script start de package.json e presença de lógica executável de arranque do servidor.'}
-                  </p>
-                </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400 uppercase text-[10px]">Camada (Layer):</span>
+                <span className="text-amber-300 font-semibold">{selectedEntrypoint.kind}</span>
               </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-white/8">
-                <button
-                  type="button"
-                  onClick={() => setSelectedEntrypoint(null)}
-                  className="rounded-md border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-gray-300 hover:bg-white/[0.08]"
-                >
-                  Fechar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onNavigateToFile?.(selectedEntrypoint.path, 1);
-                    setSelectedEntrypoint(null);
-                  }}
-                  className="rounded-md border border-cyan-400/30 bg-cyan-400/20 px-3 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-400/30"
-                >
-                  Abrir no Editor
-                </button>
+              <div className="flex justify-between">
+                <span className="text-slate-400 uppercase text-[10px]">Confiança:</span>
+                <span className="text-emerald-300 font-semibold">
+                  {Math.round((selectedEntrypoint.confidence ?? 1) * 100)}%
+                </span>
               </div>
-            </motion.div>
+              <div className="flex justify-between">
+                <span className="text-slate-400 uppercase text-[10px]">Estado de Evidência:</span>
+                <span className="px-1.5 py-0.5 rounded text-[9px] bg-emerald-400/15 text-emerald-300 border border-emerald-400/25">
+                  {selectedEntrypoint.status || 'VERIFIED'}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-lg border border-slate-800 bg-[#0f1722] text-slate-300 font-sans leading-relaxed">
+              <div className="text-[11px] font-bold text-white uppercase mb-1 font-mono">Porquê (Why):</div>
+              <p className="text-xs text-slate-400">
+                {selectedEntrypoint.path.endsWith('.html')
+                  ? 'Detetado como raiz HTML do cliente com scripts ou folhas de estilo de interface web associadas.'
+                  : 'Detetado através do script start de package.json e presença de lógica executável de arranque do servidor.'}
+              </p>
+            </div>
           </div>
         )}
-      </AnimatePresence>
+      </Modal>
 
-      {/* ── 9. MODAL: SYMBOL DETAILS INSPECTOR (Section 8) ── */}
-      <AnimatePresence>
+      {/* ── 9. MODAL: SYMBOL DETAILS INSPECTOR ── */}
+      <Modal
+        isOpen={Boolean(selectedSymbol)}
+        onClose={() => setSelectedSymbol(null)}
+        title={(
+          <span className="inline-flex items-center gap-2 text-indigo-300">
+            <Braces className="h-4 w-4" />
+            <span className="text-slate-100">Detalhes do Símbolo AST</span>
+          </span>
+        )}
+        size="lg"
+        footer={selectedSymbol && (
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedSymbol(null)}
+              className="rounded-md border border-slate-700 bg-[#0f1722] px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              Fechar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onNavigateToFile?.(selectedSymbol.file_path, selectedSymbol.line_number);
+                setSelectedSymbol(null);
+              }}
+              className="rounded-md border border-indigo-400/35 bg-indigo-500/20 px-3 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-500/30 cursor-pointer"
+            >
+              Saltar para Linha no Editor
+            </button>
+          </div>
+        )}
+      >
         {selectedSymbol && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-lg rounded-xl border border-white/10 bg-[#0d121c] p-5 shadow-2xl space-y-4"
-            >
-              <div className="flex items-center justify-between border-b border-white/8 pb-3">
-                <div className="flex items-center gap-2 text-violet-300">
-                  <Braces className="h-4 w-4" />
-                  <span className="text-sm font-bold text-white uppercase tracking-wider">
-                    Detalhes do Símbolo AST
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSymbol(null)}
-                  className="rounded p-1 text-gray-400 hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+          <div className="space-y-3 font-mono text-xs">
+            <div className="rounded-lg bg-[#080c12] border border-slate-800 p-3 space-y-2">
+              <div className="flex justify-between">
+                <span className="text-slate-400 uppercase text-[10px]">Nome:</span>
+                <span className="font-bold text-sky-200">{selectedSymbol.name}()</span>
               </div>
-
-              <div className="space-y-3 font-mono text-xs">
-                <div className="rounded-lg bg-black/40 border border-white/6 p-3 space-y-2">
-                  <div className="flex justify-between">
-                    <span className="text-gray-400 uppercase text-[10px]">Nome:</span>
-                    <span className="font-bold text-cyan-200">{selectedSymbol.name}()</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400 uppercase text-[10px]">Ficheiro:</span>
-                    <span className="text-white">{selectedSymbol.file_path}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400 uppercase text-[10px]">Linha:</span>
-                    <span className="text-amber-300 font-semibold">{selectedSymbol.line_number}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400 uppercase text-[10px]">Tipo:</span>
-                    <span className="text-violet-300 font-semibold">{selectedSymbol.symbol_type}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400 uppercase text-[10px]">Fonte de Evidência:</span>
-                    <span className="text-emerald-300 font-semibold">AST (Tree-sitter / Babel)</span>
-                  </div>
-                </div>
-
-                {/* Referenced By */}
-                <div className="rounded-lg bg-black/30 border border-white/6 p-3">
-                  <div className="text-[10px] text-gray-400 uppercase tracking-wider font-semibold mb-1">
-                    Referenciado Por (Callers):
-                  </div>
-                  {selectedSymbol.referenced_by && selectedSymbol.referenced_by.length > 0 ? (
-                    <div className="flex flex-wrap gap-1 mt-1">
-                      {selectedSymbol.referenced_by.map((caller) => (
-                        <span key={caller} className="rounded bg-white/6 px-1.5 py-0.5 text-[11px] text-cyan-200 border border-white/8">
-                          {caller}
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="text-gray-500 text-[11px] italic">NOT AVAILABLE</span>
-                  )}
-                </div>
-
-                {/* Calls */}
-                <div className="rounded-lg bg-black/30 border border-white/6 p-3">
-                  <div className="text-[10px] text-gray-400 uppercase tracking-wider font-semibold mb-1">
-                    Invocações (Calls):
-                  </div>
-                  {selectedSymbol.calls && selectedSymbol.calls.length > 0 ? (
-                    <div className="flex flex-wrap gap-1 mt-1">
-                      {selectedSymbol.calls.map((callee) => (
-                        <span key={callee} className="rounded bg-white/6 px-1.5 py-0.5 text-[11px] text-violet-200 border border-white/8">
-                          {callee}
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="text-gray-500 text-[11px] italic">NOT AVAILABLE</span>
-                  )}
-                </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400 uppercase text-[10px]">Ficheiro:</span>
+                <span className="text-white">{selectedSymbol.file_path}</span>
               </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-white/8">
-                <button
-                  type="button"
-                  onClick={() => setSelectedSymbol(null)}
-                  className="rounded-md border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-gray-300 hover:bg-white/[0.08]"
-                >
-                  Fechar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onNavigateToFile?.(selectedSymbol.file_path, selectedSymbol.line_number);
-                    setSelectedSymbol(null);
-                  }}
-                  className="rounded-md border border-violet-400/30 bg-violet-400/20 px-3 py-1.5 text-xs font-semibold text-violet-100 hover:bg-violet-400/30"
-                >
-                  Saltar para Linha no Editor
-                </button>
+              <div className="flex justify-between">
+                <span className="text-slate-400 uppercase text-[10px]">Linha:</span>
+                <span className="text-amber-300 font-semibold">{selectedSymbol.line_number}</span>
               </div>
-            </motion.div>
+              <div className="flex justify-between">
+                <span className="text-slate-400 uppercase text-[10px]">Tipo:</span>
+                <span className="text-indigo-300 font-semibold">{selectedSymbol.symbol_type}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400 uppercase text-[10px]">Fonte de Evidência:</span>
+                <span className="text-emerald-300 font-semibold">AST (Tree-sitter / Babel)</span>
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-[#080c12] border border-slate-800 p-3">
+              <div className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold mb-1">
+                Referenciado Por (Callers):
+              </div>
+              {selectedSymbol.referenced_by && selectedSymbol.referenced_by.length > 0 ? (
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {selectedSymbol.referenced_by.map((caller) => (
+                    <span key={caller} className="rounded bg-[#0f1722] px-1.5 py-0.5 text-[11px] text-sky-200 border border-slate-800">
+                      {caller}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-slate-500 text-[11px] italic">NOT AVAILABLE</span>
+              )}
+            </div>
+
+            <div className="rounded-lg bg-[#080c12] border border-slate-800 p-3">
+              <div className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold mb-1">
+                Invocações (Calls):
+              </div>
+              {selectedSymbol.calls && selectedSymbol.calls.length > 0 ? (
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {selectedSymbol.calls.map((callee) => (
+                    <span key={callee} className="rounded bg-[#0f1722] px-1.5 py-0.5 text-[11px] text-indigo-200 border border-slate-800">
+                      {callee}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-slate-500 text-[11px] italic">NOT AVAILABLE</span>
+              )}
+            </div>
           </div>
         )}
-      </AnimatePresence>
+      </Modal>
     </div>
   );
 };

@@ -570,17 +570,96 @@ def find_local_app_request(prompt: str):
     return None
 
 
+def _is_trusted_normalized_command(command: str) -> bool:
+    clean = str(command or "").strip()
+    if not clean:
+        return False
+    allowed_commands = {item["command"] for item in LOCAL_APP_TARGETS if "command" in item}
+    if clean in allowed_commands:
+        return True
+    prefix = "Start-Process explorer.exe -ArgumentList '"
+    if clean.startswith(prefix) and clean.endswith("'"):
+        inner_path = clean[len(prefix) : -1].replace("''", "'")
+        return bool(inner_path) and os.path.isdir(inner_path)
+    return False
+
+
+def normalize_local_app_request(app_request: str | dict | None) -> dict | None:
+    """Normalize string prompts, short app names, or dict specs into one canonical local-app dict."""
+    if isinstance(app_request, str):
+        raw = app_request.strip()
+        if not raw:
+            return None
+        resolved = find_local_app_request(raw)
+        if resolved is None:
+            resolved = find_local_app_request(f"abrir {raw}")
+        return dict(resolved) if isinstance(resolved, dict) else None
+
+    if isinstance(app_request, dict):
+        command = app_request.get("command")
+        path = app_request.get("path")
+        if isinstance(command, str) and _is_trusted_normalized_command(command):
+            out = dict(app_request)
+            out.setdefault("id", out.get("name") or "custom_app")
+            out.setdefault("label", out.get("name") or out["id"])
+            return out
+        if isinstance(path, str) and path.strip() and os.path.exists(path.strip()):
+            clean_path = path.strip()
+            out = dict(app_request)
+            out["path"] = clean_path
+            out.setdefault("id", out.get("name") or "local_path")
+            out.setdefault("label", out.get("name") or os.path.basename(clean_path) or clean_path)
+            return out
+        for lookup_key in ("prompt", "target", "name", "label", "id"):
+            candidate = app_request.get(lookup_key)
+            if isinstance(candidate, str) and candidate.strip():
+                resolved = normalize_local_app_request(candidate)
+                if resolved is not None:
+                    return resolved
+    return None
+
+
+async def resolve_and_open_local_application(
+    app_request: str | dict,
+    *,
+    working_directory: str,
+) -> dict:
+    """Normalize any local-app target/dict and execute it with structured verification output."""
+    normalized = normalize_local_app_request(app_request)
+    if normalized is None:
+        return {
+            "ok": False,
+            "app_id": None,
+            "label": None,
+            "details": "Aplicacao local nao reconhecida ou bloqueada por politica de seguranca.",
+        }
+    ok, details = await open_local_application(
+        normalized,
+        working_directory=working_directory,
+    )
+    return {
+        "ok": ok,
+        "app_id": normalized.get("id"),
+        "label": normalized.get("label"),
+        "path": normalized.get("path"),
+        "details": details,
+    }
+
+
 async def open_local_application(
-    app_request: dict,
+    app_request: str | dict,
     *,
     working_directory: str,
 ) -> tuple[bool, str]:
-    if "command" in app_request:
-        command = app_request["command"]
-    elif "path" in app_request:
+    normalized = normalize_local_app_request(app_request)
+    if normalized is None:
+        return False, "Aplicacao local nao reconhecida ou sem comando seguro."
+    if "command" in normalized:
+        command = normalized["command"]
+    elif "path" in normalized:
         command = (
             "Start-Process -FilePath "
-            f"{quote_powershell_single(app_request['path'])}"
+            f"{quote_powershell_single(normalized['path'])}"
         )
     else:
         return False, "Aplicacao local nao resolvida."

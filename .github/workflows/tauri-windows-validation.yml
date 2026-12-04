@@ -1,4 +1,4 @@
-name: Tauri Windows Validation (Stage 2.1)
+name: Tauri Windows Validation
 
 on:
   workflow_dispatch:
@@ -7,6 +7,8 @@ on:
       - main
       - "stage2.1/**"
       - "migration/**"
+      - "fix/**"
+      - "feat/**"
   pull_request:
     branches:
       - main
@@ -64,7 +66,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Setup Rust MSVC toolchain
         uses: dtolnay/rust-toolchain@master
@@ -130,13 +132,17 @@ jobs:
       - name: Run Python core contract, worker E2E & hardening tests
         run: |
           $ErrorActionPreference = 'Continue'
-          python -m pip install --quiet pytest pyyaml jsonschema websockets httpx python-dotenv psutil pillow numpy python-docx pymupdf pdfplumber cryptography pydantic python-pptx
-          python -m pytest -q tests/test_sqlite_hardening.py tests/test_sqlite_write_exclusivity.py tests/test_model_harness_rho_she.py tests/test_rho_migration_sandbox.py tests/test_documentation_integrity.py tests/test_transport_gateway.py tests/test_worker_stdio_rpc.py tests/test_security_hardening_phase3.py tests/test_domain_workers_phase3.py tests/test_e2e_workers_all_roles.py tests/test_protocol_contracts.py 2>&1 | ForEach-Object { if ($null -ne $_) { $_.ToString() } else { "" } } | Tee-Object -FilePath ci-logs/python-contract-tests.log
+          python -m pip install --quiet -r requirements.txt
+          python -m playwright install chromium 2>&1 | ForEach-Object { if ($null -ne $_) { $_.ToString() } else { "" } } | Tee-Object -FilePath ci-logs/playwright-install.log
+          $codePw = $LASTEXITCODE
+          python -m pytest -q tests/test_sqlite_hardening.py tests/test_sqlite_write_exclusivity.py tests/test_model_harness_rho_she.py tests/test_rho_migration_sandbox.py tests/test_documentation_integrity.py tests/test_transport_gateway.py tests/test_worker_stdio_rpc.py tests/test_security_hardening_phase3.py tests/test_domain_workers_phase3.py tests/test_e2e_workers_all_roles.py tests/test_protocol_contracts.py tests/test_workflow_ai_service.py 2>&1 | ForEach-Object { if ($null -ne $_) { $_.ToString() } else { "" } } | Tee-Object -FilePath ci-logs/python-contract-tests.log
           $code1 = $LASTEXITCODE
           python -m pytest -q tests/test_smoke.py tests/test_application_lifecycle.py tests/test_stage1_backend_integrity.py tests/test_mission_websocket_schema.py tests/test_server_websocket_characterization.py tests/test_study_agent_session_isolation.py tests/test_voice_readonly_access.py tests/test_runtime_security.py tests/test_websocket_dispatcher_contract.py 2>&1 | ForEach-Object { if ($null -ne $_) { $_.ToString() } else { "" } } | Tee-Object -FilePath ci-logs/python-contract-tests.log -Append
           $code2 = $LASTEXITCODE
-          $code = if ($code1 -ne 0) { $code1 } else { $code2 }
-          "exit_code_pass1=$code1 exit_code_pass2=$code2 exit_code=$code" | Add-Content ci-logs/python-contract-tests.log
+          python -m pytest -q tests/test_obsidian_knowledge_hardening.py tests/test_obsidian_rag_phase3a.py tests/test_web_intelligence_phase3b.py tests/test_voice_intelligence_phase4a.py tests/test_study_staged_import.py tests/test_vault_readonly_command_policy.py tests/test_gemini_live_phase1.py tests/test_phase2_action_bus_and_voice_truth.py tests/test_phase3_permissions_and_guardrails.py tests/test_phase4_gemini_tool_hub_and_workflows.py tests/test_phase6_orchestration_and_computer_agent.py tests/test_phase7_local_voice_cleanup_e2e.py tests/test_lecture_recorder.py tests/test_lecture_synthesizer.py tests/test_lecture_websocket_handler.py tests/test_study_video_pipeline.py 2>&1 | ForEach-Object { if ($null -ne $_) { $_.ToString() } else { "" } } | Tee-Object -FilePath ci-logs/python-contract-tests.log -Append
+          $code3 = $LASTEXITCODE
+          $code = if ($codePw -ne 0) { $codePw } elseif ($code1 -ne 0) { $code1 } elseif ($code2 -ne 0) { $code2 } else { $code3 }
+          "exit_code_pw=$codePw exit_code_pass1=$code1 exit_code_pass2=$code2 exit_code_pass3=$code3 exit_code=$code" | Add-Content ci-logs/python-contract-tests.log
           exit $code
 
       - name: Run cargo check (--locked --all-targets)
@@ -475,7 +481,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           Add-Content $env:GITHUB_STEP_SUMMARY "## JARVIS OS — Tauri Windows Validation"
           Add-Content $env:GITHUB_STEP_SUMMARY ""
-          foreach ($log in @("toolchain.log", "tauri-info.log", "frontend-test.log", "frontend-build.log", "python-contract-tests.log", "cargo-check.log", "cargo-test.log", "tauri-build-no-bundle.log", "tauri-binary-smoke.log")) {
+          foreach ($log in @("toolchain.log", "tauri-info.log", "frontend-test.log", "frontend-build.log", "playwright-install.log", "python-contract-tests.log", "cargo-check.log", "cargo-test.log", "tauri-build-no-bundle.log", "tauri-binary-smoke.log")) {
             $path = Join-Path "ci-logs" $log
             if (Test-Path $path) {
               $tail = Get-Content $path -Tail 20
@@ -493,3 +499,14 @@ jobs:
           name: tauri-windows-ci-logs-${{ github.run_number }}
           path: ci-logs/**
           retention-days: 14
+
+      - name: Upload Windows installers (MSI + NSIS)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-windows-installers-${{ github.run_number }}
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+          retention-days: 7
+          if-no-files-found: error

@@ -1,12 +1,23 @@
 # Autonomous runtime and test dependencies pinned from the validated local virtualenv.
+# NOTE (Phase 7 Audit): Local Voice (`voice_service.py`, `services/voice_tts.py`) was removed,
+# while audio/media/ASR deps below remain actively required by Study Engine, Lectures,
+# Video Intelligence, Obsidian RAG, and Gemini Live (`gemini_live.py`):
+# - sounddevice, webrtcvad-wheels, websockets, numpy -> Gemini Live + LectureRecorderService + ObsidianRAG
+# - faster-whisper, ctranslate2, onnxruntime, av, huggingface-hub, tokenizers, imageio-ffmpeg -> Study/Lectures/Video offline ASR & video pipeline
+# - pytest, playwright -> CI/dev test harness only (excluded from runtime-bundle.zip)
+av==16.1.0
 beautifulsoup4==4.15.0
 cryptography==50.0.0
+ctranslate2==4.9.0
+faster-whisper==1.2.1
 httpx==0.28.1
+huggingface-hub==1.33.0
 imageio-ffmpeg==0.6.0
 jsonschema==4.26.0
 lxml==6.1.3
 markdownify==1.2.3
 numpy==2.5.2
+onnxruntime==1.32.0
 pdfplumber==0.11.10
 pillow==12.3.0
 playwright==1.62.0
@@ -20,9 +31,11 @@ python-dotenv==1.2.3
 PyYAML==6.0.3
 requests==2.34.2
 sounddevice==0.5.6
+tokenizers==0.23.2
 tree-sitter==0.26.0
 tree-sitter-javascript==0.25.0
 tree-sitter-python==0.25.0
 urllib3==2.7.0
+webrtcvad-wheels==2.0.14.post1
 websockets==17.0.1
 youtube-transcript-api==1.2.4

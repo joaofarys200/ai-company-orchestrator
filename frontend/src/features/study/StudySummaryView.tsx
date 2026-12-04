@@ -23,12 +23,8 @@ import type {
   MultiDocSynthesisResult,
   EditorialStudyPlan,
   EditorialPlanStatus,
-  StudyDocumentGenerationStatus,
-  StudyDocumentGenerationResult,
-  StudyDocumentFilePayload,
 } from './types';
 import { StudyEditorialPlanView } from './StudyEditorialPlanView';
-import { StudyGeneratedDocumentView } from './StudyGeneratedDocumentView';
 
 interface StudySummaryViewProps {
   document: StudyDocument | null;
@@ -52,24 +48,6 @@ interface StudySummaryViewProps {
     plan: EditorialStudyPlan | null;
     plan_status: EditorialPlanStatus | null;
   }>;
-  onGetGeneratedDocumentStatus?: (documentId: string) => Promise<StudyDocumentGenerationStatus | null>;
-  onGenerateStudyDocument?: (
-    documentId: string,
-    options?: {
-      forceRecompute?: boolean;
-      autoGeneratePlan?: boolean;
-      designProfileId?: string;
-      exportDocx?: boolean;
-    }
-  ) => Promise<{
-    result: StudyDocumentGenerationResult | null;
-    status: StudyDocumentGenerationStatus | null;
-  }>;
-  onGetGeneratedDocumentFile?: (
-    documentId: string,
-    format?: 'pdf' | 'docx',
-    version?: number
-  ) => Promise<StudyDocumentFilePayload | null>;
   onOpenGeneratedDocument?: () => void;
   pipelineStage?: string;
 }
@@ -79,7 +57,7 @@ const UNAVAILABLE_FEATURE_LABELS: Record<string, string> = {
   causal_inference: 'relações causais e síntese cruzada',
   generative_argument_relations: 'estruturação argumentativa aprofundada',
   deep_conceptual_distinctions: 'distinções conceptuais avançadas',
-  llm_semantic_explanation: 'explicação semântica via qwen3.5:9b',
+  llm_semantic_explanation: 'explicação semântica por IA local',
 };
 
 function formatUnavailableFeatures(features: string[]): string {
@@ -261,16 +239,13 @@ export const StudySummaryView: React.FC<StudySummaryViewProps> = ({
   onSynthesizeDocuments,
   onGetEditorialPlan,
   onGenerateEditorialPlan,
-  onGetGeneratedDocumentStatus,
-  onGenerateStudyDocument,
-  onGetGeneratedDocumentFile,
   onOpenGeneratedDocument,
   pipelineStage,
 }) => {
   const [selectedMode, setSelectedMode] = useState<SummaryMode>('Study');
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'summary' | 'argument_map' | 'multi_doc' | 'editorial_plan' | 'study_document'>('summary');
+  const [activeTab, setActiveTab] = useState<'summary' | 'argument_map' | 'multi_doc' | 'editorial_plan'>('summary');
 
   const autoHydratedDocsRef = useRef<Set<string>>(new Set());
 
@@ -447,12 +422,12 @@ export const StudySummaryView: React.FC<StudySummaryViewProps> = ({
     switch (mode) {
       case 'LLM_GROUNDED':
         return {
-          label: `IA Fundamentada • ${generationTelemetry.model || 'qwen3.5:9b'}`,
+          label: 'IA Fundamentada',
           cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
         };
       case 'PARTIAL':
         return {
-          label: `Síntese Parcial • ${generationTelemetry.model || 'qwen3.5:9b'} + Extração`,
+          label: 'Síntese Parcial + Extração',
           cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
         };
       case 'EXTRACTIVE_GROUNDED':
@@ -491,9 +466,9 @@ export const StudySummaryView: React.FC<StudySummaryViewProps> = ({
   };
 
   return (
-    <div className="flex h-full flex-col bg-[#0d1217] text-gray-200 overflow-hidden">
+    <div className="flex h-full flex-col bg-[#080c12] text-slate-200 overflow-hidden">
       {/* Top Bar Navigation for Summary Area */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#a1bebf]/15 bg-[#121921] px-6 py-3 shrink-0">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-[#0b111a] px-6 py-2.5 shrink-0">
         <div className="flex items-center gap-3">
           <div className="flex h-8 w-8 items-center justify-center rounded-md bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
             <FileText className="h-4 w-4" />
@@ -562,28 +537,27 @@ export const StudySummaryView: React.FC<StudySummaryViewProps> = ({
           <button
             id="study-tab-editorial-plan"
             onClick={() => setActiveTab('editorial_plan')}
-            className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+            className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition cursor-pointer ${
               activeTab === 'editorial_plan'
-                ? 'bg-cyan-500/20 text-cyan-300 font-semibold shadow-sm'
-                : 'text-gray-400 hover:text-gray-200'
+                ? 'bg-sky-500/20 text-sky-300 font-semibold shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <BookOpen className="h-3.5 w-3.5" />
             <span>Plano Editorial</span>
           </button>
 
-          <button
-            id="study-tab-generated-document"
-            onClick={() => setActiveTab('study_document')}
-            className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
-              activeTab === 'study_document'
-                ? 'bg-cyan-500/20 text-cyan-300 font-semibold shadow-sm'
-                : 'text-gray-400 hover:text-gray-200'
-            }`}
-          >
-            <FileText className="h-3.5 w-3.5" />
-            <span>Documento de Estudo</span>
-          </button>
+          {onOpenGeneratedDocument && (
+            <button
+              type="button"
+              onClick={onOpenGeneratedDocument}
+              className="ml-1 flex items-center gap-1.5 rounded-md border border-sky-400/25 bg-sky-500/10 px-2.5 py-1 font-medium text-sky-200 hover:bg-sky-500/20 transition cursor-pointer"
+              title="Abrir separador Documento IA"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Documento IA</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -685,7 +659,7 @@ export const StudySummaryView: React.FC<StudySummaryViewProps> = ({
                     Os pontos abaixo são excertos e conceitos extraídos diretamente do documento.
                     {generationTelemetry?.failure_reason
                       ? ` Causa da indisponibilidade do modelo: ${generationTelemetry.failure_reason}.`
-                      : ' Clica em "Regenerar Resumo" para executar a síntese generativa com qwen3.5:9b.'}
+                      : ' Clica em "Regenerar Resumo" para executar a síntese generativa com IA local.'}
                   </p>
                   {unavailableFeatures.length > 0 && (
                     <p className="text-[11px] text-amber-300/85">
@@ -698,35 +672,40 @@ export const StudySummaryView: React.FC<StudySummaryViewProps> = ({
                         type="button"
                         onClick={handleForceRegenerate}
                         disabled={isGenerating}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-cyan-400/35 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 cursor-pointer disabled:opacity-50"
                       >
                         <Sparkles className="h-3 w-3" />
-                        <span>Gerar Síntese Completa (qwen3.5:9b)</span>
+                        <span>Gerar Síntese Completa</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => (onOpenGeneratedDocument ? onOpenGeneratedDocument() : setActiveTab('study_document'))}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/10 cursor-pointer"
-                    >
-                      <BookOpen className="h-3 w-3 text-cyan-300" />
-                      <span>Abrir Documento IA</span>
-                    </button>
+                    {onOpenGeneratedDocument && (
+                      <button
+                        type="button"
+                        onClick={onOpenGeneratedDocument}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#0f1722] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                      >
+                        <BookOpen className="h-3 w-3 text-sky-300" />
+                        <span>Abrir Documento IA</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
 
               {isGenerating && (
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-cyan-500/20 bg-cyan-950/20 p-4 text-xs text-cyan-200">
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-sky-500/20 bg-sky-950/20 p-4 text-xs text-sky-200">
                   <div className="flex items-center gap-3">
-                    <Loader2 className="h-4 w-4 animate-spin text-cyan-400 shrink-0" />
+                    <Loader2 className="h-4 w-4 animate-spin text-sky-400 shrink-0" />
                     <span>
                       {pipelineStage ||
-                        `A analisar o conteúdo real de "${document.title}" e a gerar síntese fundamentada com qwen3.5:9b...`}
+                        `A analisar o conteúdo real de "${document.title}" e a gerar síntese fundamentada...`}
                     </span>
                   </div>
-                  <span className="text-[10px] font-mono text-cyan-400 uppercase tracking-wider">
-                    ollama • qwen3.5:9b
+                  <span
+                    className="text-[10px] font-mono text-sky-400 uppercase tracking-wider"
+                    title={generationTelemetry.model || 'Ollama local'}
+                  >
+                    IA Local
                   </span>
                 </div>
               )}
@@ -1128,20 +1107,6 @@ export const StudySummaryView: React.FC<StudySummaryViewProps> = ({
             document={document}
             onGetEditorialPlan={onGetEditorialPlan}
             onGenerateEditorialPlan={onGenerateEditorialPlan}
-            onCancelGeneration={onCancelGeneration}
-            pipelineStage={pipelineStage}
-          />
-        )}
-
-        {/* ============================================================ */}
-        {/* TAB 5: STUDY DOCUMENT COMPOSITION (PHASE 5)                 */}
-        {/* ============================================================ */}
-        {activeTab === 'study_document' && (
-          <StudyGeneratedDocumentView
-            document={document}
-            onGetGeneratedDocumentStatus={onGetGeneratedDocumentStatus}
-            onGenerateStudyDocument={onGenerateStudyDocument}
-            onGetGeneratedDocumentFile={onGetGeneratedDocumentFile}
             onCancelGeneration={onCancelGeneration}
             pipelineStage={pipelineStage}
           />

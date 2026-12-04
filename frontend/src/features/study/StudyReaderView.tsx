@@ -2,6 +2,7 @@ import '../../polyfills';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
+import { Modal } from '../../components/Modal';
 import { ResizableHandle, usePersistedPaneSize } from '../../components/ui';
 import {
   ChevronLeft,
@@ -16,7 +17,6 @@ import {
   Send,
   Image as ImageIcon,
   Table as TableIcon,
-  Compass,
   Copy,
   Check,
   PanelRightClose,
@@ -299,10 +299,6 @@ export type PdfLifecycle = 'IDLE' | 'LOADING' | 'LOADED' | 'PAGE_RENDERING' | 'R
 // ---------------------------------------------------------------------------
 export const StudyReaderView: React.FC<StudyReaderViewProps> = ({
   document,
-  documents = [],
-  onSelectDocument,
-  onOpenGeneratedDocument,
-  onOpenSummary,
   onUpdateProgress,
   onSaveHighlight,
   onSaveNote,
@@ -974,38 +970,28 @@ export const StudyReaderView: React.FC<StudyReaderViewProps> = ({
       {/* ============================================================ */}
       {/* MAIN READER AREA (70% PDF CANVAS + TOP CONTROLS)            */}
       {/* ============================================================ */}
-      <div className="flex flex-1 flex-col overflow-hidden min-w-0 border-r border-[#a1bebf]/15">
-        {/* Compact PDF Navigation Bar */}
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#a1bebf]/15 bg-[#0f171f] px-4 py-2 shrink-0 z-20">
+      <div className="flex flex-1 flex-col overflow-hidden min-w-0 border-r border-slate-800/80">
+        {/* Compact PDF-First Control Bar */}
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0b111a] px-4 py-1.5 shrink-0 z-20">
           {/* Left: Sidebar Toggle, Document Title, Language */}
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               onClick={() => setSidebarOpen((v) => !v)}
-              className={`rounded p-1.5 transition ${
-                sidebarOpen ? 'bg-cyan-500/20 text-cyan-300' : 'text-gray-400 hover:text-white hover:bg-white/5'
+              className={`rounded p-1.5 transition cursor-pointer ${
+                sidebarOpen ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
               }`}
-              title="Alternar barra lateral"
+              title="Alternar barra lateral (Índice / Miniaturas / Figuras)"
             >
               <List className="h-4 w-4" />
             </button>
 
-            {documents.length > 1 && onSelectDocument ? (
-              <select
-                aria-label="Selecionar material no leitor"
-                data-testid="reader-document-switcher"
-                value={document.document_id}
-                onChange={(e) => onSelectDocument(e.target.value)}
-                className="max-w-[210px] sm:max-w-xs md:max-w-sm rounded-md border border-white/10 bg-[#0b1118] px-2.5 py-1 text-xs font-semibold text-white outline-none hover:border-cyan-400/40 focus:border-cyan-400/50 cursor-pointer"
-              >
-                {documents.map((docItem) => (
-                  <option key={docItem.document_id} value={docItem.document_id}>
-                    [{docItem.source_type}] {docItem.title}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="text-xs font-semibold text-white truncate max-w-[200px] sm:max-w-xs md:max-w-sm" title={document.title}>
-                {document.title}
+            <span className="text-xs font-semibold text-slate-100 truncate max-w-[200px] sm:max-w-xs md:max-w-md" title={document.title}>
+              {document.title}
+            </span>
+
+            {currentSection && (
+              <span className="hidden xl:inline-flex items-center rounded bg-[#0f1722] border border-slate-800 px-2 py-0.5 text-[11px] text-slate-400 truncate max-w-[220px]" title={currentSection.title}>
+                {currentSection.title}
               </span>
             )}
 
@@ -1017,18 +1003,18 @@ export const StudyReaderView: React.FC<StudyReaderViewProps> = ({
           </div>
 
           {/* Center: Page Navigation Controls */}
-          <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-black/40 px-2 py-1">
+          <div className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#080c12] px-2 py-0.5">
             <button
               onClick={() => scrollToPage(currentPage - 1)}
               disabled={currentPage <= 1}
-              className="p-1 text-gray-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none transition"
+              className="p-1 text-slate-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none transition cursor-pointer"
               title="Página anterior"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
 
             <div className="flex items-center gap-1 text-xs">
-              <span className="text-gray-400">Pág.</span>
+              <span className="text-slate-400">Pág.</span>
               <input
                 type="number"
                 min={1}
@@ -1038,121 +1024,71 @@ export const StudyReaderView: React.FC<StudyReaderViewProps> = ({
                   const val = parseInt(e.target.value, 10);
                   if (!isNaN(val)) scrollToPage(val);
                 }}
-                className="w-10 rounded border border-white/15 bg-black/60 px-1 py-0.5 text-center text-xs text-white focus:border-cyan-400 focus:outline-none"
+                className="w-10 rounded border border-slate-700 bg-[#0f1722] px-1 py-0.5 text-center text-xs text-white focus:border-sky-400 focus:outline-none"
               />
-              <span className="text-gray-400">/ {numPages}</span>
+              <span className="text-slate-400">/ {numPages}</span>
             </div>
 
             <button
               onClick={() => scrollToPage(currentPage + 1)}
               disabled={currentPage >= numPages}
-              className="p-1 text-gray-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none transition"
+              className="p-1 text-slate-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none transition cursor-pointer"
               title="Página seguinte"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
 
-          {/* Right: Zoom & Layout Controls */}
+          {/* Right: Zoom & Study Context Panel Controls */}
           <div className="flex items-center gap-2">
-            <div className="flex items-center rounded-lg border border-white/10 bg-black/40 px-1 py-0.5">
+            <div className="flex items-center rounded-lg border border-slate-800 bg-[#080c12] px-1 py-0.5">
               <button
                 onClick={() => setZoomPercent((z) => Math.max(50, z - 15))}
-                className="p-1 text-gray-400 hover:text-white transition"
+                className="p-1 text-slate-400 hover:text-white transition cursor-pointer"
                 title="Diminuir Zoom"
               >
                 <ZoomOut className="h-3.5 w-3.5" />
               </button>
-              <span className="w-12 text-center font-mono text-[11px] text-gray-300">
+              <span className="w-11 text-center font-mono text-[11px] text-slate-300">
                 {zoomPercent}%
               </span>
               <button
                 onClick={() => setZoomPercent((z) => Math.min(200, z + 15))}
-                className="p-1 text-gray-400 hover:text-white transition"
+                className="p-1 text-slate-400 hover:text-white transition cursor-pointer"
                 title="Aumentar Zoom"
               >
                 <ZoomIn className="h-3.5 w-3.5" />
               </button>
               <button
                 onClick={() => setZoomPercent(100)}
-                className="ml-1 rounded px-1.5 py-0.5 text-[10px] text-gray-400 hover:bg-white/10 hover:text-white transition"
+                className="ml-0.5 rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-white transition cursor-pointer"
                 title="Repor Zoom 100%"
               >
                 100%
               </button>
             </div>
 
-            {/* Toggle Assistant Panel Button */}
+            {/* Toggle Study Context Panel (Assistência, Figuras, Notas) */}
             <button
               id="study-toggle-assistant-btn"
               onClick={() => setAssistantPanelOpen((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
                 assistantPanelOpen
-                  ? 'border-cyan-500/30 bg-cyan-500/15 text-cyan-300 shadow-sm'
-                  : 'border-white/10 bg-black/40 text-gray-400 hover:text-white'
+                  ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
+                  : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:text-white'
               }`}
-              title="Alternar Painel Assistente Jarvis"
+              title="Alternar Painel de Apoio ao PDF (Explicações, Figuras e Notas)"
             >
-              <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
-              <span className="hidden sm:inline">Assistente</span>
+              <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Notas & Apoio</span>
               {assistantPanelOpen ? (
                 <PanelRightClose className="h-3.5 w-3.5 opacity-70" />
               ) : (
                 <PanelRightOpen className="h-3.5 w-3.5 opacity-70" />
               )}
             </button>
-            {onOpenGeneratedDocument && (
-              <button
-                type="button"
-                onClick={onOpenGeneratedDocument}
-                className="hidden md:inline-flex items-center gap-1 rounded-lg border border-cyan-500/25 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
-                title="Abrir Documento de Estudo IA (Fase 5)"
-              >
-                <BookOpen className="h-3 w-3" />
-                <span>Documento IA</span>
-              </button>
-            )}
-            {onOpenSummary && (
-              <button
-                type="button"
-                onClick={onOpenSummary}
-                className="hidden md:inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer"
-                title="Abrir Síntese e Resumo"
-              >
-                <FileText className="h-3 w-3" />
-                <span>Síntese</span>
-              </button>
-            )}
           </div>
         </header>
-
-        {/* Section Navigation Strip */}
-        {document.sections && document.sections.length > 0 && (
-          <nav
-            aria-label="Navegação de secções do artigo"
-            className="flex items-center gap-2 overflow-x-auto border-b border-[#a1bebf]/10 bg-[#0b1016] px-4 py-1.5 scrollbar-none shrink-0 z-10"
-          >
-            <span className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider shrink-0 flex items-center gap-1">
-              <Compass className="h-3 w-3 text-cyan-400" /> Secções:
-            </span>
-            {document.sections.map((sec) => {
-              const isCurrent = currentSection?.section_id === sec.section_id;
-              return (
-                <button
-                  key={sec.section_id}
-                  onClick={() => scrollToSection(sec)}
-                  className={`px-2.5 py-0.5 rounded text-xs whitespace-nowrap transition font-medium ${
-                    isCurrent
-                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 shadow-sm'
-                      : 'text-gray-400 hover:text-gray-200 hover:bg-white/5 border border-transparent'
-                  }`}
-                >
-                  {sec.title}
-                </button>
-              );
-            })}
-          </nav>
-        )}
 
         {/* Reader Body: Sidebar + PDF Pages Viewport */}
         <div className="flex flex-1 overflow-hidden relative min-h-0">
@@ -1396,7 +1332,7 @@ export const StudyReaderView: React.FC<StudyReaderViewProps> = ({
           {Boolean(floatingToolbar) && (
             <div
               id="study-selection-toolbar"
-              className="fixed z-50 flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-[#0f1722]/95 px-2 py-1.5 shadow-2xl backdrop-blur-md animate-in fade-in zoom-in-95 pointer-events-auto"
+              className="fixed z-50 flex items-center gap-1 rounded-lg border border-cyan-500/45 bg-[#0f1722] px-2 py-1.5 shadow-2xl animate-in fade-in zoom-in-95 pointer-events-auto"
               style={{
                 top: `${floatingToolbar!.y}px`,
                 left: `${floatingToolbar!.x}px`,
@@ -1862,49 +1798,50 @@ export const StudyReaderView: React.FC<StudyReaderViewProps> = ({
       {/* ============================================================ */}
       {/* NOTE DIALOG MODAL                                            */}
       {/* ============================================================ */}
-      {noteDialogOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md rounded-xl border border-white/15 bg-[#101720] p-5 shadow-2xl space-y-4">
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <MessageSquarePlus className="h-4 w-4 text-cyan-400" />
-              <span>Adicionar Anotação de Estudo</span>
-            </h3>
-
-            {Boolean(noteDialogText) && (
-              <div className="rounded bg-black/40 p-2.5 text-xs text-gray-400 italic border border-white/5 line-clamp-3">
-                "{noteDialogText}"
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-medium text-gray-300 mb-1">A sua anotação:</label>
-              <textarea
-                value={noteInputContent}
-                onChange={(e) => setNoteInputContent(e.target.value)}
-                placeholder="Escreve aqui o teu apontamento ou questão sobre esta passagem..."
-                rows={4}
-                className="w-full rounded-md border border-white/15 bg-black/60 p-2.5 text-xs text-white placeholder-gray-500 focus:border-cyan-400 focus:outline-none"
-              />
+      <Modal
+        isOpen={noteDialogOpen}
+        onClose={() => setNoteDialogOpen(false)}
+        title="Adicionar Anotação de Estudo"
+        size="md"
+        footer={(
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setNoteDialogOpen(false)}
+              className="rounded-md border border-slate-700 bg-[#0f1722] px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveNoteSubmit}
+              disabled={!noteInputContent.trim()}
+              className="rounded-md bg-sky-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-40 cursor-pointer"
+            >
+              Guardar Anotação
+            </button>
+          </div>
+        )}
+      >
+        <div className="space-y-4">
+          {Boolean(noteDialogText) && (
+            <div className="rounded bg-[#080c12] p-2.5 text-xs text-slate-400 italic border border-slate-800 line-clamp-3">
+              "{noteDialogText}"
             </div>
+          )}
 
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setNoteDialogOpen(false)}
-                className="rounded-md border border-white/10 px-3 py-1.5 text-xs text-gray-400 hover:text-white"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={handleSaveNoteSubmit}
-                disabled={!noteInputContent.trim()}
-                className="rounded-md bg-cyan-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-40"
-              >
-                Guardar Anotação
-              </button>
-            </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">A sua anotação:</label>
+            <textarea
+              value={noteInputContent}
+              onChange={(e) => setNoteInputContent(e.target.value)}
+              placeholder="Escreve aqui o teu apontamento ou questão sobre esta passagem..."
+              rows={4}
+              className="w-full rounded-md border border-slate-800 bg-[#080c12] p-2.5 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
+            />
           </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 };

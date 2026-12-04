@@ -544,12 +544,23 @@ async fn handle_approve(
             }
             if matches!(
                 status.as_str(),
+                "EXECUTED" | "CONSUMED"
+            ) {
+                return Ok(vec![json!({
+                    "type": "permission_request_approved",
+                    "request_id": request_id,
+                    "request": normalize_disk_request_for_frontend(&req),
+                    "success": false,
+                    "error": "Permission grant has already been consumed/executed and cannot be reused.",
+                })]);
+            }
+            if matches!(
+                status.as_str(),
                 "APPROVED"
                     | "AVAILABLE"
                     | "ADMIN_PRIVILEGE_REQUIRED"
                     | "INSTALLATION_REQUIRED"
                     | "EXECUTION_READY"
-                    | "EXECUTED"
             ) {
                 return Ok(vec![json!({
                     "type": "permission_request_approved",

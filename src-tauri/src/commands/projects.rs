@@ -6,6 +6,7 @@ use tauri::State;
 
 use crate::commands::media::RuntimeServices;
 use crate::error::AppError;
+use crate::knowledge::vault::ensure_path_outside_configured_vault;
 use crate::permissions::path_jail::resolve_confined_path;
 use crate::storage::atomic_fs::{atomic_write_string, read_bounded_bytes};
 
@@ -102,6 +103,8 @@ pub fn write_confined_project_file_impl(
     let root = resolve_target_root(project_root, root_subpath)?;
     let target = Path::new(relative_path);
     ensure_not_protected_target(target)?;
+    let resolved_target = resolve_confined_path(&root, target)?;
+    ensure_path_outside_configured_vault(project_root, &resolved_target, "confined_write_file")?;
 
     if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
         let existing_bytes = read_bounded_bytes(&root, target, MAX_PROJECT_FILE_READ_BYTES)?;

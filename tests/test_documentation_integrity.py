@@ -64,6 +64,7 @@ def test_json_schemas_exist_and_are_valid_draft07():
         "economic-mission.schema.json",
         "evidence.schema.json",
         "document-provenance.schema.json",
+        "project-architecture-snapshot.schema.json",
     ]
 
     for name in expected_schemas:
@@ -176,9 +177,11 @@ def test_tauri_bundle_includes_python_runtime_manifest_and_workers():
         "database.py",
         "gemini_live.py",
         "sandbox.py",
-        "voice_service.py",
         "websocket_schema.py",
         "workspace_policy.py",
     }
-    assert required_root_files.issubset(set(manifest.get("app_root_modules", [])))
+    root_modules = set(manifest.get("app_root_modules", []))
+    assert required_root_files.issubset(root_modules)
+    assert "voice_service.py" not in root_modules
+    assert "server.py" not in root_modules
 
