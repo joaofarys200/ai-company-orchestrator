@@ -1200,6 +1200,63 @@ class ChatMissionBridge:
             return self.study_coordinator
         return None
 
+    @staticmethod
+    def resolve_active_tool_budget_mode(
+        resolved: ResolvedChatRequest | None = None,
+        context: Mapping[str, Any] | None = None,
+        prompt: str = "",
+    ) -> str:
+        """Resolve the focused local 9B Tool Budget domain (`code` | `screen` | `study` | `workflow`)."""
+        from services.gemini_tool_hub import normalize_tool_budget_mode
+
+        if isinstance(context, Mapping):
+            for key in ("active_domain", "domain", "mode", "workspace_domain"):
+                cand = normalize_tool_budget_mode(str(context.get(key) or ""))
+                if cand:
+                    return cand
+            if context.get("has_active_study_context") or context.get("study_context"):
+                return "study"
+
+        if resolved is not None:
+            if resolved.intent == ChatIntentType.STUDY_OPERATION:
+                return "study"
+            if resolved.intent == ChatIntentType.LOCAL_ACTION:
+                return "screen"
+            if resolved.intent in {
+                ChatIntentType.PROJECT_QUERY,
+                ChatIntentType.PROJECT_INSPECTION,
+                ChatIntentType.ROOT_CAUSE_DIAGNOSIS,
+                ChatIntentType.FILE_READ,
+                ChatIntentType.FILE_DELIVERY,
+            }:
+                return "code"
+
+        lowered = (prompt or (resolved.raw_prompt if resolved else "") or "").lower()
+        if any(tok in lowered for tok in ("workflow", "automação", "automacao", "gatilho", "trigger", "dag")):
+            return "workflow"
+        if any(tok in lowered for tok in ("ecrã", "ecra", "clica", "clicar", "janela", "screenshot", "alvo #", "target_id", "browser")):
+            return "screen"
+        if any(tok in lowered for tok in ("estudo", "flashcard", "cornell", "pdf", "resumo", "quiz", "capítulo", "capitulo")):
+            return "study"
+        return "code"
+
+    @staticmethod
+    def get_focused_tools_for_mode(
+        mode: str,
+        *,
+        include_mutations: bool = True,
+        max_tools: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Return only the 4-6 Ollama tool schemas relevant to the active workspace mode."""
+        from services.gemini_tool_hub import GeminiToolHub
+
+        hub = GeminiToolHub()
+        return hub.get_ollama_tool_schemas(
+            mode=mode,
+            include_mutations=include_mutations,
+            max_tools=max_tools,
+        )
+
     async def broadcast_chat(
         self,
         sender: str,

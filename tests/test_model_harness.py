@@ -212,7 +212,7 @@ class ProviderAndRouterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured["request"].temperature, 0.0)
         self.assertEqual(
             captured["request"].max_output_tokens,
-            16_384,
+            4_096,
         )
 
     def test_registry_rejects_duplicate_provider(self):

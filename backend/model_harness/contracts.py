@@ -152,6 +152,7 @@ class ModelRequest:
     temperature: float | None = None
     max_context_tokens: int | None = None
     max_output_tokens: int | None = None
+    images: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
     model_preferences: ModelPreferences = field(default_factory=ModelPreferences)
     execution_constraints: ExecutionConstraints = field(
@@ -170,6 +171,13 @@ class ModelRequest:
             raise ValueError("request_id e obrigatorio.")
         if self.temperature is not None and not 0 <= self.temperature <= 2:
             raise ValueError("temperature deve estar entre 0 e 2.")
+        if isinstance(self.images, list):
+            object.__setattr__(self, "images", tuple(self.images))
+        elif not isinstance(self.images, tuple):
+            raise TypeError("images deve ser uma sequencia de strings base64.")
+        for item in self.images:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError("Cada entrada em images deve ser uma string base64 nao vazia.")
         for name, value in (
             ("max_context_tokens", self.max_context_tokens),
             ("max_output_tokens", self.max_output_tokens),
@@ -204,6 +212,11 @@ class ModelRequest:
             "models": list(self.model_preferences.models),
             "mode": self.model_preferences.mode,
         }
+        if self.images:
+            payload["images_sha256"] = [
+                hashlib.sha256(img.encode("utf-8")).hexdigest()
+                for img in self.images
+            ]
         encoded = json.dumps(
             payload,
             ensure_ascii=False,

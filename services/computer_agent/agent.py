@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -23,8 +24,50 @@ from services.computer_agent.context import (
 )
 from services.computer_agent.perception import (
     ContinuousPerceptionLoop,
+    build_numbered_targets,
     compute_frame_delta,
+    encode_bounded_preview_data_url,
+    render_set_of_mark_image,
 )
+
+COMPUTER_NEXT_ACTION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["action", "target_id", "text", "postconditions", "reason"],
+    "additionalProperties": False,
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": [
+                "click",
+                "double_click",
+                "right_click",
+                "type",
+                "hotkey",
+                "navigate",
+                "invoke_control",
+                "scroll",
+                "wait_for_change",
+                "done",
+                "unavailable",
+            ],
+        },
+        "target_id": {"type": ["integer", "null"], "minimum": 1, "maximum": 40},
+        "text": {"type": ["string", "null"]},
+        "url": {"type": ["string", "null"]},
+        "keys": {"type": ["string", "null"]},
+        "postconditions": {
+            "type": "object",
+            "properties": {
+                "expected_window_title_contains": {"type": ["string", "null"]},
+                "expected_url_contains": {"type": ["string", "null"]},
+                "expected_element_present": {"type": ["string", "null"]},
+                "expected_text_present": {"type": ["string", "null"]},
+                "expected_visual_change": {"type": "boolean"},
+            },
+        },
+        "reason": {"type": "string", "minLength": 1},
+    },
+}
 
 
 @dataclass(slots=True)
@@ -117,6 +160,7 @@ class ComputerAgent:
         self._on_context_update = on_context_update
         self._preferred_surface = preferred_surface
         self._last_url: str | None = None
+        self._last_image_bytes: bytes = b""
         self._consumed_grants: dict[str, str] = {}
         self._lock = asyncio.Lock()
         self.perception_loop = ContinuousPerceptionLoop(
@@ -171,15 +215,19 @@ class ComputerAgent:
                 self._preferred_surface = "browser_dom"
             prev_sha = self.context.observed.frame_sha256
             prev_dhash = self.context.observed.frame_dhash
+            raw_bytes = bytes(raw.get("image_bytes") or b"")
+            self._last_image_bytes = raw_bytes
+            dom_elements = list(raw.get("dom_elements") or [])
+            cap_ok = bool(raw.get("capture_available", False))
             obs = ObservedEnvironmentState(
                 surface=str(raw.get("surface") or "browser_dom"),
                 capture_method=str(raw.get("capture_method") or "playwright_dom"),
-                capture_available=bool(raw.get("capture_available", False)),
+                capture_available=cap_ok,
                 input_available=bool(raw.get("input_available", False)),
                 active_window_title=str(raw.get("active_window_title") or ""),
                 browser_url=str(raw.get("browser_url") or ""),
                 browser_title=str(raw.get("browser_title") or ""),
-                dom_elements=list(raw.get("dom_elements") or []),
+                dom_elements=dom_elements,
                 dom_text_excerpt=str(raw.get("dom_text_excerpt") or ""),
                 screen_size=dict(raw.get("screen_size") or {"width": 0, "height": 0}),
                 frame_sha256=raw.get("frame_sha256"),
@@ -187,6 +235,12 @@ class ComputerAgent:
                 frame_delta_score=compute_frame_delta(
                     prev_sha, prev_dhash, raw.get("frame_sha256"), raw.get("frame_dhash")
                 ),
+                screenshot_data_url=(
+                    raw.get("screenshot_data_url") or encode_bounded_preview_data_url(raw_bytes)
+                    if cap_ok and (raw_bytes or raw.get("screenshot_data_url"))
+                    else None
+                ),
+                numbered_targets=build_numbered_targets([], dom_elements),
                 unavailable_reason=raw.get("unavailable_reason"),
             )
             import time
@@ -220,6 +274,8 @@ class ComputerAgent:
                 self._preferred_surface = surf
             try:
                 await self.perception_loop.capture_once()
+                if self.perception_loop.last_raw_image_bytes:
+                    self._last_image_bytes = self.perception_loop.last_raw_image_bytes
             finally:
                 keep_browser_pin = (
                     surf == "browser_dom"
@@ -378,11 +434,236 @@ class ComputerAgent:
         self._consumed_grants[permission_request_id] = sig
         return True, permission_request_id, None, "Autorizado via grant aprovado."
 
+    def resolve_target_id(self, target_id: int) -> dict[str, Any] | None:
+        """Deterministically resolve a Set-of-Mark `target_id` (1..N) into backend coordinates/selectors."""
+        if isinstance(target_id, bool) or not isinstance(target_id, int) or target_id < 1:
+            return None
+        targets = list(self.context.observed.numbered_targets or [])
+        if not targets:
+            targets = build_numbered_targets(
+                self.context.observed.ui_elements,
+                self.context.observed.dom_elements,
+            )
+            self.context.observed.numbered_targets = targets
+
+        entry = next((t for t in targets if int(t.get("target_id") or 0) == target_id), None)
+        if entry is None:
+            return None
+
+        resolved: dict[str, Any] = {
+            "target_id": target_id,
+            "label": str(entry.get("label") or f"Alvo {target_id}"),
+            "role": str(entry.get("role") or "Control"),
+            "source": str(entry.get("source") or ""),
+        }
+        bounds = entry.get("bounds")
+        center = entry.get("center")
+        if isinstance(center, dict) and "x" in center and "y" in center:
+            resolved["x"] = int(center["x"])
+            resolved["y"] = int(center["y"])
+        elif isinstance(bounds, dict) and int(bounds.get("width", 0)) > 0 and int(bounds.get("height", 0)) > 0:
+            resolved["x"] = int(bounds["x"]) + int(bounds["width"]) // 2
+            resolved["y"] = int(bounds["y"]) + int(bounds["height"]) // 2
+
+        source = str(entry.get("source") or "").lower()
+        selector = str(entry.get("selector") or "").strip()
+        automation_id = str(entry.get("automation_id") or "").strip()
+        control_name = str(entry.get("control_name") or entry.get("label") or "").strip()
+
+        if source == "dom" and selector:
+            resolved["method"] = "browser_dom"
+            resolved["selector"] = selector
+            resolved["target"] = selector
+        elif source == "uia" and (automation_id or control_name):
+            resolved["method"] = "windows_uia"
+            if automation_id:
+                resolved["automation_id"] = automation_id
+            if control_name:
+                resolved["control_name"] = control_name
+            resolved["target"] = automation_id or control_name
+        elif "x" in resolved and "y" in resolved:
+            resolved["method"] = "desktop_win32"
+            resolved["target"] = f"target#{target_id} ({resolved['x']},{resolved['y']})"
+        else:
+            return None
+        return resolved
+
+    async def plan_next_action(
+        self,
+        goal: str,
+        *,
+        model_service: Any | None = None,
+        model_harness: Any | None = None,
+        include_som_image: bool = True,
+        refresh_perception: bool = False,
+        surface: str = "auto",
+        url: str | None = None,
+    ) -> dict[str, Any]:
+        """Ask qwen3.5:9b (strict JSON Schema + optional Set-of-Mark image) for the next action.
+
+        Fail-closed: NEVER executes the planned action directly; callers MUST route any
+        resulting mutation through `ComputerAgent.interact()` / `PermissionGateway`.
+        """
+        clean_goal = str(goal or "").strip()
+        if not clean_goal:
+            return {
+                "ok": False,
+                "status": "INVALID_GOAL",
+                "error": "O objetivo da ação de ecrã é obrigatório.",
+                "requires_permission": True,
+            }
+
+        if refresh_perception or self.context.observed.last_observed_at <= 0:
+            await self.perceive(surface=surface, url=url)
+
+        obs = self.context.observed
+        targets = list(obs.numbered_targets or [])
+        if not targets:
+            targets = build_numbered_targets(obs.ui_elements, obs.dom_elements)
+            obs.numbered_targets = targets
+
+        compact_lines = [str(t.get("compact_line") or f'[{t.get("target_id")}] {t.get("label")}') for t in targets[:36]]
+        targets_block = "\n".join(compact_lines) if compact_lines else "(nenhum alvo estruturado detetado)"
+
+        images_b64: list[str] = []
+        used_som_image = False
+        raw_img = self._last_image_bytes or self.perception_loop.last_raw_image_bytes
+        if include_som_image and obs.capture_available and raw_img:
+            try:
+                som_bytes = render_set_of_mark_image(raw_img, targets)
+                images_b64.append(base64.b64encode(som_bytes).decode("ascii"))
+                used_som_image = True
+            except Exception:
+                used_som_image = False
+
+        system_prompt = (
+            "És o planeador visual do Computer Agent do JARVIS OS. "
+            "Responde EXCLUSIVAMENTE em JSON válido conforme o schema. "
+            "Escolhe sempre `target_id` (inteiro da lista numerada [1..N]) em vez de inventar coordenadas. "
+            "Se a captura ou alvos forem insuficientes para agir em segurança, devolve action='unavailable'. "
+            "Nunca assumes execução concluída — propões apenas o próximo passo atómico com postconditions."
+        )
+        user_prompt = (
+            f"Objetivo: {clean_goal}\n"
+            f"Superfície: {obs.surface} | Captura ativa: {obs.capture_available}\n"
+            f"Janela ativa: {obs.active_window_title or '(desconhecida)'}\n"
+            f"URL browser: {obs.browser_url or '(nenhuma)'}\n"
+            f"Resolução: {obs.screen_size.get('width', 0)}x{obs.screen_size.get('height', 0)}\n"
+            f"Alvos interativos numerados:\n{targets_block}\n"
+            "Devolve o próximo passo atómico em JSON."
+        )
+
+        from backend.model_harness import (
+            ExecutionConstraints,
+            ExpectedOutput,
+            ModelRequest,
+            ModelResponseStatus,
+            OutputFormat,
+        )
+
+        structured: dict[str, Any] | None = None
+        if model_service is not None:
+            resp = await model_service.execute_local(
+                operation="computer_plan_next_action",
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                images=images_b64 or None,
+                output_format=OutputFormat.JSON_SCHEMA,
+                output_schema=COMPUTER_NEXT_ACTION_SCHEMA,
+                temperature=0.0,
+                max_output_tokens=512,
+                timeout_seconds=45.0,
+                thinking=False,
+            )
+            if isinstance(resp.structured_output, dict):
+                structured = dict(resp.structured_output)
+            elif resp.raw_text:
+                structured = json.loads(resp.raw_text)
+        else:
+            harness = model_harness
+            if harness is None:
+                from backend.model_harness.runtime import get_model_harness
+
+                harness = get_model_harness()
+            req = ModelRequest(
+                task_profile="STRUCTURED_EXTRACTION",
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                images=tuple(images_b64),
+                expected_output=ExpectedOutput(
+                    format=OutputFormat.JSON_SCHEMA,
+                    schema=COMPUTER_NEXT_ACTION_SCHEMA,
+                ),
+                temperature=0.0,
+                max_context_tokens=8_192,
+                max_output_tokens=512,
+                metadata={
+                    "operation": "computer_plan_next_action",
+                    "skip_harness_rules": True,
+                },
+                execution_constraints=ExecutionConstraints(
+                    max_attempts=1,
+                    timeout_seconds=45.0,
+                    streaming=False,
+                    thinking=False,
+                ),
+            )
+            resp = await harness.execute(req)
+            if resp.status != ModelResponseStatus.SUCCEEDED:
+                return {
+                    "ok": False,
+                    "status": resp.status.value,
+                    "error": "; ".join(i.message for i in resp.validation.issues) or "Falha ao planear ação de ecrã.",
+                    "used_som_image": used_som_image,
+                    "targets_count": len(targets),
+                    "requires_permission": True,
+                }
+            structured = dict(resp.structured_output) if isinstance(resp.structured_output, dict) else json.loads(resp.raw_text)
+
+        if not isinstance(structured, dict):
+            return {
+                "ok": False,
+                "status": "INVALID_PLAN",
+                "error": "Modelo não devolveu plano JSON estruturado.",
+                "used_som_image": used_som_image,
+                "targets_count": len(targets),
+                "requires_permission": True,
+            }
+
+        planned_action = str(structured.get("action") or "unavailable").strip().lower()
+        planned_tid = structured.get("target_id")
+        resolved_target = None
+        if planned_tid is not None:
+            resolved_target = self.resolve_target_id(int(planned_tid))
+            if resolved_target is None and planned_action in self.MUTATING_OPS:
+                return {
+                    "ok": False,
+                    "status": "INVALID_TARGET_ID",
+                    "error": f"target_id `{planned_tid}` não existe nos {len(targets)} alvos observados.",
+                    "plan": structured,
+                    "used_som_image": used_som_image,
+                    "targets_count": len(targets),
+                    "requires_permission": True,
+                }
+
+        return {
+            "ok": planned_action not in {"unavailable"},
+            "status": "PLANNED" if planned_action not in {"done", "unavailable"} else planned_action.upper(),
+            "goal": clean_goal,
+            "plan": structured,
+            "resolved_target": resolved_target,
+            "executed": False,
+            "requires_permission": planned_action in self.MUTATING_OPS,
+            "used_som_image": used_som_image,
+            "targets_count": len(targets),
+        }
+
     async def interact(
         self,
         *,
         operation: str,
         params: dict[str, Any] | None = None,
+        target_id: int | None = None,
         preconditions: dict[str, Any] | None = None,
         postconditions: dict[str, Any] | None = None,
         method: str = "auto",
@@ -394,6 +675,48 @@ class ComputerAgent:
         async with self._lock:
             op = str(operation or "").strip().lower()
             action_params = dict(params or {})
+
+            # Deterministic Set-of-Mark target_id resolution (prevents blind coordinate guessing by 9B models).
+            raw_tid = target_id if target_id is not None else action_params.get("target_id")
+            effective_method = method
+            if raw_tid is not None:
+                if isinstance(raw_tid, bool) or not isinstance(raw_tid, int):
+                    return ComputerActionExecutionResult(
+                        ok=False,
+                        status="REJECTED",
+                        operation=op,
+                        method=str(method or "auto"),
+                        target=f"target_id:{raw_tid}",
+                        error_code="INVALID_TARGET_ID",
+                        message=f"target_id inválido: `{raw_tid}` (esperado inteiro >= 1).",
+                    )
+                resolved_target = self.resolve_target_id(raw_tid)
+                if resolved_target is None:
+                    return ComputerActionExecutionResult(
+                        ok=False,
+                        status="REJECTED",
+                        operation=op,
+                        method=str(method or "auto"),
+                        target=f"target_id:{raw_tid}",
+                        error_code="INVALID_TARGET_ID",
+                        message=f"Alvo numerado `#{raw_tid}` não encontrado no contexto observado atual.",
+                    )
+                action_params["target_id"] = raw_tid
+                if resolved_target.get("selector") and not action_params.get("selector"):
+                    action_params["selector"] = resolved_target["selector"]
+                if resolved_target.get("automation_id") and not action_params.get("automation_id"):
+                    action_params["automation_id"] = resolved_target["automation_id"]
+                if resolved_target.get("control_name") and not action_params.get("control_name"):
+                    action_params["control_name"] = resolved_target["control_name"]
+                if "x" in resolved_target and "x" not in action_params:
+                    action_params["x"] = resolved_target["x"]
+                if "y" in resolved_target and "y" not in action_params:
+                    action_params["y"] = resolved_target["y"]
+                if not action_params.get("target"):
+                    action_params["target"] = resolved_target.get("target") or resolved_target.get("label")
+                if str(effective_method or "auto").strip().lower() == "auto" and resolved_target.get("method"):
+                    effective_method = str(resolved_target["method"])
+
             target_desc = str(
                 action_params.get("selector")
                 or action_params.get("automation_id")
@@ -402,7 +725,7 @@ class ComputerAgent:
                 or action_params.get("target")
                 or (f"({action_params.get('x')},{action_params.get('y')})" if "x" in action_params else op)
             )
-            chosen_method = self._select_interaction_method(op, action_params, method)
+            chosen_method = self._select_interaction_method(op, action_params, effective_method)
 
             if op in self.READ_ONLY_OPS:
                 if op == "wait_for_change":

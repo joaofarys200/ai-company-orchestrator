@@ -10,6 +10,7 @@ from backend.model_harness.providers.ollama import (
     OllamaOutputLimitError,
     OllamaProviderResponseError,
     OllamaStructuredOutputUnsupportedError,
+    prepare_ollama_image,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "OllamaOutputLimitError",
     "OllamaProviderResponseError",
     "OllamaStructuredOutputUnsupportedError",
+    "prepare_ollama_image",
 ]

@@ -114,6 +114,22 @@ export const ComputerAgentView: React.FC = () => {
   const screenHeight = observed?.screen_size?.height || 1080;
 
   const targets = useMemo<NormalizedTarget[]>(() => {
+    const numbered = Array.isArray(observed?.numbered_targets) ? observed.numbered_targets : [];
+    if (numbered.length > 0) {
+      return numbered.slice(0, 40).map((el, idx) => {
+        const tid = typeof el.target_id === 'number' && el.target_id > 0 ? el.target_id : idx + 1;
+        const label = String(el.label || el.name || el.selector || `Alvo ${tid}`).trim();
+        const role = String(el.role || el.control_type || 'controlo').trim();
+        const identifier = String(el.automation_id || el.selector || '').trim();
+        return {
+          index: tid,
+          label,
+          role,
+          identifier,
+          bounds: extractTargetBounds(el as unknown as Record<string, unknown>, screenWidth, screenHeight),
+        };
+      });
+    }
     const rawList: Record<string, unknown>[] = [
       ...(Array.isArray(observed?.ui_elements) ? observed.ui_elements : []),
       ...(Array.isArray(observed?.dom_elements) ? observed.dom_elements : []),
@@ -132,7 +148,7 @@ export const ComputerAgentView: React.FC = () => {
         bounds: extractTargetBounds(el, screenWidth, screenHeight),
       };
     });
-  }, [observed?.dom_elements, observed?.ui_elements, screenHeight, screenWidth]);
+  }, [observed?.dom_elements, observed?.numbered_targets, observed?.ui_elements, screenHeight, screenWidth]);
 
   const observedRecord = observed as (Record<string, unknown> | null);
   const previewImageSrc =

@@ -74,6 +74,8 @@ class ObservedEnvironmentState:
     frame_sha256: str | None = None
     frame_dhash: str | None = None
     frame_delta_score: float = 0.0
+    screenshot_data_url: str | None = None
+    numbered_targets: list[dict[str, Any]] = field(default_factory=list)
     last_observed_at: float = 0.0
     last_observed_iso: str = ""
     stale: bool = True
@@ -99,6 +101,8 @@ class ObservedEnvironmentState:
             "frame_sha256": self.frame_sha256,
             "frame_dhash": self.frame_dhash,
             "frame_delta_score": round(float(self.frame_delta_score), 4),
+            "screenshot_data_url": self.screenshot_data_url if self.capture_available else None,
+            "numbered_targets": list(self.numbered_targets[:40]),
             "last_observed_at": self.last_observed_at,
             "last_observed_iso": self.last_observed_iso,
             "stale": self.stale,
@@ -237,7 +241,11 @@ class ComputerEnvironmentContext:
     def _recompute_inference(self) -> None:
         obs = self.observed
         limitations: list[str] = []
-        targets = len(obs.dom_elements) + len(obs.ui_elements)
+        targets = (
+            len(obs.numbered_targets)
+            if obs.numbered_targets
+            else len(obs.dom_elements) + len(obs.ui_elements)
+        )
 
         if not obs.capture_available:
             limitations.append(

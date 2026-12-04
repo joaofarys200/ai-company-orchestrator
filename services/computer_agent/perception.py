@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timezone
 import hashlib
 import inspect
@@ -71,6 +72,242 @@ def compute_frame_delta(
     return 1.0
 
 
+DEFAULT_PREVIEW_MAX_WIDTH = 1024
+DEFAULT_PREVIEW_MAX_BYTES = 180_000
+
+
+def encode_bounded_preview_data_url(
+    image_bytes: bytes,
+    *,
+    max_width: int = DEFAULT_PREVIEW_MAX_WIDTH,
+    max_bytes: int = DEFAULT_PREVIEW_MAX_BYTES,
+    quality: int = 72,
+) -> str | None:
+    """Compress raw screenshot bytes into a bounded `data:image/jpeg;base64,...` preview."""
+    if not image_bytes:
+        return None
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as src_img:
+            img = src_img.convert("RGB")
+    except Exception:
+        return None
+
+    limit_w = max(128, int(max_width))
+    limit_b = max(16_384, int(max_bytes))
+    w, h = img.size
+    if w > limit_w or h > limit_w:
+        scale = min(limit_w / max(w, 1), limit_w / max(h, 1))
+        img = img.resize(
+            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+            Image.Resampling.LANCZOS,
+        )
+
+    working = img
+    encoded = b""
+    for _round in range(4):
+        for q in (max(35, min(90, int(quality))), 58, 44):
+            buf = io.BytesIO()
+            working.save(buf, format="JPEG", quality=q, optimize=True)
+            encoded = buf.getvalue()
+            if len(encoded) <= limit_b:
+                return f"data:image/jpeg;base64,{base64.b64encode(encoded).decode('ascii')}"
+        cw, ch = working.size
+        if cw <= 240 or ch <= 240:
+            break
+        working = working.resize(
+            (max(1, int(cw * 0.75)), max(1, int(ch * 0.75))),
+            Image.Resampling.LANCZOS,
+        )
+
+    if not encoded or len(encoded) > limit_b * 2:
+        return None
+    return f"data:image/jpeg;base64,{base64.b64encode(encoded).decode('ascii')}"
+
+
+def normalize_target_bounds(el: dict[str, Any]) -> dict[str, int] | None:
+    """Extract normalized `{x, y, width, height}` pixel bounds from a UIA or DOM element."""
+    if not isinstance(el, dict):
+        return None
+    raw = el.get("bounds") or el.get("rect") or el.get("bbox") or el.get("bounding_rect")
+    src = raw if isinstance(raw, dict) else el
+    try:
+        x = int(round(float(src.get("x", src.get("left", 0)))))
+        y = int(round(float(src.get("y", src.get("top", 0)))))
+        w = int(round(float(src.get("width", src.get("w", 0)))))
+        h = int(round(float(src.get("height", src.get("h", 0)))))
+    except (TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    return {"x": max(0, x), "y": max(0, y), "width": w, "height": h}
+
+
+def _short_role(raw_role: str) -> str:
+    clean = str(raw_role or "").strip()
+    if "." in clean:
+        clean = clean.rsplit(".", 1)[-1]
+    mapping = {
+        "a": "Link",
+        "button": "Button",
+        "input": "Input",
+        "textarea": "Input",
+        "select": "Select",
+        "edit": "Input",
+        "hyperlink": "Link",
+    }
+    return mapping.get(clean.lower(), clean or "Control")
+
+
+def build_numbered_targets(
+    ui_elements: list[dict[str, Any]] | None,
+    dom_elements: list[dict[str, Any]] | None,
+    *,
+    max_targets: int = 36,
+) -> list[dict[str, Any]]:
+    """Build a deterministic 1-based Set-of-Mark target catalog for UI pins & 9B planning."""
+    targets: list[dict[str, Any]] = []
+    cap = max(1, min(int(max_targets), 40))
+
+    sources: list[tuple[str, list[dict[str, Any]]]] = [
+        ("uia", list(ui_elements or [])),
+        ("dom", list(dom_elements or [])),
+    ]
+    for source, items in sources:
+        for raw in items:
+            if len(targets) >= cap:
+                break
+            if not isinstance(raw, dict):
+                continue
+            label = str(
+                raw.get("name")
+                or raw.get("label")
+                or raw.get("text")
+                or raw.get("title")
+                or raw.get("aria_label")
+                or raw.get("selector")
+                or raw.get("automation_id")
+                or ""
+            ).strip()
+            role = _short_role(
+                str(raw.get("control_type") or raw.get("role") or raw.get("tag") or "Control")
+            )
+            selector = str(raw.get("selector") or "").strip()
+            automation_id = str(raw.get("automation_id") or "").strip()
+            control_name = str(raw.get("name") or raw.get("control_name") or "").strip()
+            bounds = normalize_target_bounds(raw)
+            if not label and not selector and not automation_id and bounds is None:
+                continue
+
+            tid = len(targets) + 1
+            if not label:
+                label = selector or automation_id or f"Alvo {tid}"
+            compact_label = label[:72]
+            center = (
+                {
+                    "x": int(bounds["x"] + bounds["width"] // 2),
+                    "y": int(bounds["y"] + bounds["height"] // 2),
+                }
+                if bounds is not None
+                else None
+            )
+            entry: dict[str, Any] = {
+                "target_id": tid,
+                "label": compact_label,
+                "name": compact_label,
+                "role": role,
+                "control_type": role,
+                "source": source,
+                "selector": selector,
+                "automation_id": automation_id,
+                "control_name": control_name or compact_label,
+                "bounds": bounds,
+                "center": center,
+                "compact_line": f'[{tid}] {role} "{compact_label}"',
+            }
+            targets.append(entry)
+    return targets
+
+
+def render_set_of_mark_image(
+    image_bytes: bytes,
+    numbered_targets: list[dict[str, Any]],
+    *,
+    max_width: int = DEFAULT_PREVIEW_MAX_WIDTH,
+    max_bytes: int = 220_000,
+    quality: int = 78,
+) -> bytes:
+    """Draw numbered Set-of-Mark boxes `[1]`, `[2]`, `[3]` on a copy of the screenshot."""
+    if not image_bytes:
+        raise ValueError("image_bytes vazio para renderizacao Set-of-Mark.")
+    from PIL import Image, ImageDraw
+
+    with Image.open(io.BytesIO(image_bytes)) as src_img:
+        orig_w, orig_h = src_img.size
+        img = src_img.convert("RGB")
+
+    scale = 1.0
+    limit_w = max(128, int(max_width))
+    if orig_w > limit_w or orig_h > limit_w:
+        scale = min(limit_w / max(orig_w, 1), limit_w / max(orig_h, 1))
+        img = img.resize(
+            (max(1, int(round(orig_w * scale))), max(1, int(round(orig_h * scale)))),
+            Image.Resampling.LANCZOS,
+        )
+
+    draw = ImageDraw.Draw(img)
+    cw, ch = img.size
+    box_color = (226, 168, 120)  # Warm copper consistent with JARVIS UI
+    tag_bg = (226, 168, 120)
+    tag_fg = (12, 13, 16)
+
+    for target in numbered_targets:
+        if not isinstance(target, dict):
+            continue
+        bounds = target.get("bounds")
+        tid = target.get("target_id")
+        if not isinstance(bounds, dict) or tid is None:
+            continue
+        x1 = max(0, min(cw - 2, int(round(float(bounds.get("x", 0)) * scale))))
+        y1 = max(0, min(ch - 2, int(round(float(bounds.get("y", 0)) * scale))))
+        w = max(4, int(round(float(bounds.get("width", 0)) * scale)))
+        h = max(4, int(round(float(bounds.get("height", 0)) * scale)))
+        x2 = min(cw - 1, x1 + w)
+        y2 = min(ch - 1, y1 + h)
+
+        draw.rectangle([x1, y1, x2, y2], outline=box_color, width=2)
+        tag_text = f"[{int(tid)}]"
+        tag_w = max(22, len(tag_text) * 7 + 8)
+        tag_h = 16
+        ty1 = max(0, y1 - tag_h) if y1 >= tag_h else y1
+        tx2 = min(cw - 1, x1 + tag_w)
+        ty2 = min(ch - 1, ty1 + tag_h)
+        draw.rectangle([x1, ty1, tx2, ty2], fill=tag_bg)
+        draw.text((x1 + 3, ty1 + 2), tag_text, fill=tag_fg)
+
+    limit_b = max(16_384, int(max_bytes))
+    working = img
+    encoded = b""
+    for _round in range(3):
+        for q in (max(40, min(92, int(quality))), 62, 48):
+            buf = io.BytesIO()
+            working.save(buf, format="JPEG", quality=q, optimize=True)
+            encoded = buf.getvalue()
+            if len(encoded) <= limit_b:
+                return encoded
+        rw, rh = working.size
+        if rw <= 320 or rh <= 320:
+            break
+        working = working.resize(
+            (max(1, int(rw * 0.8)), max(1, int(rh * 0.8))),
+            Image.Resampling.LANCZOS,
+        )
+    return encoded
+
+
 class ContinuousPerceptionLoop:
     """Bounded continuous perception loop updating ComputerEnvironmentContext."""
 
@@ -104,6 +341,7 @@ class ContinuousPerceptionLoop:
         self._consecutive_failures = 0
         self._unchanged_streak = 0
         self._iterations = 0
+        self.last_raw_image_bytes: bytes = b""
 
     @classmethod
     def _clamp_interval(cls, interval_ms: int) -> int:
@@ -197,14 +435,34 @@ class ContinuousPerceptionLoop:
                         observation_errors=list(raw_probe.get("observation_errors") or []),
                     )
                     if raw_bytes:
+                        self.last_raw_image_bytes = raw_bytes
                         sha, dhash, w, h = compute_frame_hashes(raw_bytes)
                         observed.frame_sha256 = sha or observed.frame_sha256
                         observed.frame_dhash = dhash or observed.frame_dhash
                         if w > 0 and h > 0:
                             observed.screen_size = {"width": w, "height": h}
                         observed.capture_available = observed.capture_available or bool(sha)
+                        if observed.capture_available:
+                            observed.screenshot_data_url = (
+                                raw_probe.get("screenshot_data_url")
+                                or encode_bounded_preview_data_url(raw_bytes)
+                            )
+                    else:
+                        self.last_raw_image_bytes = b""
+                        if observed.capture_available and raw_probe.get("screenshot_data_url"):
+                            observed.screenshot_data_url = str(raw_probe["screenshot_data_url"])
+                    observed.numbered_targets = (
+                        list(raw_probe["numbered_targets"])
+                        if isinstance(raw_probe.get("numbered_targets"), list)
+                        else build_numbered_targets(observed.ui_elements, observed.dom_elements)
+                    )
                 else:
                     raise TypeError(f"Probe devolveu tipo inesperado: {type(raw_probe).__name__}")
+
+                if isinstance(raw_probe, ObservedEnvironmentState) and not observed.numbered_targets:
+                    observed.numbered_targets = build_numbered_targets(
+                        observed.ui_elements, observed.dom_elements
+                    )
 
                 observed.last_observed_at = now_mono
                 observed.last_observed_iso = now_iso

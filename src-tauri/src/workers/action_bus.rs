@@ -636,6 +636,7 @@ fn validate_computer_interact(params: &Value) -> Result<(), String> {
             "params",
             "preconditions",
             "postconditions",
+            "target_id",
             "selector",
             "automation_id",
             "control_name",
@@ -682,6 +683,16 @@ fn validate_computer_interact(params: &Value) -> Result<(), String> {
     let _ = check_optional_object(obj, "params")?;
     let _ = check_optional_object(obj, "preconditions")?;
     let _ = check_optional_object(obj, "postconditions")?;
+    if let Some(tid) = obj.get("target_id") {
+        if !tid.is_null() {
+            let Some(n) = tid.as_u64() else {
+                return Err("'target_id' tem de ser um inteiro positivo".to_string());
+            };
+            if n == 0 || n > 40 {
+                return Err("'target_id' tem de estar entre 1 e 40".to_string());
+            }
+        }
+    }
     let _ = check_optional_non_empty_str(obj, "selector", 512)?;
     let _ = check_optional_non_empty_str(obj, "automation_id", 256)?;
     let _ = check_optional_non_empty_str(obj, "control_name", 256)?;
@@ -4963,6 +4974,15 @@ for raw in sys.stdin:
             .expect("returns rejected envelope");
         assert_eq!(missing_grant["state"], "REJECTED");
         assert_eq!(missing_grant["error"]["code"], "PERMISSION_REQUIRED");
+    }
+
+    #[test]
+    fn passo2_validate_computer_interact_accepts_bounded_target_id() {
+        assert!(validate_computer_interact(&json!({ "operation": "click", "target_id": 1 })).is_ok());
+        assert!(validate_computer_interact(&json!({ "operation": "type", "target_id": 40, "text": "ola" })).is_ok());
+        assert!(validate_computer_interact(&json!({ "operation": "click", "target_id": 0 })).is_err());
+        assert!(validate_computer_interact(&json!({ "operation": "click", "target_id": 41 })).is_err());
+        assert!(validate_computer_interact(&json!({ "operation": "click", "target_id": "1" })).is_err());
     }
 
     #[tokio::test]

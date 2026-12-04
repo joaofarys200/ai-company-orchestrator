@@ -138,6 +138,7 @@ class ModelExecutionService:
         system_prompt: str,
         user_prompt: str,
         conversation_messages: list[dict] | None = None,
+        images: list[str] | tuple[str, ...] | None = None,
         output_format: OutputFormat = OutputFormat.TEXT,
         output_schema: Mapping[str, Any] | None = None,
         temperature: float = 0.0,
@@ -202,6 +203,7 @@ class ModelExecutionService:
             temperature=temperature,
             max_context_tokens=effective_num_ctx,
             max_output_tokens=max_output_tokens,
+            images=tuple(images or ()),
             metadata=request_metadata,
             model_preferences=ModelPreferences(
                 providers=(provider,),
@@ -242,6 +244,7 @@ class ModelExecutionService:
         system_prompt: str,
         user_prompt: str,
         conversation_messages: list[dict] | None = None,
+        images: list[str] | tuple[str, ...] | None = None,
         output_format: OutputFormat = OutputFormat.TEXT,
         output_schema: Mapping[str, Any] | None = None,
         temperature: float = 0.0,
@@ -258,6 +261,8 @@ class ModelExecutionService:
         event_callback: Callable[[str, Mapping[str, Any], str], None] | None = None,
     ) -> ModelResponse:
         optional_kwargs: dict[str, Any] = {}
+        if images:
+            optional_kwargs["images"] = tuple(images)
         if output_schema is not None:
             optional_kwargs["output_schema"] = output_schema
         if streaming is not None:

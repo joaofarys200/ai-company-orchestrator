@@ -1957,6 +1957,7 @@ class DomainWorkerRuntime:
 
         interaction_params = dict(params.get("params") or {})
         for flat_key in (
+            "target_id",
             "selector",
             "automation_id",
             "control_name",

@@ -16,14 +16,22 @@ from services.computer_agent.backends import (
     classify_computer_action_risk,
     detect_dangerous_computer_input,
 )
-from services.computer_agent.perception import ContinuousPerceptionLoop, compute_frame_hashes
+from services.computer_agent.perception import (
+    ContinuousPerceptionLoop,
+    build_numbered_targets,
+    compute_frame_hashes,
+    encode_bounded_preview_data_url,
+    render_set_of_mark_image,
+)
 from services.computer_agent.agent import (
+    COMPUTER_NEXT_ACTION_SCHEMA,
     ComputerActionExecutionResult,
     ComputerAgent,
 )
 
 __all__ = [
     "BackendCapabilities",
+    "COMPUTER_NEXT_ACTION_SCHEMA",
     "ComputerActionExecutionResult",
     "ComputerActionRecord",
     "ComputerAgent",
@@ -36,7 +44,10 @@ __all__ = [
     "ObservedEnvironmentState",
     "PlaywrightDomBackend",
     "WindowsUiaBackend",
+    "build_numbered_targets",
     "classify_computer_action_risk",
     "compute_frame_hashes",
     "detect_dangerous_computer_input",
+    "encode_bounded_preview_data_url",
+    "render_set_of_mark_image",
 ]

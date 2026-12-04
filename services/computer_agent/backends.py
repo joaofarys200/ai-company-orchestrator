@@ -294,12 +294,6 @@ class DesktopWin32Backend:
         return {"ok": True, "typed_length": len(text)}
 
     async def execute(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
-        if not self.is_backend_available():
-            return {
-                "ok": False,
-                "error": "BROWSER_BACKEND_UNAVAILABLE",
-                "fallback_surfaces": ["windows_uia", "desktop_win32"],
-            }
         op = str(operation or "").strip().lower()
         if op in {"click", "double_click", "right_click"}:
             x = int(params.get("x") or 0)
@@ -469,12 +463,6 @@ if ($null -ne $val -and $val -ne "") {
         )
 
     async def execute(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
-        if not self.is_backend_available():
-            return {
-                "ok": False,
-                "error": "BROWSER_BACKEND_UNAVAILABLE",
-                "fallback_surfaces": ["windows_uia", "desktop_win32"],
-            }
         op = str(operation or "").strip().lower()
         if op not in {"invoke_control", "type", "click"}:
             return {"ok": False, "error": f"UNSUPPORTED_UIA_OP: {op}"}

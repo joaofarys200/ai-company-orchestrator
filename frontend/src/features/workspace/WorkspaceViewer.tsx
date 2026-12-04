@@ -1699,8 +1699,32 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
 
                         {codingSession ? (
                           <div className="space-y-3 pt-2 border-t hairline">
-                            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#636366]">
-                              Diffs Propostos ({codingSession.proposed_changes.length})
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#636366]">
+                                Diffs Propostos ({codingSession.proposed_changes.length})
+                              </div>
+                              {codingSession.patch_metrics && (
+                                <div className="flex items-center gap-1.5 text-[10.5px] font-mono">
+                                  {typeof codingSession.patch_metrics.lines_added === 'number' && (
+                                    <span className="text-[#6ee7b7]">+{codingSession.patch_metrics.lines_added}</span>
+                                  )}
+                                  {typeof codingSession.patch_metrics.lines_removed === 'number' && (
+                                    <span className="text-[#ffb3ae]">-{codingSession.patch_metrics.lines_removed}</span>
+                                  )}
+                                  {typeof codingSession.patch_metrics.context_tokens_estimated === 'number' &&
+                                    codingSession.patch_metrics.context_tokens_estimated > 0 && (
+                                      <span className="text-[#8e8e93]" title="Tokens de contexto AST enviados ao modelo local">
+                                        · ~{codingSession.patch_metrics.context_tokens_estimated} tok
+                                      </span>
+                                    )}
+                                  {typeof codingSession.patch_metrics.validation_total === 'number' &&
+                                    codingSession.patch_metrics.validation_total > 0 && (
+                                      <span className="text-[#93c5fd]" title="Validações executadas">
+                                        · {codingSession.patch_metrics.validation_passed ?? 0}/{codingSession.patch_metrics.validation_total}
+                                      </span>
+                                    )}
+                                </div>
+                              )}
                             </div>
                             {codingSession.proposed_changes.slice(0, 4).map((change) => (
                               <div
