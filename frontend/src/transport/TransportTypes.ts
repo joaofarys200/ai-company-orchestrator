@@ -46,6 +46,17 @@ export interface TauriPingResult {
   timestamp_ms?: number;
 }
 
+export interface WorkerHealthSnapshot {
+  role: 'ai' | 'study' | 'mission' | 'voice' | 'echo';
+  running: boolean;
+  pid: number | null;
+  capabilities: string[];
+  rss_memory_mb: number;
+  active_tasks: number;
+  health: string;
+  restart_count: number;
+}
+
 export interface TauriLoopbackConfig {
   base_url: string;
   token: string;
@@ -214,6 +225,7 @@ export interface TransportSystemCapabilities {
   onFileDrop?: (handler: (paths: string[]) => void) => () => void;
   getLastDroppedPaths?: () => string[];
   pingNative?: () => Promise<TauriPingResult | null>;
+  getWorkerHealth?: () => Promise<WorkerHealthSnapshot[] | null>;
   getPreviewBaseUrl?: () => string | null;
   cancelRequest?: (requestId: string, reason?: string) => Promise<boolean>;
 }

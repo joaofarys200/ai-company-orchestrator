@@ -26,6 +26,7 @@ import {
   type TransportStatusSnapshot,
   type TransportStreamHandle,
   type TransportSystemCapabilities,
+  type WorkerHealthSnapshot,
 } from './TransportTypes.ts';
 
 export type TauriDragDropEventPayload =
@@ -411,6 +412,14 @@ export class TauriTransportAdapter implements JarvisTransport {
       pingNative: async () => {
         try {
           return await this.apis.invoke<TauriPingResult>('system_ping');
+        } catch {
+          return null;
+        }
+      },
+      getWorkerHealth: async () => {
+        try {
+          const rows = await this.apis.invoke<WorkerHealthSnapshot[]>('get_worker_health');
+          return Array.isArray(rows) ? rows : null;
         } catch {
           return null;
         }

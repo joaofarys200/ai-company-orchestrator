@@ -12,6 +12,8 @@ import {
   useOptionalTransport,
   type JarvisTransport,
   type ResponseDecision,
+  type TauriPingResult,
+  type WorkerHealthSnapshot,
 } from '../transport';
 import {
   normalizeServerMessage,
@@ -496,6 +498,12 @@ interface WebSocketContextType {
   actionSyncMetrics: SyncMetrics;
   orchestrationRuns: OrchestrationRunData[];
   computerContext: ComputerEnvironmentContextData | null;
+  runtimeWorkerHealth: WorkerHealthSnapshot[] | null;
+  runtimePing: TauriPingResult | null;
+  runtimeDiagnosticsUpdatedAt: number | null;
+  runtimeDiagnosticsError: string | null;
+  isRefreshingRuntimeDiagnostics: boolean;
+  refreshRuntimeDiagnostics: () => Promise<void>;
   cancelActionOperation: (operationId: string, reason?: string) => Promise<{ ok: boolean; error?: string }>;
   syncActionOperations: () => void;
   refreshComputerContext: (surface?: 'auto' | 'browser_dom' | 'windows_uia' | 'desktop_win32', url?: string, continuous?: boolean) => void;
@@ -524,6 +532,11 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isConnected, setIsConnected] = useState(false);
   const [systemStatus, setSystemStatus] = useState<SystemStatus>('OFFLINE');
   const operationSyncState = useOperationSyncStore();
+  const [runtimeWorkerHealth, setRuntimeWorkerHealth] = useState<WorkerHealthSnapshot[] | null>(null);
+  const [runtimePing, setRuntimePing] = useState<TauriPingResult | null>(null);
+  const [runtimeDiagnosticsUpdatedAt, setRuntimeDiagnosticsUpdatedAt] = useState<number | null>(null);
+  const [runtimeDiagnosticsError, setRuntimeDiagnosticsError] = useState<string | null>(null);
+  const [isRefreshingRuntimeDiagnostics, setIsRefreshingRuntimeDiagnostics] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState('offline');
   const [voiceMode, setVoiceModeState] = useState<VoiceCaptureMode>(() => {
     try {
@@ -1056,7 +1069,7 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const handleServerMessage = useCallback((msg: any) => {
     if (!msg || !msg.type) return;
 
-    // Deduplicate identical append/event messages arriving within 1.5s via dual transport (Electron IPC + WebSocket).
+    // Deduplicate identical append/event messages arriving within 1.5s across dual transports (Tauri IPC + WebSocket).
     // Never deduplicate idempotent state-hydration snapshots (project_context, coding_session, mission_list, etc.).
     const DEDUP_EVENT_TYPES = new Set([
       'system',
@@ -4651,6 +4664,32 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     sendClientMessage({ type: 'action_get_operations' });
   }, [sendClientMessage]);
 
+  const refreshRuntimeDiagnostics = useCallback(async () => {
+    setIsRefreshingRuntimeDiagnostics(true);
+    setRuntimeDiagnosticsError(null);
+    try {
+      const [pingResult, workerRows] = await Promise.all([
+        transport.system.pingNative ? transport.system.pingNative() : Promise.resolve(null),
+        transport.system.getWorkerHealth ? transport.system.getWorkerHealth() : Promise.resolve(null),
+      ]);
+      setRuntimePing(pingResult);
+      setRuntimeWorkerHealth(workerRows);
+      setRuntimeDiagnosticsUpdatedAt(Date.now());
+      if (transport.system.isReady()) {
+        transport.send({ type: 'action_get_operations' });
+      }
+      if (!transport.system.isNativeDesktop() && !workerRows) {
+        setRuntimeDiagnosticsError('Telemetria nativa de workers indisponível fora do runtime Tauri IPC.');
+      } else if (workerRows === null) {
+        setRuntimeDiagnosticsError('Comando get_worker_health indisponível ou sem resposta do Core Rust.');
+      }
+    } catch (err) {
+      setRuntimeDiagnosticsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsRefreshingRuntimeDiagnostics(false);
+    }
+  }, [transport]);
+
   const refreshComputerContext = useCallback((
     surface: 'auto' | 'browser_dom' | 'windows_uia' | 'desktop_win32' = 'auto',
     url?: string,
@@ -4920,6 +4959,12 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         actionSyncMetrics: operationSyncState.metrics,
         orchestrationRuns: operationSyncState.orchestrationRuns,
         computerContext: operationSyncState.computerContext,
+        runtimeWorkerHealth,
+        runtimePing,
+        runtimeDiagnosticsUpdatedAt,
+        runtimeDiagnosticsError,
+        isRefreshingRuntimeDiagnostics,
+        refreshRuntimeDiagnostics,
         cancelActionOperation,
         syncActionOperations,
         refreshComputerContext,
