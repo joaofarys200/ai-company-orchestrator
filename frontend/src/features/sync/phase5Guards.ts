@@ -218,3 +218,43 @@ export function validateMissionIntentSubmission(params: {
   }
   return { valid: true };
 }
+
+export interface WorkflowPreviewGuidance {
+  hasErrors: boolean;
+  hasWarnings: boolean;
+  errorSummary: string;
+  warningSummary: string;
+  dagTopologyHint: string | null;
+  vaultReadOnlyHint: string | null;
+}
+
+export function summarizeWorkflowPreviewValidation(validation: {
+  valid: boolean;
+  errors: Array<{ code: string; message: string; severity?: string; node_key?: string | null }>;
+  warnings?: Array<{ code: string; message: string; severity?: string; node_key?: string | null }>;
+}): WorkflowPreviewGuidance {
+  const errors = validation.errors ?? [];
+  const warnings = validation.warnings ?? [];
+  const hasDagTopologyIssue = errors.some(
+    (e) =>
+      e.code === 'DAG_CYCLE_DETECTED' ||
+      e.code === 'EDGE_INTO_TRIGGER' ||
+      e.code === 'SELF_LOOP',
+  );
+  const hasVaultReadOnlyIssue =
+    errors.some((e) => e.code === 'OBSIDIAN_VAULT_READ_ONLY') ||
+    warnings.some((w) => w.code === 'OBSIDIAN_VAULT_READ_ONLY');
+
+  return {
+    hasErrors: !validation.valid || errors.length > 0,
+    hasWarnings: warnings.length > 0,
+    errorSummary: errors.map((e) => e.message).join('; '),
+    warningSummary: warnings.map((w) => w.message).join('; '),
+    dagTopologyHint: hasDagTopologyIssue
+      ? 'Os workflows são grafos DAG acíclicos: não ligues setas para nós Trigger nem cries ciclos. Para repetições, usa passos sequenciais finitos ou `retry_max`.'
+      : null,
+    vaultReadOnlyHint: hasVaultReadOnlyIssue
+      ? 'O Vault externo do Obsidian está em modo só de leitura (`VAULT_READ_ONLY`). Usa apenas `search`/`read` no Obsidian e grava notas/relatórios com `integration.filesystem` (`write`) ou `output.report`.'
+      : null,
+  };
+}

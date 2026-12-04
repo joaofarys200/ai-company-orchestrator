@@ -1,8 +1,11 @@
 //! DAG structural & semantic validator, layered auto-layout, and structural diff generator.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 
 use serde_json::Value;
+
+use crate::knowledge::vault::{ensure_vault_writable_for_project, VAULT_READ_ONLY_CODE};
 
 use crate::workflows::cron::validate_cron_expr;
 use crate::workflows::registry::NodeRegistry;
@@ -18,9 +21,27 @@ pub fn validate_definition(
     registry: &NodeRegistry,
     custom_contracts: &[NodeTypeContract],
 ) -> ValidationReport {
+    validate_definition_with_project(def, registry, custom_contracts, None)
+}
+
+/// Validates a workflow definition with optional workspace context (e.g. external read-only Vault preflight).
+pub fn validate_definition_with_project(
+    def: &WorkflowDefinition,
+    registry: &NodeRegistry,
+    custom_contracts: &[NodeTypeContract],
+    project_root: Option<&Path>,
+) -> ValidationReport {
     let contracts = registry.merged_contracts(custom_contracts);
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
+    let obsidian_read_only = project_root
+        .map(|root| {
+            matches!(
+                ensure_vault_writable_for_project(root, "workflow_validation"),
+                Err(ref err) if err.code == VAULT_READ_ONLY_CODE
+            )
+        })
+        .unwrap_or(false);
 
     if def.nodes.is_empty() {
         errors.push(issue(
@@ -84,6 +105,24 @@ pub fn validate_definition(
                 trigger_keys.push(key.to_string());
             }
             validate_node_params(node, contract, &mut errors, &mut warnings);
+            if obsidian_read_only && node.node_type == "integration.obsidian" {
+                let op = node
+                    .config
+                    .get("operation")
+                    .and_then(Value::as_str)
+                    .unwrap_or("search");
+                if matches!(op, "create_note" | "append") {
+                    warnings.push(issue(
+                        ValidationSeverity::Warning,
+                        "OBSIDIAN_VAULT_READ_ONLY",
+                        Some(key),
+                        format!(
+                            "O Vault externo do Obsidian está associado em modo só de leitura (`VAULT_READ_ONLY`): `{}` com operação `{op}` falhará em execução. Altera para `search`/`read` ou escreve na sandbox via `integration.filesystem` (`write`).",
+                            node.label
+                        ),
+                    ));
+                }
+            }
         } else {
             errors.push(issue(
                 ValidationSeverity::Error,
@@ -223,12 +262,13 @@ pub fn validate_definition(
     }
 
     if topo.len() < nodes_by_key.len() {
-        let mut cyc: Vec<String> = remaining_deg
+        let mut remaining_candidates: Vec<String> = remaining_deg
             .iter()
             .filter(|(_, d)| **d > 0)
             .map(|(k, _)| k.clone())
             .collect();
-        cyc.sort();
+        remaining_candidates.sort();
+        let cyc = find_cycle_member_nodes(&remaining_candidates, &adj);
         errors.push(issue(
             ValidationSeverity::Error,
             "DAG_CYCLE_DETECTED",
@@ -736,6 +776,27 @@ pub fn compute_workflow_diff(
     registry: &NodeRegistry,
     custom_contracts: &[NodeTypeContract],
 ) -> WorkflowDiffPreview {
+    compute_workflow_diff_with_project(
+        before,
+        after,
+        change_summary,
+        rationale,
+        registry,
+        custom_contracts,
+        None,
+    )
+}
+
+/// Computes an explicit structural diff and validates the proposed definition with workspace context.
+pub fn compute_workflow_diff_with_project(
+    before: &WorkflowDefinition,
+    after: &WorkflowDefinition,
+    change_summary: String,
+    rationale: String,
+    registry: &NodeRegistry,
+    custom_contracts: &[NodeTypeContract],
+    project_root: Option<&Path>,
+) -> WorkflowDiffPreview {
     let before_nodes: HashMap<&str, &WorkflowNodeDef> = before
         .nodes
         .iter()
@@ -834,7 +895,8 @@ pub fn compute_workflow_diff(
         }
     }
 
-    let validation = validate_definition(after, registry, custom_contracts);
+    let validation =
+        validate_definition_with_project(after, registry, custom_contracts, project_root);
 
     WorkflowDiffPreview {
         change_summary,
@@ -848,6 +910,110 @@ pub fn compute_workflow_diff(
         condition_changes,
         proposed_definition: after.clone(),
         validation,
+    }
+}
+
+fn find_cycle_member_nodes(
+    remaining_candidates: &[String],
+    adj: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut cand_sorted = remaining_candidates.to_vec();
+    cand_sorted.sort();
+    let cand_set: HashSet<&str> = cand_sorted.iter().map(|s| s.as_str()).collect();
+    let idx_of: HashMap<&str, usize> = cand_sorted
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), i))
+        .collect();
+    let n = cand_sorted.len();
+    let neighbors: Vec<Vec<usize>> = cand_sorted
+        .iter()
+        .map(|k| {
+            let mut next: Vec<usize> = adj
+                .get(k)
+                .into_iter()
+                .flat_map(|v| v.iter())
+                .filter_map(|dst| {
+                    if cand_set.contains(dst.as_str()) {
+                        idx_of.get(dst.as_str()).copied()
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            next.sort_unstable();
+            next.dedup();
+            next
+        })
+        .collect();
+
+    let mut next_index = 0usize;
+    let mut indices: Vec<Option<usize>> = vec![None; n];
+    let mut lowlink: Vec<usize> = vec![0; n];
+    let mut on_stack: Vec<bool> = vec![false; n];
+    let mut scc_stack: Vec<usize> = Vec::with_capacity(n);
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut in_cycle: Vec<bool> = vec![false; n];
+
+    for start in 0..n {
+        if indices[start].is_some() {
+            continue;
+        }
+        indices[start] = Some(next_index);
+        lowlink[start] = next_index;
+        next_index += 1;
+        scc_stack.push(start);
+        on_stack[start] = true;
+        call_stack.push((start, 0));
+
+        while let Some((v, ni)) = call_stack.last_mut() {
+            let v_node = *v;
+            if *ni < neighbors[v_node].len() {
+                let w = neighbors[v_node][*ni];
+                *ni += 1;
+                if indices[w].is_none() {
+                    indices[w] = Some(next_index);
+                    lowlink[w] = next_index;
+                    next_index += 1;
+                    scc_stack.push(w);
+                    on_stack[w] = true;
+                    call_stack.push((w, 0));
+                } else if on_stack[w] {
+                    lowlink[v_node] = lowlink[v_node].min(indices[w].unwrap());
+                }
+            } else {
+                call_stack.pop();
+                if let Some(&(parent, _)) = call_stack.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[v_node]);
+                }
+                if lowlink[v_node] == indices[v_node].unwrap() {
+                    let mut scc = Vec::new();
+                    while let Some(w) = scc_stack.pop() {
+                        on_stack[w] = false;
+                        scc.push(w);
+                        if w == v_node {
+                            break;
+                        }
+                    }
+                    if scc.len() >= 2 {
+                        for m in scc {
+                            in_cycle[m] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let result: Vec<String> = in_cycle
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, flag)| if flag { Some(cand_sorted[i].clone()) } else { None })
+        .collect();
+    if result.is_empty() {
+        cand_sorted
+    } else {
+        result
     }
 }
 
@@ -1049,5 +1215,230 @@ mod tests {
             let ok_rep = validate_definition(&def, &reg, &[]);
             assert!(ok_rep.valid, "Expected legitimate {ok_tmpl:?} to validate: {ok_rep:?}");
         }
+    }
+
+    #[test]
+    fn validator_reports_exact_cycle_nodes_excluding_downstream_and_warns_obsidian_readonly() {
+        let reg = NodeRegistry::new();
+        let cycle_with_tail = WorkflowDefinition {
+            nodes: vec![
+                WorkflowNodeDef {
+                    node_key: "m1".into(),
+                    node_type: "trigger.manual".into(),
+                    category: "trigger".into(),
+                    label: "Start".into(),
+                    description: "".into(),
+                    config: json!({}),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                    timeout_secs: None,
+                    retry_max: 0,
+                    retry_backoff_ms: 0,
+                },
+                WorkflowNodeDef {
+                    node_key: "r1".into(),
+                    node_type: "agent.quinn".into(),
+                    category: "ai_agent".into(),
+                    label: "Run".into(),
+                    description: "".into(),
+                    config: json!({"prompt": "Run checks"}),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                    timeout_secs: None,
+                    retry_max: 0,
+                    retry_backoff_ms: 0,
+                },
+                WorkflowNodeDef {
+                    node_key: "d1".into(),
+                    node_type: "logic.if_else".into(),
+                    category: "logic".into(),
+                    label: "Has Failures?".into(),
+                    description: "".into(),
+                    config: json!({"path": "steps.r1.output.failed", "operator": "eq", "value": true}),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                    timeout_secs: None,
+                    retry_max: 0,
+                    retry_backoff_ms: 0,
+                },
+                WorkflowNodeDef {
+                    node_key: "a1".into(),
+                    node_type: "agent.devon".into(),
+                    category: "ai_agent".into(),
+                    label: "Analyze".into(),
+                    description: "".into(),
+                    config: json!({"prompt": "Analyze"}),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                    timeout_secs: None,
+                    retry_max: 0,
+                    retry_backoff_ms: 0,
+                },
+                WorkflowNodeDef {
+                    node_key: "m2".into(),
+                    node_type: "data.transform".into(),
+                    category: "data".into(),
+                    label: "Patch".into(),
+                    description: "".into(),
+                    config: json!({"mapping": {"patched": true}}),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                    timeout_secs: None,
+                    retry_max: 0,
+                    retry_backoff_ms: 0,
+                },
+                WorkflowNodeDef {
+                    node_key: "n1".into(),
+                    node_type: "output.notify".into(),
+                    category: "output".into(),
+                    label: "Notify".into(),
+                    description: "".into(),
+                    config: json!({"title": "Done", "body_template": "OK"}),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                    timeout_secs: None,
+                    retry_max: 0,
+                    retry_backoff_ms: 0,
+                },
+                WorkflowNodeDef {
+                    node_key: "o1".into(),
+                    node_type: "output.report".into(),
+                    category: "output".into(),
+                    label: "Report".into(),
+                    description: "".into(),
+                    config: json!({"title": "Final", "template": "All good"}),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                    timeout_secs: None,
+                    retry_max: 0,
+                    retry_backoff_ms: 0,
+                },
+            ],
+            edges: vec![
+                WorkflowEdgeDef {
+                    source_node_key: "m1".into(),
+                    source_port: "out".into(),
+                    target_node_key: "r1".into(),
+                    target_port: "in".into(),
+                    condition_label: None,
+                },
+                WorkflowEdgeDef {
+                    source_node_key: "r1".into(),
+                    source_port: "out".into(),
+                    target_node_key: "d1".into(),
+                    target_port: "in".into(),
+                    condition_label: None,
+                },
+                WorkflowEdgeDef {
+                    source_node_key: "d1".into(),
+                    source_port: "true".into(),
+                    target_node_key: "a1".into(),
+                    target_port: "in".into(),
+                    condition_label: None,
+                },
+                WorkflowEdgeDef {
+                    source_node_key: "a1".into(),
+                    source_port: "out".into(),
+                    target_node_key: "m2".into(),
+                    target_port: "in".into(),
+                    condition_label: None,
+                },
+                WorkflowEdgeDef {
+                    source_node_key: "m2".into(),
+                    source_port: "out".into(),
+                    target_node_key: "r1".into(),
+                    target_port: "in".into(),
+                    condition_label: None,
+                },
+                WorkflowEdgeDef {
+                    source_node_key: "d1".into(),
+                    source_port: "false".into(),
+                    target_node_key: "n1".into(),
+                    target_port: "in".into(),
+                    condition_label: None,
+                },
+                WorkflowEdgeDef {
+                    source_node_key: "n1".into(),
+                    source_port: "out".into(),
+                    target_node_key: "o1".into(),
+                    target_port: "in".into(),
+                    condition_label: None,
+                },
+            ],
+            variables: json!({}),
+            interview_summary: None,
+        };
+        let cyc_rep = validate_definition(&cycle_with_tail, &reg, &[]);
+        assert!(!cyc_rep.valid);
+        let cyc_err = cyc_rep
+            .errors
+            .iter()
+            .find(|e| e.code == "DAG_CYCLE_DETECTED")
+            .expect("Expected DAG_CYCLE_DETECTED");
+        assert!(cyc_err.message.contains("a1, d1, m2, r1"), "Unexpected cycle nodes: {}", cyc_err.message);
+        assert!(!cyc_err.message.contains("n1"), "Downstream n1 should not be flagged as cycle member: {}", cyc_err.message);
+        assert!(!cyc_err.message.contains("o1"), "Downstream o1 should not be flagged as cycle member: {}", cyc_err.message);
+
+        // Obsidian write ops warn clearly when workspace has an external read-only Vault configured
+        let dir = tempfile::tempdir().unwrap();
+        let ext_vault = dir.path().join("external_vault");
+        std::fs::create_dir_all(&ext_vault).unwrap();
+        let db = crate::storage::sqlite::SqliteDatabase::open(dir.path().join("database.db")).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(db.set_app_setting(
+                crate::storage::sqlite::OBSIDIAN_VAULT_PATH_SETTING_KEY,
+                ext_vault.to_str().unwrap(),
+            ))
+            .unwrap();
+
+        let obs_def = WorkflowDefinition {
+            nodes: vec![
+                WorkflowNodeDef {
+                    node_key: "t1".into(),
+                    node_type: "trigger.manual".into(),
+                    category: "trigger".into(),
+                    label: "Start".into(),
+                    description: "".into(),
+                    config: json!({}),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                    timeout_secs: None,
+                    retry_max: 0,
+                    retry_backoff_ms: 0,
+                },
+                WorkflowNodeDef {
+                    node_key: "obs_write".into(),
+                    node_type: "integration.obsidian".into(),
+                    category: "integration".into(),
+                    label: "Criar Nota".into(),
+                    description: "".into(),
+                    config: json!({"operation": "create_note", "note_name": "resumo.md", "content": "ok"}),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                    timeout_secs: None,
+                    retry_max: 0,
+                    retry_backoff_ms: 0,
+                },
+            ],
+            edges: vec![WorkflowEdgeDef {
+                source_node_key: "t1".into(),
+                source_port: "out".into(),
+                target_node_key: "obs_write".into(),
+                target_port: "in".into(),
+                condition_label: None,
+            }],
+            variables: json!({}),
+            interview_summary: None,
+        };
+        let obs_rep = validate_definition_with_project(&obs_def, &reg, &[], Some(dir.path()));
+        assert!(obs_rep.valid, "Read-only Vault note write should surface warning rather than corrupt schema");
+        assert!(
+            obs_rep.warnings.iter().any(|w| w.code == "OBSIDIAN_VAULT_READ_ONLY" && w.node_key.as_deref() == Some("obs_write")),
+            "Expected OBSIDIAN_VAULT_READ_ONLY warning: {:?}",
+            obs_rep.warnings
+        );
     }
 }

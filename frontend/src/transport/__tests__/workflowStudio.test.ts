@@ -585,4 +585,48 @@ describe('Workflow Studio TauriTransportAdapter IPC integration', () => {
 
     adapter.dispose();
   });
+
+  it('summarizes DAG topology errors and Obsidian VAULT_READ_ONLY guidance in preview modal', async () => {
+    const { summarizeWorkflowPreviewValidation } = await import(
+      '../../features/sync/phase5Guards.ts'
+    );
+
+    const dagGuidance = summarizeWorkflowPreviewValidation({
+      valid: false,
+      errors: [
+        {
+          severity: 'error',
+          code: 'EDGE_INTO_TRIGGER',
+          node_key: 'n5',
+          message: 'Trigger `n5` não aceita ligações de entrada (`n4` -> `n5`).',
+        },
+        {
+          severity: 'error',
+          code: 'DAG_CYCLE_DETECTED',
+          node_key: 'r1',
+          message: 'Ciclo detetado no grafo envolvendo os nós: a1, d1, m2, r1.',
+        },
+      ],
+      warnings: [],
+    });
+    assert.equal(dagGuidance.hasErrors, true);
+    assert.equal(dagGuidance.hasWarnings, false);
+    assert.match(dagGuidance.dagTopologyHint ?? '', /DAG acíclicos/);
+
+    const vaultGuidance = summarizeWorkflowPreviewValidation({
+      valid: true,
+      errors: [],
+      warnings: [
+        {
+          severity: 'warning',
+          code: 'OBSIDIAN_VAULT_READ_ONLY',
+          node_key: 'obs1',
+          message: 'O Vault externo do Obsidian está associado em modo só de leitura (`VAULT_READ_ONLY`).',
+        },
+      ],
+    });
+    assert.equal(vaultGuidance.hasErrors, false);
+    assert.equal(vaultGuidance.hasWarnings, true);
+    assert.match(vaultGuidance.vaultReadOnlyHint ?? '', /VAULT_READ_ONLY/);
+  });
 });

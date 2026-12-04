@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::commands::media::{ActiveDispatch, DispatchLifecycleState};
 use crate::error::AppError;
+use crate::knowledge::vault::{ensure_vault_writable_for_project, VAULT_READ_ONLY_CODE};
 use crate::workers::rpc_client::{RpcCallError, WorkerStreamEvent};
 use crate::workers::supervisor::WorkerPoolRole;
 use crate::workflows::clarification::{
@@ -19,10 +20,11 @@ use crate::workflows::clarification::{
 };
 use crate::workflows::persistence::now_iso;
 use crate::workflows::types::{
-    InterviewSessionRecord, NodeTypeContract, WorkflowDefinition, WorkflowStatus,
+    InterviewSessionRecord, NodeTypeContract, WorkflowDefinition, WorkflowDiffPreview,
+    WorkflowStatus,
 };
 use crate::workflows::validator::{
-    auto_layout_definition, compute_workflow_diff, validate_definition,
+    auto_layout_definition, compute_workflow_diff_with_project, validate_definition_with_project,
 };
 use crate::workflows::WorkflowEngine;
 
@@ -317,9 +319,14 @@ async fn execute_workflow_fast_path_inner(
                 .list_custom_node_types()
                 .await
                 .unwrap_or_default();
-            let validation = initial_def
-                .as_ref()
-                .map(|d| validate_definition(d, &engine.registry, &custom));
+            let validation = initial_def.as_ref().map(|d| {
+                validate_definition_with_project(
+                    d,
+                    &engine.registry,
+                    &custom,
+                    Some(&engine.project_root),
+                )
+            });
 
             let detail = engine
                 .persistence
@@ -355,7 +362,12 @@ async fn execute_workflow_fast_path_inner(
                 .list_custom_node_types()
                 .await
                 .unwrap_or_default();
-            let validation = validate_definition(&def, &engine.registry, &custom);
+            let validation = validate_definition_with_project(
+                &def,
+                &engine.registry,
+                &custom,
+                Some(&engine.project_root),
+            );
             let change_summary = message
                 .get("change_summary")
                 .and_then(Value::as_str)
@@ -403,7 +415,12 @@ async fn execute_workflow_fast_path_inner(
                 .list_custom_node_types()
                 .await
                 .unwrap_or_default();
-            let validation = validate_definition(&def, &engine.registry, &custom);
+            let validation = validate_definition_with_project(
+                &def,
+                &engine.registry,
+                &custom,
+                Some(&engine.project_root),
+            );
             vec![json!({
                 "type": "workflow_validation_result",
                 "validation": validation,
@@ -424,7 +441,12 @@ async fn execute_workflow_fast_path_inner(
                 .list_custom_node_types()
                 .await
                 .unwrap_or_default();
-            let validation = validate_definition(&def, &engine.registry, &custom);
+            let validation = validate_definition_with_project(
+                &def,
+                &engine.registry,
+                &custom,
+                Some(&engine.project_root),
+            );
             vec![json!({
                 "type": "workflow_auto_layout_result",
                 "definition": def,
@@ -1193,52 +1215,44 @@ async fn execute_workflow_fast_path_inner(
             })?;
             let library = build_node_library_context(engine).await;
             let repo_ctx = gather_safe_repo_context(&engine.project_root);
-
-            let ai_res = workers
-                .call(
-                    WorkerPoolRole::Ai,
-                    "workflow.ai_modify",
-                    json!({
-                        "workflow_name": detail.workflow.name,
-                        "workflow_description": detail.workflow.description,
-                        "instruction": instruction,
-                        "current_definition": current_def,
-                        "node_library": library,
-                        "repo_context": repo_ctx,
-                    }),
-                    Duration::from_secs(160),
-                )
-                .await
-                .map_err(|e| map_wf_err("WORKFLOW_AI_MODIFY_FAILED", e.to_string()))?;
-
-            let mut proposed_def: WorkflowDefinition = serde_json::from_value(
-                ai_res
-                    .get("proposed_definition")
-                    .cloned()
-                    .ok_or_else(|| map_wf_err("WORKFLOW_AI_INVALID_OUTPUT", "IA não devolveu `proposed_definition`."))?,
-            )
-            .map_err(|e| map_wf_err("WORKFLOW_AI_INVALID_DEF", e.to_string()))?;
-            auto_layout_definition(&mut proposed_def);
-
-            let change_summary = ai_res
-                .get("change_summary")
-                .and_then(Value::as_str)
-                .unwrap_or("Proposta de alteração ao Workflow")
-                .to_string();
-            let rationale = ai_res
-                .get("rationale")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
             let custom = engine.persistence.list_custom_node_types().await.unwrap_or_default();
-            let preview = compute_workflow_diff(
+
+            let mut preview = request_ai_modify_preview_pass(
+                workers,
+                &detail.workflow.name,
+                &detail.workflow.description,
+                &instruction,
                 &current_def,
-                &proposed_def,
-                change_summary,
-                rationale,
+                &library,
+                &repo_ctx,
                 &engine.registry,
                 &custom,
-            );
+                &engine.project_root,
+                None,
+            )
+            .await?;
+
+            if !preview.validation.valid {
+                let repaired = request_ai_modify_preview_pass(
+                    workers,
+                    &detail.workflow.name,
+                    &detail.workflow.description,
+                    &instruction,
+                    &current_def,
+                    &library,
+                    &repo_ctx,
+                    &engine.registry,
+                    &custom,
+                    &engine.project_root,
+                    Some(&preview),
+                )
+                .await?;
+                if repaired.validation.valid
+                    || repaired.validation.errors.len() <= preview.validation.errors.len()
+                {
+                    preview = repaired;
+                }
+            }
 
             vec![json!({
                 "type": "workflow_ai_modify_preview_result",
@@ -1263,7 +1277,12 @@ async fn execute_workflow_fast_path_inner(
                 .to_string();
 
             let custom = engine.persistence.list_custom_node_types().await.unwrap_or_default();
-            let validation = validate_definition(&def, &engine.registry, &custom);
+            let validation = validate_definition_with_project(
+                &def,
+                &engine.registry,
+                &custom,
+                Some(&engine.project_root),
+            );
             let version = engine
                 .persistence
                 .save_new_version(&wf_id, def, validation.clone(), change_summary, "jarvis_ai".into(), false)
@@ -1650,6 +1669,87 @@ async fn build_node_library_context(engine: &WorkflowEngine) -> Vec<Value> {
     items
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn request_ai_modify_preview_pass(
+    workers: &crate::workers::supervisor::WorkerSupervisor,
+    workflow_name: &str,
+    workflow_description: &str,
+    instruction: &str,
+    current_def: &WorkflowDefinition,
+    library: &[Value],
+    repo_ctx: &Value,
+    registry: &crate::workflows::registry::NodeRegistry,
+    custom: &[NodeTypeContract],
+    project_root: &PathBuf,
+    prior_invalid: Option<&WorkflowDiffPreview>,
+) -> Result<WorkflowDiffPreview, AppError> {
+    let mut rpc_payload = json!({
+        "workflow_name": workflow_name,
+        "workflow_description": workflow_description,
+        "instruction": instruction,
+        "current_definition": current_def,
+        "node_library": library,
+        "repo_context": repo_ctx,
+    });
+    if let Some(prev) = prior_invalid {
+        if let Some(obj) = rpc_payload.as_object_mut() {
+            obj.insert(
+                "previous_proposed_definition".to_string(),
+                serde_json::to_value(&prev.proposed_definition).unwrap_or(Value::Null),
+            );
+            obj.insert(
+                "validation_feedback".to_string(),
+                serde_json::to_value(&prev.validation.errors).unwrap_or_else(|_| json!([])),
+            );
+        }
+    }
+
+    let ai_res = workers
+        .call(
+            WorkerPoolRole::Ai,
+            "workflow.ai_modify",
+            rpc_payload,
+            Duration::from_secs(160),
+        )
+        .await
+        .map_err(|e| map_wf_err("WORKFLOW_AI_MODIFY_FAILED", e.to_string()))?;
+
+    let mut proposed_def: WorkflowDefinition = serde_json::from_value(
+        ai_res
+            .get("proposed_definition")
+            .cloned()
+            .ok_or_else(|| {
+                map_wf_err(
+                    "WORKFLOW_AI_INVALID_OUTPUT",
+                    "IA não devolveu `proposed_definition`.",
+                )
+            })?,
+    )
+    .map_err(|e| map_wf_err("WORKFLOW_AI_INVALID_DEF", e.to_string()))?;
+    auto_layout_definition(&mut proposed_def);
+
+    let change_summary = ai_res
+        .get("change_summary")
+        .and_then(Value::as_str)
+        .unwrap_or("Proposta de alteração ao Workflow")
+        .to_string();
+    let rationale = ai_res
+        .get("rationale")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    Ok(compute_workflow_diff_with_project(
+        current_def,
+        &proposed_def,
+        change_summary,
+        rationale,
+        registry,
+        custom,
+        Some(project_root.as_path()),
+    ))
+}
+
 fn gather_safe_repo_context(project_root: &PathBuf) -> Value {
     let ws = project_root.join("workspace").join("projects");
     let mut projects = Vec::new();
@@ -1660,10 +1760,21 @@ fn gather_safe_repo_context(project_root: &PathBuf) -> Value {
             }
         }
     }
-    let has_obsidian = project_root.join("obsidian_vault").is_dir();
+    let obsidian_read_only = matches!(
+        ensure_vault_writable_for_project(project_root, "workflow_ai_context"),
+        Err(ref err) if err.code == VAULT_READ_ONLY_CODE
+    );
+    let has_obsidian = obsidian_read_only || project_root.join("obsidian_vault").is_dir();
+    let obsidian_allowed_operations = if obsidian_read_only {
+        json!(["search", "read"])
+    } else {
+        json!(["search", "read", "create_note", "append"])
+    };
     json!({
         "available_projects": projects,
         "has_obsidian_vault": has_obsidian,
+        "obsidian_vault_read_only": obsidian_read_only,
+        "obsidian_allowed_operations": obsidian_allowed_operations,
         "available_agents": ["alex", "clara", "devon", "quinn"],
         "github_rest_available": true,
     })
@@ -2088,7 +2199,12 @@ pub async fn execute_workflow_generate_with_lifecycle(
 
     let val_t0 = Instant::now();
     let custom = engine.persistence.list_custom_node_types().await.unwrap_or_default();
-    let validation = validate_definition(&def, &engine.registry, &custom);
+    let validation = validate_definition_with_project(
+        &def,
+        &engine.registry,
+        &custom,
+        Some(&engine.project_root),
+    );
     let validation_ms = val_t0.elapsed().as_secs_f64() * 1000.0;
     let summary = ai_res
         .get("summary")
@@ -3085,6 +3201,181 @@ for raw in sys.stdin:
         assert!(rpc_calls.iter().any(|l| l.contains("\"first_question\"")));
         assert!(rpc_calls.iter().any(|l| l.contains("\"background_enrich\"")));
         assert!(rpc_calls.iter().any(|l| l.contains("\"delta_compact\"")));
+
+        workers.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn workflow_ai_modify_preview_repairs_dag_violations_and_exposes_vault_readonly_context() {
+        use crate::workers::supervisor::{WorkerSupervisor, WorkerSupervisorConfig};
+
+        let dir = tempdir().unwrap();
+        let ws_root = dir.path().join("ws");
+        let ext_vault = dir.path().join("ext_obsidian_vault");
+        let stub_res = dir.path().join("res");
+        let workers_dir = stub_res.join("workers");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        std::fs::create_dir_all(&ext_vault).unwrap();
+        std::fs::create_dir_all(&workers_dir).unwrap();
+
+        let rpc_log = ws_root.join("modify_rpc_calls.jsonl");
+        let stub_worker = format!(
+            r#"import json, os, sys
+RPC_LOG = r"{log}"
+sys.stdout.write(json.dumps({{
+    "jsonrpc": "2.0",
+    "method": "worker.ready",
+    "params": {{"worker_type": "ai", "pid": os.getpid(), "version": "1.0.0", "capabilities": ["workflow.ai_modify"]}}
+}}) + "\n")
+sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {{}}
+    if method == "system.ping":
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "system.pong",
+            "params": {{"sequence": int(params.get("sequence") or 0), "rss_memory_mb": 16.0, "active_tasks": 0}}
+        }}) + "\n")
+        sys.stdout.flush()
+        continue
+    if req_id is None:
+        continue
+    if method == "worker.init":
+        resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"role": "ai", "ready": True, "pid": os.getpid()}}}}
+    elif method == "worker.shutdown":
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{"closing": True}}}}) + "\n")
+        sys.stdout.flush()
+        break
+    elif method == "workflow.ai_modify":
+        with open(RPC_LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(params, ensure_ascii=False) + "\n")
+        feedback = params.get("validation_feedback") or []
+        if not feedback:
+            # Pass 1 deliberately proposes broken EDGE_INTO_TRIGGER (d1 -> t_loop)
+            proposed = {{
+                "nodes": [
+                    {{"node_key": "t1", "node_type": "trigger.manual", "category": "trigger", "label": "Start", "description": "", "config": {{}}, "pos_x": 0.0, "pos_y": 0.0, "timeout_secs": None, "retry_max": 0, "retry_backoff_ms": 0}},
+                    {{"node_key": "a1", "node_type": "agent.devon", "category": "ai_agent", "label": "Analyze", "description": "", "config": {{"prompt": "Inspect"}}, "pos_x": 0.0, "pos_y": 0.0, "timeout_secs": None, "retry_max": 0, "retry_backoff_ms": 0}},
+                    {{"node_key": "t_loop", "node_type": "trigger.manual", "category": "trigger", "label": "Re-run Trigger", "description": "", "config": {{}}, "pos_x": 0.0, "pos_y": 0.0, "timeout_secs": None, "retry_max": 0, "retry_backoff_ms": 0}}
+                ],
+                "edges": [
+                    {{"source_node_key": "t1", "source_port": "out", "target_node_key": "a1", "target_port": "in", "condition_label": None}},
+                    {{"source_node_key": "a1", "source_port": "out", "target_node_key": "t_loop", "target_port": "in", "condition_label": None}}
+                ],
+                "variables": {{}}
+            }}
+        else:
+            # Pass 2 honors validation_feedback and repairs into acyclic bounded DAG
+            proposed = {{
+                "nodes": [
+                    {{"node_key": "t1", "node_type": "trigger.manual", "category": "trigger", "label": "Start", "description": "", "config": {{}}, "pos_x": 0.0, "pos_y": 0.0, "timeout_secs": None, "retry_max": 0, "retry_backoff_ms": 0}},
+                    {{"node_key": "a1", "node_type": "agent.devon", "category": "ai_agent", "label": "Analyze", "description": "", "config": {{"prompt": "Inspect"}}, "pos_x": 0.0, "pos_y": 0.0, "timeout_secs": None, "retry_max": 1, "retry_backoff_ms": 0}},
+                    {{"node_key": "o1", "node_type": "output.notify", "category": "output", "label": "Notify", "description": "", "config": {{"title": "OK", "body_template": "Done"}}, "pos_x": 0.0, "pos_y": 0.0, "timeout_secs": None, "retry_max": 0, "retry_backoff_ms": 0}}
+                ],
+                "edges": [
+                    {{"source_node_key": "t1", "source_port": "out", "target_node_key": "a1", "target_port": "in", "condition_label": None}},
+                    {{"source_node_key": "a1", "source_port": "out", "target_node_key": "o1", "target_port": "in", "condition_label": None}}
+                ],
+                "variables": {{}}
+            }}
+        resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"change_summary": "DAG corrigido", "rationale": "Sem ligação para Trigger", "proposed_definition": proposed}}}}
+    else:
+        resp = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32601, "message": f"Unknown {{method}}"}}}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+            log = rpc_log.to_string_lossy()
+        );
+        std::fs::write(workers_dir.join("worker_boot.py"), stub_worker).unwrap();
+
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .to_path_buf();
+        let venv_py = repo_root.join("venv").join("Scripts").join("python.exe");
+        let py_bin = if venv_py.is_file() { venv_py } else { PathBuf::from("python") };
+
+        let mut sup_cfg =
+            WorkerSupervisorConfig::for_workspace(ws_root.clone()).with_resource_root(stub_res);
+        sup_cfg.python_executable = Some(py_bin);
+        sup_cfg.ready_timeout = Duration::from_secs(10);
+        let workers = Arc::new(WorkerSupervisor::new(sup_cfg));
+
+        // Bind external Obsidian Vault read-only in project database.db
+        let db = Arc::new(SqliteDatabase::open(ws_root.join("database.db")).unwrap());
+        db.set_app_setting(
+            crate::storage::sqlite::OBSIDIAN_VAULT_PATH_SETTING_KEY,
+            ext_vault.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let perms = Arc::new(PermissionGateway::new(Duration::from_secs(30)));
+        let engine = WorkflowEngine::open(
+            ws_root.clone(),
+            db,
+            perms,
+            Some(Arc::clone(&workers)),
+            None,
+        );
+
+        let created = try_execute_workflow_fast_path(
+            &engine,
+            "workflow_create",
+            &json!({
+                "type": "workflow_create",
+                "name": "Vault Workflow",
+                "description": "Workflow de teste",
+                "definition": {
+                    "nodes": [
+                        {"node_key": "t1", "node_type": "trigger.manual", "category": "trigger", "label": "Start", "config": {}, "pos_x": 0.0, "pos_y": 0.0}
+                    ],
+                    "edges": [],
+                    "variables": {}
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let wf_id = created[0]["detail"]["workflow"]["id"].as_str().unwrap().to_string();
+
+        let preview_ev = try_execute_workflow_fast_path(
+            &engine,
+            "workflow_ai_modify_preview",
+            &json!({
+                "type": "workflow_ai_modify_preview",
+                "workflow_id": wf_id,
+                "instruction": "Executa análise, aplica patch e notifica."
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(preview_ev[0]["type"], "workflow_ai_modify_preview_result");
+        assert_eq!(preview_ev[0]["preview"]["validation"]["valid"], true);
+
+        let logged: Vec<Value> = std::fs::read_to_string(&rpc_log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .collect();
+        assert_eq!(logged.len(), 2, "Expected initial pass + bounded repair pass");
+        assert_eq!(logged[0]["repo_context"]["obsidian_vault_read_only"], true);
+        assert_eq!(
+            logged[0]["repo_context"]["obsidian_allowed_operations"],
+            json!(["search", "read"])
+        );
+        let fb = logged[1]["validation_feedback"].as_array().unwrap();
+        assert!(fb.iter().any(|e| e["code"] == "EDGE_INTO_TRIGGER"));
 
         workers.shutdown_all().await;
     }

@@ -687,6 +687,224 @@ def _config_entries_to_dict(entries: Any) -> dict[str, Any]:
     return out
 
 
+def _find_tarjan_cycle_nodes(
+    node_keys: list[str],
+    adj: dict[str, list[str]],
+) -> list[str]:
+    """Return sorted node_keys participating in directed cycles (SCC size >= 2 or self-loop)."""
+    key_set = set(node_keys)
+    sorted_keys = sorted(key_set)
+    idx_of = {k: idx for idx, k in enumerate(sorted_keys)}
+    neighbors = [
+        sorted({idx_of[dst] for dst in adj.get(k, []) if dst in key_set})
+        for k in sorted_keys
+    ]
+    n = len(sorted_keys)
+    indices: list[int | None] = [None] * n
+    lowlink = [0] * n
+    on_stack = [False] * n
+    scc_stack: list[int] = []
+    call_stack: list[tuple[int, int]] = []
+    in_cycle = [False] * n
+    next_index = 0
+
+    for start in range(n):
+        if indices[start] is not None:
+            continue
+        indices[start] = next_index
+        lowlink[start] = next_index
+        next_index += 1
+        scc_stack.append(start)
+        on_stack[start] = True
+        call_stack.append((start, 0))
+
+        while call_stack:
+            v, ni = call_stack[-1]
+            if ni < len(neighbors[v]):
+                w = neighbors[v][ni]
+                call_stack[-1] = (v, ni + 1)
+                if indices[w] is None:
+                    indices[w] = next_index
+                    lowlink[w] = next_index
+                    next_index += 1
+                    scc_stack.append(w)
+                    on_stack[w] = True
+                    call_stack.append((w, 0))
+                elif on_stack[w]:
+                    lowlink[v] = min(lowlink[v], indices[w])  # type: ignore[arg-type]
+            else:
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    lowlink[parent] = min(lowlink[parent], lowlink[v])
+                if lowlink[v] == indices[v]:
+                    scc: list[int] = []
+                    while scc_stack:
+                        w = scc_stack.pop()
+                        on_stack[w] = False
+                        scc.append(w)
+                        if w == v:
+                            break
+                    if len(scc) >= 2:
+                        for member in scc:
+                            in_cycle[member] = True
+
+    return [sorted_keys[i] for i, flag in enumerate(in_cycle) if flag]
+
+
+def _detect_structural_dag_errors(
+    definition: Mapping[str, Any] | None,
+    *,
+    repo_context: Mapping[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Detect critical DAG & read-only Obsidian violations before returning a workflow draft."""
+    if not isinstance(definition, Mapping):
+        return [{"code": "INVALID_DEFINITION", "message": "Definição de workflow inválida."}]
+
+    raw_nodes = definition.get("nodes") or []
+    raw_edges = definition.get("edges") or []
+    node_map: dict[str, dict[str, Any]] = {}
+    trigger_keys: set[str] = set()
+    errors: list[dict[str, str]] = []
+
+    for item in raw_nodes:
+        if not isinstance(item, Mapping):
+            continue
+        key = str(item.get("node_key") or "").strip()
+        if not key:
+            continue
+        node = dict(item)
+        node_map[key] = node
+        node_type = str(node.get("node_type") or "").strip()
+        category = str(node.get("category") or "").strip()
+        if node_type.startswith("trigger.") or category == "trigger":
+            trigger_keys.add(key)
+
+    if not node_map:
+        return [{"code": "EMPTY_WORKFLOW", "message": "O workflow precisa de pelo menos 1 nó `trigger.*`."}]
+
+    if not trigger_keys:
+        errors.append(
+            {
+                "code": "NO_TRIGGER",
+                "message": "Falta pelo menos 1 nó inicial `trigger.*` sem ligações de entrada.",
+            }
+        )
+
+    vault_read_only = bool(isinstance(repo_context, Mapping) and repo_context.get("obsidian_vault_read_only"))
+    if vault_read_only:
+        for key, node in node_map.items():
+            if str(node.get("node_type") or "") == "integration.obsidian":
+                cfg = node.get("config") if isinstance(node.get("config"), Mapping) else {}
+                op = str(cfg.get("operation") or "search").strip()
+                if op in ("create_note", "append"):
+                    errors.append(
+                        {
+                            "code": "OBSIDIAN_VAULT_READ_ONLY",
+                            "node_key": key,
+                            "message": (
+                                f"O Vault externo do Obsidian está em modo só de leitura (`VAULT_READ_ONLY`). "
+                                f"Em `{key}`, remove a escrita `integration.obsidian` (`{op}`) e usa `search`/`read`, "
+                                "`integration.filesystem` (`operation='write'`) ou `output.report`."
+                            ),
+                        }
+                    )
+
+    adj: dict[str, list[str]] = {k: [] for k in node_map}
+    in_deg: dict[str, int] = {k: 0 for k in node_map}
+    for raw_edge in raw_edges:
+        if not isinstance(raw_edge, Mapping):
+            continue
+        src = str(raw_edge.get("source_node_key") or "").strip()
+        dst = str(raw_edge.get("target_node_key") or "").strip()
+        if not src or not dst:
+            continue
+        if src == dst:
+            errors.append(
+                {
+                    "code": "SELF_LOOP",
+                    "node_key": src,
+                    "message": f"O nó `{src}` não pode ligar-se a si próprio (`{src}` -> `{dst}`).",
+                }
+            )
+            continue
+        if src not in node_map or dst not in node_map:
+            continue
+        if dst in trigger_keys:
+            errors.append(
+                {
+                    "code": "EDGE_INTO_TRIGGER",
+                    "node_key": dst,
+                    "message": (
+                        f"Trigger `{dst}` não aceita ligações de entrada (`{src}` -> `{dst}`). "
+                        "Nunca cries nem ligues setas para nós `trigger.*`; modela reexecuções com passos sequenciais ou `retry_max`."
+                    ),
+                }
+            )
+        adj[src].append(dst)
+        in_deg[dst] += 1
+
+    # Kahn topological pass
+    queue = sorted(k for k, deg in in_deg.items() if deg == 0)
+    topo_len = 0
+    rem_deg = dict(in_deg)
+    idx = 0
+    while idx < len(queue):
+        u = queue[idx]
+        idx += 1
+        topo_len += 1
+        for v in sorted(adj.get(u, [])):
+            rem_deg[v] -= 1
+            if rem_deg[v] == 0:
+                queue.append(v)
+
+    if topo_len < len(node_map):
+        remaining = [k for k, deg in rem_deg.items() if deg > 0]
+        cyc = _find_tarjan_cycle_nodes(remaining, adj) or sorted(remaining)
+        cyc_set = set(cyc)
+        cyc_edges = sorted(
+            {
+                f"{u}->{v}"
+                for u in cyc
+                for v in adj.get(u, [])
+                if v in cyc_set
+            }
+        )
+        errors.append(
+            {
+                "code": "DAG_CYCLE_DETECTED",
+                "node_key": cyc[0],
+                "message": (
+                    f"Ciclo proibido no grafo envolvendo os nós ({', '.join(cyc)}) e ligações ({', '.join(cyc_edges)}). "
+                    "Workflows têm de ser DAGs acíclicos sem arestas de retorno: desenrola o ciclo numa sequência finita (ex.: execução -> análise -> `logic.if_else` -> patch -> re-verificação -> saída) e usa `retry_max`."
+                ),
+            }
+        )
+
+    if trigger_keys:
+        reachable = set(trigger_keys)
+        bfs = sorted(trigger_keys)
+        b_idx = 0
+        while b_idx < len(bfs):
+            cur = bfs[b_idx]
+            b_idx += 1
+            for nxt in adj.get(cur, []):
+                if nxt not in reachable:
+                    reachable.add(nxt)
+                    bfs.append(nxt)
+        for key in sorted(node_map):
+            if key not in trigger_keys and key not in reachable:
+                errors.append(
+                    {
+                        "code": "UNREACHABLE_NODE",
+                        "node_key": key,
+                        "message": f"O nó `{key}` não está ligado a nenhum Trigger inicial.",
+                    }
+                )
+
+    return errors
+
+
 def _normalize_definition_dict(definition: dict[str, Any]) -> dict[str, Any]:
     nodes = definition.get("nodes")
     if isinstance(nodes, list):
@@ -1792,6 +2010,94 @@ class WorkflowAiService:
             return compact_spec, []
         return compact_spec, list(history or [])
 
+    async def _run_dag_structured_with_repair(
+        self,
+        *,
+        operation: str,
+        definition_key: str,
+        system_prompt: str,
+        payload: dict[str, Any],
+        schema: dict[str, Any],
+        timeout_seconds: float,
+        max_output_tokens: int,
+        repo_context: Mapping[str, Any] | None,
+        cancellation_check: Callable[[], bool] | None = None,
+        event_callback: Callable[[str, Mapping[str, Any], str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Execute structured DAG generation/modification with one bounded structural auto-repair pass."""
+        user_prompt = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        res = await self._run_structured(
+            operation=operation,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            schema=schema,
+            timeout_seconds=timeout_seconds,
+            max_output_tokens=max_output_tokens,
+            skip_harness_rules=True,
+            max_attempts=2,
+            return_telemetry=True,
+            cancellation_check=cancellation_check,
+            event_callback=event_callback,
+        )
+        if cancellation_check is not None and cancellation_check():
+            raise asyncio.CancelledError(f"{operation} cancelled after inference.")
+        t_norm0 = time.perf_counter()
+        raw_def = res.get(definition_key)
+        if isinstance(raw_def, dict):
+            res[definition_key] = _normalize_definition_dict(raw_def)
+        norm_ms = round((time.perf_counter() - t_norm0) * 1000.0, 2)
+        if isinstance(res.get("_telemetry"), dict):
+            res["_telemetry"]["normalization_duration_ms"] = norm_ms
+
+        structural_errors = _detect_structural_dag_errors(
+            res.get(definition_key),
+            repo_context=repo_context,
+        )
+        if not structural_errors:
+            return res
+
+        if cancellation_check is not None and cancellation_check():
+            raise asyncio.CancelledError(f"{operation} cancelled before structural repair.")
+
+        repair_payload = dict(payload)
+        repair_payload["previous_definition"] = res.get(definition_key)
+        repair_payload["validation_feedback"] = structural_errors
+        repair_prompt = json.dumps(repair_payload, ensure_ascii=False, separators=(",", ":"))
+
+        repaired = await self._run_structured(
+            operation=f"{operation}_repair",
+            system_prompt=system_prompt,
+            user_prompt=repair_prompt,
+            schema=schema,
+            timeout_seconds=timeout_seconds,
+            max_output_tokens=max_output_tokens,
+            skip_harness_rules=True,
+            max_attempts=2,
+            return_telemetry=True,
+            cancellation_check=cancellation_check,
+            event_callback=event_callback,
+        )
+        if cancellation_check is not None and cancellation_check():
+            raise asyncio.CancelledError(f"{operation} cancelled after structural repair.")
+        t_rep_norm0 = time.perf_counter()
+        rep_def = repaired.get(definition_key)
+        if isinstance(rep_def, dict):
+            repaired[definition_key] = _normalize_definition_dict(rep_def)
+        if isinstance(repaired.get("_telemetry"), dict):
+            repaired["_telemetry"]["normalization_duration_ms"] = round(
+                (time.perf_counter() - t_rep_norm0) * 1000.0,
+                2,
+            )
+            repaired["_telemetry"]["structural_repair_applied"] = True
+
+        repaired_errors = _detect_structural_dag_errors(
+            repaired.get(definition_key),
+            repo_context=repo_context,
+        )
+        if not repaired_errors or len(repaired_errors) <= len(structural_errors):
+            return repaired
+        return res
+
     async def ai_generate(
         self,
         params: dict[str, Any],
@@ -1805,27 +2111,28 @@ class WorkflowAiService:
             "És o gerador determinístico de grafos DAG do JARVIS OS Workflow Engine.\n"
             "Usa ESTRITAMENTE `type_id`, `output_ports` (omisso=`out`; `target_port` é sempre `in`), `param_keys` e `param_options` da `node_library`.\n"
             "REGRAS:\n"
-            "1. Começa com pelo menos 1 nó `trigger.*` sem entrada (`trigger.schedule` usa `schedule_mode='cron'` e `cron_expr`).\n"
-            "2. Condições usam `logic.if_else` (`true`/`false`); nunca dupliques o mesmo `if_else`. Paralelismo converge em `logic.merge`.\n"
-            "3. `approval.gate` (`approved`, opcional `rejected`) para alterações sensíveis/escrita/aprovação humana.\n"
-            "4. Nunca inventes `node_type` nem `param_keys` (em `integration.filesystem` só existem operações locais dentro do projeto; Excel/caminhos externos no PC, downloads e CLI usam `agent.devon`/`agent.clara`; nunca coloques `command` em `integration.http_request`).\n"
-            "5. Preenche apenas `config_entries` necessários (`value_is_json=false` para texto/números/booleanos/`{{...}}`; `true` apenas para objetos/arrays JSON válidos). Omite entradas opcionais nulas.\n"
-            "6. Máxima concisão: `summary` <=15 palavras, `description=\"\"`, `label` <=4 palavras, `timeout_secs=null`, `retry_max=0`, `retry_backoff_ms=0`, `condition_label=null` salvo exigido.\n"
-            "7. Responde em JSON estrito MINIFICADO numa única linha sem espaços ou quebras de linha extra."
+            "1. Grafos são DAGs ESTRITAMENTE ACÍCLICOS (ZERO ciclos e ZERO ligações de retorno/back-edges). Triggers (`trigger.*`) SÓ iniciam o grafo e NUNCA aceitam ligações de entrada (`trigger.schedule` usa `schedule_mode='cron'` e `cron_expr`).\n"
+            "2. Repetições/correções iterativas modelam-se em sequência finita no DAG (`execução -> análise -> logic.if_else -> [true: patch -> re-verificação -> saída; false: saída]`) e com `retry_max` no nó — NUNCA com back-edges nem ligando para um `trigger.*`.\n"
+            "3. Condições usam `logic.if_else` (`true`/`false`); nunca dupliques o mesmo `if_else`. Paralelismo converge em `logic.merge`. `approval.gate` (`approved`, opcional `rejected`) para alterações sensíveis/escrita.\n"
+            "4. Nunca inventes `node_type` nem `param_keys` (em `integration.filesystem` só existem operações locais no projeto; Excel/caminhos externos e CLI usam `agent.devon`/`agent.clara`; nunca coloques `command` em `integration.http_request`).\n"
+            "5. Se `repo_context.obsidian_vault_read_only == true`, o Vault externo está em modo só de leitura: NUNCA uses `integration.obsidian` com `create_note`/`append`; usa apenas `search`/`read` e grava via `integration.filesystem` (`write`) ou `output.report`.\n"
+            "6. Preenche apenas `config_entries` necessários (`value_is_json=false` para texto/números/booleanos/`{{...}}`; `true` apenas para objetos/arrays JSON válidos). Omite entradas opcionais nulas.\n"
+            "7. Máxima concisão: `summary` <=15 palavras, `description=\"\"`, `label` <=4 palavras, `timeout_secs=null`, `retry_max=0`, `retry_backoff_ms=0`, `condition_label=null` salvo exigido.\n"
+            "8. Responde em JSON estrito MINIFICADO numa única linha sem espaços ou quebras de linha extra."
         )
         compact_spec, compact_history = self._compact_generation_spec(
             params.get("spec"), params.get("history")
         )
+        repo_context = params.get("repo_context") or {}
         payload: dict[str, Any] = {
             "name": params.get("name"),
             "objective": params.get("objective"),
             "spec": compact_spec,
             "node_library": self._compact_node_library(params.get("node_library") or []),
-            "repo_context": params.get("repo_context") or {},
+            "repo_context": repo_context,
         }
         if compact_history:
             payload["history"] = compact_history
-        user_prompt = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
         node_counter = _StreamingNodeArrayCounter()
         progress_state: dict[str, Any] = {
@@ -1867,32 +2174,18 @@ class WorkflowAiService:
                         },
                     )
 
-        res = await self._run_structured(
+        return await self._run_dag_structured_with_repair(
             operation="workflow_ai_generate",
+            definition_key="definition",
             system_prompt=system_prompt,
-            user_prompt=user_prompt,
+            payload=payload,
             schema=GENERATE_DAG_SCHEMA,
             timeout_seconds=75.0,
             max_output_tokens=2048,
-            skip_harness_rules=True,
-            max_attempts=2,
-            return_telemetry=True,
+            repo_context=repo_context if isinstance(repo_context, Mapping) else None,
             cancellation_check=cancellation_check,
             event_callback=_on_provider_event if progress_callback is not None else None,
         )
-        if cancellation_check is not None and cancellation_check():
-            raise asyncio.CancelledError("Workflow generation cancelled after inference.")
-        t_norm0 = time.perf_counter()
-        definition = res.get("definition")
-        if isinstance(definition, dict):
-            res["definition"] = _normalize_definition_dict(definition)
-        if cancellation_check is not None and cancellation_check():
-            raise asyncio.CancelledError("Workflow generation cancelled after normalization.")
-        if isinstance(res.get("_telemetry"), dict):
-            res["_telemetry"]["normalization_duration_ms"] = round(
-                (time.perf_counter() - t_norm0) * 1000.0, 2
-            )
-        return res
 
     async def ai_modify(
         self,
@@ -1901,41 +2194,41 @@ class WorkflowAiService:
         cancellation_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         system_prompt = (
-            "És o editor de Workflows por linguagem natural do JARVIS OS.\n"
+            "És o editor de Workflows por linguagem natural do JARVIS OS (grafos DAG acíclicos).\n"
             "Recebes a definição atual (`nodes`, `edges`) e o pedido de modificação do utilizador.\n"
-            "Preserva os `node_key` dos nós inalterados para permitir comparação visual rigorosa (diff).\n"
-            "Usa estritamente os `node_type`, `param_keys`, `param_options` e portas disponíveis na `node_library`, codificando os parâmetros de cada nó "
-            "em `config_entries` (`[{key, value, value_is_json}]`, `value_is_json=false` para strings/`{{...}}`).\n"
-            "Responde em JSON estrito MINIFICADO numa única linha sem espaços ou quebras de linha extra."
+            "REGRAS OBRIGATÓRIAS DE TOPOLOGIA DAG & POLÍTICA:\n"
+            "1. Grafos são DAGs ESTRITAMENTE ACÍCLICOS: NUNCA cries ciclos nem ligações de retorno (back-edges como A->B->C->A).\n"
+            "2. Nós `trigger.*` NUNCA aceitam ligações de entrada (`source -> trigger` é proibido) e nunca devem ser adicionados como destino de repetição.\n"
+            "3. Para pedidos iterativos (ex.: 'correr runs, analisar falhas, aplicar patches, repetir'), desenrola num DAG finito (ex.: missão/execução -> análise `agent.devon` -> `logic.if_else` -> [true: patch/re-execução finita -> notificação; false: notificação]) e/ou ajusta `retry_max` nos nós.\n"
+            "4. Se `repo_context.obsidian_vault_read_only == true`, NUNCA uses `integration.obsidian` com `operation='create_note'` ou `'append'`; usa apenas `search`/`read` no Obsidian e `integration.filesystem` (`write`) ou `output.report` para gravação.\n"
+            "5. Se `validation_feedback` e `previous_proposed_definition`/`previous_definition` estiverem presentes, corrige TODOS os erros listados preservando a intenção do utilizador.\n"
+            "6. Preserva os `node_key` dos nós inalterados para comparação visual (diff). Usa estritamente `node_type`, `param_keys`, `param_options` e portas da `node_library`, codificando parâmetros em `config_entries` (`[{key, value, value_is_json}]`, `value_is_json=false` para strings/`{{...}}`).\n"
+            "7. Responde em JSON estrito MINIFICADO numa única linha sem espaços ou quebras de linha extra."
         )
-        user_prompt = json.dumps(
-            {
-                "workflow_name": params.get("workflow_name"),
-                "workflow_description": params.get("workflow_description"),
-                "user_instruction": params.get("instruction"),
-                "current_definition": params.get("current_definition"),
-                "node_library": self._compact_node_library(params.get("node_library") or []),
-                "repo_context": params.get("repo_context") or {},
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        res = await self._run_structured(
+        repo_context = params.get("repo_context") or {}
+        payload: dict[str, Any] = {
+            "workflow_name": params.get("workflow_name"),
+            "workflow_description": params.get("workflow_description"),
+            "user_instruction": params.get("instruction"),
+            "current_definition": params.get("current_definition"),
+            "node_library": self._compact_node_library(params.get("node_library") or []),
+            "repo_context": repo_context,
+        }
+        if params.get("validation_feedback"):
+            payload["validation_feedback"] = params.get("validation_feedback")
+        if params.get("previous_proposed_definition") is not None:
+            payload["previous_proposed_definition"] = params.get("previous_proposed_definition")
+        return await self._run_dag_structured_with_repair(
             operation="workflow_ai_modify",
+            definition_key="proposed_definition",
             system_prompt=system_prompt,
-            user_prompt=user_prompt,
+            payload=payload,
             schema=MODIFY_WORKFLOW_SCHEMA,
             timeout_seconds=75.0,
             max_output_tokens=2048,
-            skip_harness_rules=True,
-            max_attempts=2,
-            return_telemetry=True,
+            repo_context=repo_context if isinstance(repo_context, Mapping) else None,
             cancellation_check=cancellation_check,
         )
-        proposed_def = res.get("proposed_definition")
-        if isinstance(proposed_def, dict):
-            res["proposed_definition"] = _normalize_definition_dict(proposed_def)
-        return res
 
     async def ai_propose_node(
         self,

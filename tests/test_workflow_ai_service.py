@@ -1498,6 +1498,203 @@ class TestWorkflowAiServiceContracts(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_ai_modify_and_generate_detect_and_repair_trigger_edges_cycles_and_readonly_vault(self) -> None:
+        from backend.services.workflow_ai_service import _detect_structural_dag_errors
+
+        # 1. Exact cycle detection excludes non-cycle downstream nodes (n1, o1)
+        cycle_def = {
+            "nodes": [
+                {"node_key": "m1", "node_type": "trigger.manual", "category": "trigger", "config": {}},
+                {"node_key": "r1", "node_type": "agent.quinn", "category": "ai_agent", "config": {}},
+                {"node_key": "d1", "node_type": "logic.if_else", "category": "logic", "config": {}},
+                {"node_key": "a1", "node_type": "agent.devon", "category": "ai_agent", "config": {}},
+                {"node_key": "m2", "node_type": "data.transform", "category": "data", "config": {}},
+                {"node_key": "n1", "node_type": "output.notification", "category": "output", "config": {}},
+                {"node_key": "o1", "node_type": "output.report", "category": "output", "config": {}},
+            ],
+            "edges": [
+                {"source_node_key": "m1", "source_port": "out", "target_node_key": "r1", "target_port": "in"},
+                {"source_node_key": "r1", "source_port": "out", "target_node_key": "d1", "target_port": "in"},
+                {"source_node_key": "d1", "source_port": "true", "target_node_key": "a1", "target_port": "in"},
+                {"source_node_key": "a1", "source_port": "out", "target_node_key": "m2", "target_port": "in"},
+                {"source_node_key": "m2", "source_port": "out", "target_node_key": "r1", "target_port": "in"},
+                {"source_node_key": "d1", "source_port": "false", "target_node_key": "n1", "target_port": "in"},
+                {"source_node_key": "n1", "source_port": "out", "target_node_key": "o1", "target_port": "in"},
+            ],
+        }
+        cyc_errs = _detect_structural_dag_errors(cycle_def)
+        self.assertTrue(any(e["code"] == "DAG_CYCLE_DETECTED" for e in cyc_errs))
+        cyc_msg = next(e["message"] for e in cyc_errs if e["code"] == "DAG_CYCLE_DETECTED")
+        self.assertIn("a1, d1, m2, r1", cyc_msg)
+        self.assertNotIn("n1", cyc_msg)
+        self.assertNotIn("o1", cyc_msg)
+
+        # 2. ai_modify repairs EDGE_INTO_TRIGGER (n4 -> n5 where n5 is trigger.manual) automatically
+        bad_trigger_modify = {
+            "change_summary": "Adicionar loop Trigger",
+            "rationale": "Tentativa inválida",
+            "proposed_definition": {
+                "nodes": [
+                    {
+                        "node_key": "n1",
+                        "node_type": "trigger.manual",
+                        "category": "trigger",
+                        "label": "Início",
+                        "description": "",
+                        "config_entries": [],
+                        "timeout_secs": None,
+                        "retry_max": 0,
+                        "retry_backoff_ms": 0,
+                    },
+                    {
+                        "node_key": "n4",
+                        "node_type": "logic.if_else",
+                        "category": "logic",
+                        "label": "Repetir?",
+                        "description": "",
+                        "config_entries": [],
+                        "timeout_secs": None,
+                        "retry_max": 0,
+                        "retry_backoff_ms": 0,
+                    },
+                    {
+                        "node_key": "n5",
+                        "node_type": "trigger.manual",
+                        "category": "trigger",
+                        "label": "Nova Run",
+                        "description": "",
+                        "config_entries": [],
+                        "timeout_secs": None,
+                        "retry_max": 0,
+                        "retry_backoff_ms": 0,
+                    },
+                ],
+                "edges": [
+                    {"source_node_key": "n1", "source_port": "out", "target_node_key": "n4", "target_port": "in", "condition_label": None},
+                    {"source_node_key": "n4", "source_port": "true", "target_node_key": "n5", "target_port": "in", "condition_label": None},
+                ],
+            },
+        }
+        repaired_modify = {
+            "change_summary": "Sequência finita com retry",
+            "rationale": "DAG acíclico válido",
+            "proposed_definition": {
+                "nodes": [
+                    bad_trigger_modify["proposed_definition"]["nodes"][0],
+                    bad_trigger_modify["proposed_definition"]["nodes"][1],
+                    {
+                        "node_key": "n5",
+                        "node_type": "agent.devon",
+                        "category": "ai_agent",
+                        "label": "Re-verificar Patch",
+                        "description": "",
+                        "config_entries": [{"key": "prompt", "value": "Re-run checks", "value_is_json": False}],
+                        "timeout_secs": None,
+                        "retry_max": 1,
+                        "retry_backoff_ms": 500,
+                    },
+                ],
+                "edges": [
+                    {"source_node_key": "n1", "source_port": "out", "target_node_key": "n4", "target_port": "in", "condition_label": None},
+                    {"source_node_key": "n4", "source_port": "true", "target_node_key": "n5", "target_port": "in", "condition_label": None},
+                ],
+            },
+        }
+
+        # 3. ai_generate repairs OBSIDIAN_VAULT_READ_ONLY when external vault is read-only
+        bad_obs_generate = {
+            "summary": "Criar nota no Vault",
+            "definition": {
+                "nodes": [
+                    bad_trigger_modify["proposed_definition"]["nodes"][0],
+                    {
+                        "node_key": "obs1",
+                        "node_type": "integration.obsidian",
+                        "category": "integration",
+                        "label": "Criar Nota",
+                        "description": "",
+                        "config_entries": [
+                            {"key": "operation", "value": "create_note", "value_is_json": False},
+                            {"key": "note_name", "value": "out.md", "value_is_json": False},
+                        ],
+                        "timeout_secs": None,
+                        "retry_max": 0,
+                        "retry_backoff_ms": 0,
+                    },
+                ],
+                "edges": [
+                    {"source_node_key": "n1", "source_port": "out", "target_node_key": "obs1", "target_port": "in", "condition_label": None}
+                ],
+            },
+        }
+        repaired_fs_generate = {
+            "summary": "Escrever nota na sandbox",
+            "definition": {
+                "nodes": [
+                    bad_trigger_modify["proposed_definition"]["nodes"][0],
+                    {
+                        "node_key": "fs1",
+                        "node_type": "integration.filesystem",
+                        "category": "integration",
+                        "label": "Escrever Ficheiro",
+                        "description": "",
+                        "config_entries": [
+                            {"key": "operation", "value": "write", "value_is_json": False},
+                            {"key": "relative_path", "value": "notes/out.md", "value_is_json": False},
+                        ],
+                        "timeout_secs": None,
+                        "retry_max": 0,
+                        "retry_backoff_ms": 0,
+                    },
+                ],
+                "edges": [
+                    {"source_node_key": "n1", "source_port": "out", "target_node_key": "fs1", "target_port": "in", "condition_label": None}
+                ],
+            },
+        }
+
+        captured: list[tuple[str, dict]] = []
+        harness = _ollama_harness_from_replies(
+            [
+                json.dumps(bad_trigger_modify),
+                json.dumps(repaired_modify),
+                json.dumps(bad_obs_generate),
+                json.dumps(repaired_fs_generate),
+            ],
+            captured_requests=captured,
+        )
+        svc = WorkflowAiService(ModelExecutionService(harness))
+
+        with patch.dict(os.environ, {"ORCHESTRATOR_MODE": "local"}):
+            mod_res = asyncio.run(
+                svc.ai_modify(
+                    {
+                        "workflow_name": "Patch Flow",
+                        "instruction": "Correr runs, analisar falhas e repetir",
+                        "current_definition": {"nodes": [], "edges": []},
+                        "repo_context": {"obsidian_vault_read_only": False},
+                    }
+                )
+            )
+            self.assertEqual(mod_res["proposed_definition"]["nodes"][2]["node_type"], "agent.devon")
+            self.assertTrue(mod_res["_telemetry"]["structural_repair_applied"])
+
+            gen_res = asyncio.run(
+                svc.ai_generate(
+                    {
+                        "name": "Criar Vault",
+                        "objective": "Guardar resumo em nota Markdown",
+                        "repo_context": {"obsidian_vault_read_only": True},
+                    }
+                )
+            )
+            self.assertEqual(gen_res["definition"]["nodes"][1]["node_type"], "integration.filesystem")
+            self.assertTrue(gen_res["_telemetry"]["structural_repair_applied"])
+
+        self.assertEqual(len(captured), 4)
+        self.assertIn("EDGE_INTO_TRIGGER", captured[1][1]["messages"][1]["content"])
+        self.assertIn("OBSIDIAN_VAULT_READ_ONLY", captured[3][1]["messages"][1]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

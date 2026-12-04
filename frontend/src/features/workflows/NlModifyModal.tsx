@@ -1,7 +1,10 @@
 import React, { useRef, useState } from 'react';
 import { Check, GitBranch, Loader2, MinusCircle, PlusCircle, RefreshCw, Sparkles } from 'lucide-react';
 import { Modal } from '../../components/Modal';
-import { validateNlModifySubmission } from '../sync/phase5Guards';
+import {
+  summarizeWorkflowPreviewValidation,
+  validateNlModifySubmission,
+} from '../sync/phase5Guards';
 import type { WorkflowDefinition, WorkflowDiffPreview } from './types';
 
 interface NlModifyModalProps {
@@ -229,12 +232,29 @@ export const NlModifyModal: React.FC<NlModifyModalProps> = ({
               </section>
             )}
 
-            {!preview.validation.valid && (
-              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                Validação da proposta detetou erros:{' '}
-                {preview.validation.errors.map((e) => e.message).join('; ')}
-              </div>
-            )}
+            {(() => {
+              const guidance = summarizeWorkflowPreviewValidation(preview.validation);
+              return (
+                <>
+                  {guidance.hasWarnings && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-1">
+                      <div>Avisos de validação: {guidance.warningSummary}</div>
+                      {guidance.vaultReadOnlyHint && (
+                        <div className="text-[11px] text-amber-300/90">{guidance.vaultReadOnlyHint}</div>
+                      )}
+                    </div>
+                  )}
+                  {guidance.hasErrors && (
+                    <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200 space-y-1">
+                      <div>Validação da proposta detetou erros: {guidance.errorSummary}</div>
+                      {guidance.dagTopologyHint && (
+                        <div className="text-[11px] text-rose-300/90">{guidance.dagTopologyHint}</div>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           {err && (

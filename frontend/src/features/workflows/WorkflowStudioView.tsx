@@ -94,6 +94,10 @@ export const WorkflowStudioView: React.FC = () => {
           setDraftDef(detail.current_version.definition);
           setValidation(detail.current_version.validation_report || null);
           setDirty(false);
+          void studio
+            .validateDefinition(detail.current_version.definition)
+            .then(setValidation)
+            .catch(() => {});
         }
       });
     }
@@ -126,6 +130,12 @@ export const WorkflowStudioView: React.FC = () => {
     const detail = await studio.loadWorkflowDetail(workflowId);
     syncDraftFromDetail(detail);
     setSection('builder');
+    if (detail?.current_version) {
+      void studio
+        .validateDefinition(detail.current_version.definition)
+        .then(setValidation)
+        .catch(() => {});
+    }
   };
 
   const handleAddNodeToCanvas = (nodeType: string, customX?: number, customY?: number) => {
