@@ -1,10 +1,10 @@
 # JARVIS OS — Estado de Migração Autónoma & Roadmap Consolidado
 
-- **Última Atualização (UTC):** `2026-11-30`
+- **Última Atualização (UTC):** `2026-12-04`
 - **Repositório:** `joaofarys200/ai-company-orchestrator`
-- **Branch de Trabalho:** `fix/workflow-interview-engine`
-- **Baseline `main` (Preservada Intacta):** `3ec75390e0d439c3b3548b438527394d3b9b6019`
-- **Estado Global:** **Fases 1–7 do Roadmap Gemini Live / ActionBus, Workflow Studio e Trilhos Core concluídos e validados na branch (`READY FOR PR` — Run #44 `46514931072` `success` em `a1580f9`).**
+- **Branch Canónica:** `main` (branches históricos consolidados e removidos após integração)
+- **Baseline `main` Anterior:** `3ec75390e0d439c3b3548b438527394d3b9b6019`
+- **Estado Global:** **Fases 1–7 do Roadmap Gemini Live / ActionBus, Workflow Studio (incluindo reparação DAG e preflight `VAULT_READ_ONLY`), Trilhos Core e endurecimento final integrados em `main`.**
 
 ---
 
@@ -12,13 +12,13 @@
 
 | Fase | Descrição | Estado | Registo / Ficheiros-Chave |
 | :--- | :--- | :--- | :--- |
-| **Fase 1** | Gemini Live como motor contínuo de voz duplex | **IMPLEMENTADA (Branch)** | `gemini_live.py`, `tests/test_gemini_live_phase1.py` |
-| **Fase 2** | `ActionBus` Rust & Reverse-RPC tipado | **IMPLEMENTADA (Branch)** | `src-tauri/src/workers/action_bus.rs`, `src-tauri/src/workers/reverse_rpc.rs`, `workers/common/action_bus.py`, `workers/common/domain_bridge.py`, `tests/test_phase2_action_bus_and_voice_truth.py` |
-| **Fase 3** | Unificação `PermissionGateway` & Guardrails Conversacionais | **IMPLEMENTADA (Branch)** | `src-tauri/src/permissions/{policy,gateway}.rs`, `workers/common/permission_client.py`, `security/permission_gateway/`, `backend/services/chat_mission_bridge.py`, `tests/test_phase3_permissions_and_guardrails.py` |
-| **Fase 4** | `GeminiToolHub` & Workflows Conversacionais | **IMPLEMENTADA (Branch)** | `services/gemini_tool_hub.py`, `action.dispatch` em `src-tauri/src/workflows/` e `src-tauri/src/workers/action_bus.rs`, `tests/test_phase4_gemini_tool_hub_and_workflows.py` |
-| **Fase 5** | Sincronização Visual React, Navegação & Formulários | **IMPLEMENTADA (Branch)** | `frontend/src/features/sync/{operationSyncStore,phase5Guards}.ts`, `frontend/src/transport/TauriTransportAdapter.ts`, `frontend/src/context/WebSocketContext.tsx`, `frontend/src/transport/__tests__/phase5SyncAndForms.test.ts` |
-| **Fase 6** | Orquestração Multi-Módulo Avançada & `ComputerAgent` | **IMPLEMENTADA (Branch)** | `services/computer_agent/`, `services/multi_module_orchestrator/`, `MultiModuleOrchestrationPanel.tsx`, `tests/test_phase6_orchestration_and_computer_agent.py`, `frontend/src/transport/__tests__/phase6OrchestrationSync.test.ts` |
-| **Fase 7** | Remoção de Local Voice / WS / Worker Morto & Auditoria E2E | **IMPLEMENTADA (Branch)** | Removidos `voice_service.py`, `services/voice_tts.py`, `backend/services/voice_service.py`, `server.py`, `backend/websocket/registry.py`, `workers/knowledge_worker.py` e `WebSocketGateway` (`gateway.py`); preservados `sounddevice`/`webrtcvad`/`faster-whisper`/`imageio-ffmpeg` para Gemini Live, Study, Lectures, Video e Obsidian RAG; ver `tests/test_phase7_local_voice_cleanup_e2e.py` e Secção 9 de `POST_CLEANUP_AUDIT.md`. |
+| **Fase 1** | Gemini Live como motor contínuo de voz duplex | **IMPLEMENTADA (`main`)** | `gemini_live.py`, `tests/test_gemini_live_phase1.py` |
+| **Fase 2** | `ActionBus` Rust & Reverse-RPC tipado | **IMPLEMENTADA (`main`)** | `src-tauri/src/workers/action_bus.rs`, `src-tauri/src/workers/reverse_rpc.rs`, `workers/common/action_bus.py`, `workers/common/domain_bridge.py`, `tests/test_phase2_action_bus_and_voice_truth.py` |
+| **Fase 3** | Unificação `PermissionGateway` & Guardrails Conversacionais | **IMPLEMENTADA (`main`)** | `src-tauri/src/permissions/{policy,gateway}.rs`, `workers/common/permission_client.py`, `security/permission_gateway/`, `backend/services/chat_mission_bridge.py`, `tests/test_phase3_permissions_and_guardrails.py` |
+| **Fase 4** | `GeminiToolHub` & Workflows Conversacionais | **IMPLEMENTADA (`main`)** | `services/gemini_tool_hub.py`, `action.dispatch` em `src-tauri/src/workflows/` e `src-tauri/src/workers/action_bus.rs`, `tests/test_phase4_gemini_tool_hub_and_workflows.py` |
+| **Fase 5** | Sincronização Visual React, Navegação & Formulários | **IMPLEMENTADA (`main`)** | `frontend/src/features/sync/{operationSyncStore,phase5Guards}.ts`, `frontend/src/transport/TauriTransportAdapter.ts`, `frontend/src/context/WebSocketContext.tsx`, `frontend/src/transport/__tests__/phase5SyncAndForms.test.ts` |
+| **Fase 6** | Orquestração Multi-Módulo Avançada & `ComputerAgent` | **IMPLEMENTADA (`main`)** | `services/computer_agent/`, `services/multi_module_orchestrator/`, `MultiModuleOrchestrationPanel.tsx`, `tests/test_phase6_orchestration_and_computer_agent.py`, `frontend/src/transport/__tests__/phase6OrchestrationSync.test.ts` |
+| **Fase 7** | Remoção de Local Voice / WS / Worker Morto & Auditoria E2E | **IMPLEMENTADA (`main`)** | Removidos `voice_service.py`, `services/voice_tts.py`, `backend/services/voice_service.py`, `server.py`, `backend/websocket/registry.py`, `workers/knowledge_worker.py` e `WebSocketGateway` (`gateway.py`); preservados `sounddevice`/`webrtcvad`/`faster-whisper`/`imageio-ffmpeg` para Gemini Live, Study, Lectures, Video e Obsidian RAG; ver `tests/test_phase7_local_voice_cleanup_e2e.py` e Secção 9 de `POST_CLEANUP_AUDIT.md`. |
 
 Documentos históricos de fase mantidos como referência complementar em [GEMINI_LIVE_PHASE3_MIGRATION_STATE.md](./GEMINI_LIVE_PHASE3_MIGRATION_STATE.md), [GEMINI_LIVE_PHASE4_MIGRATION_STATE.md](./GEMINI_LIVE_PHASE4_MIGRATION_STATE.md) e [POST_CLEANUP_AUDIT.md](./POST_CLEANUP_AUDIT.md).
 
@@ -37,14 +37,20 @@ Documentos históricos de fase mantidos como referência complementar em [GEMINI
 
 - **Runtime Bundle (`src-tauri/py-runtime/manifest.json`):**
   - `bundle_filename`: `runtime-bundle.zip`
-  - `bundle_sha256`: `d42eda2b0edca690cf226d4d217a166a51ba3865263f92eac223a8abd5210ba5`
-  - `bundle_size_bytes`: `189447880` (`-1 323 443` bytes face aos `190 771 323` bytes pré-Fase 7)
+  - `bundle_sha256`: `1f27f9fdf19c4e3c7dcff40ca28eef5976ca03ef9e508f770296be5a1a04584d`
+  - `bundle_size_bytes`: `189452442` (`playwright` e `pytest` excluídos de `ALLOWED_SITE_PACKAGE_PREFIXES`; `PlaywrightDomBackend` / `ComputerAgent` falham fechados com `BROWSER_BACKEND_UNAVAILABLE` + fallback `["windows_uia", "desktop_win32"]`)
   - `python_version`: `3.14.7`
   - `app_files_count`: `804` | `python_files_count`: `3529` | `site_packages_count`: `127`
   - `app_root_modules`: `["THIRD_PARTY_LICENSES.md", "database.py", "gemini_live.py", "sandbox.py", "websocket_schema.py", "workspace_policy.py"]`
 - **Workers Ativos em Produção (`WorkerPoolRole::production_roles()`):** Estritamente **4** roles (`ai`, `study`, `mission`, `voice`). O worker `knowledge` foi totalmente aposentado (17 rotas nativas em `src-tauri/src/knowledge/dispatch.rs` + 4 rotas `obsidian_rag_*` no worker `ai`), e o worker `voice` executa exclusivamente Gemini Live + diretivas `ActionBus` (sem `voice_service.py` nem duplicação `LectureWebSocketHandler`).
 - **Contrato de Mensagens WebSocket/IPC:** **`300`** `CLIENT_MESSAGE_TYPES` / `EXPECTED_MESSAGE_TYPES` e **`352`** `SERVER_MESSAGE_TYPES` sincronizados entre `websocket_schema.py`, `backend/websocket/contracts.py`, handlers Python e `frontend/src/protocol/websocket.ts`.
+- **Endurecimento Pré-PR Pós-`869070b` (2026-12-03):**
+  - Eliminado o falso sucesso em `workers/common/domain_bridge.py` (`_specialist_runner`) e `services/multi_module_orchestrator/orchestrator.py` (`_run_specialist_fallback` / `_execute_single_step`), garantindo `FAILED` / `ok: False` explícitos quando serviços/executores falham ou estão ausentes.
+  - Removidas métricas/checks/aprovações simuladas em `ProductionOperationsPanel.tsx`, `MissionDiagnosticsView.tsx` e `ReliabilityIntelligencePanel.tsx`, ligando `get_worker_health`, `system_ping` e `operationSyncStore` via Tauri IPC e expondo `UNAVAILABLE` / `NOT_IMPLEMENTED` quando não há fonte backend real.
+  - Corrigidos em `services/computer_agent/`: `_enum_visible_windows()` (assinatura real `get_window_titles_observation()`), `WindowsUiaBackend._run_ps_uia()` (`CREATE_NO_WINDOW` + `SW_HIDE`), guarda `input_available` em `chosen_method == "windows_uia"`, e falha determinística `BROWSER_BACKEND_UNAVAILABLE` no runtime empacotado sem `playwright`.
+  - Cobertura adicionada: teste Rust round-trip real `ActionBus -> workers (ai/mission)` (`phase6_action_bus_real_worker_roundtrip_computer_and_orchestration`), cobertura Win32/UIA + bundle isolado em `tests/test_phase6_orchestration_and_computer_agent.py`, e `frontend/src/transport/__tests__/diagnosticsHonesty.test.ts`.
+  - Reforço Workflow Studio & Vault read-only: detecção exata de ciclos via SCC de Tarjan em `src-tauri/src/workflows/validator.rs` (`find_cycle_member_nodes`, excluindo nós apenas a jusante), ciclo automático de reparação topológica (`EDGE_INTO_TRIGGER`, `DAG_CYCLE_DETECTED`, `OBSIDIAN_VAULT_READ_ONLY`) em `backend/services/workflow_ai_service.py` e `src-tauri/src/workflows/dispatch.rs` (`workflow_ai_modify_preview`), aviso preflight `OBSIDIAN_VAULT_READ_ONLY` + `repo_context.obsidian_vault_read_only` (mantendo bloqueio fail-closed em execução) e orientação na UI (`NlModifyModal.tsx`, `WorkflowStudioView.tsx`, `phase5Guards.ts`).
 - **Pipeline GitHub Actions ([`.github/workflows/tauri-windows-validation.yml`](../../.github/workflows/tauri-windows-validation.yml)):**
   - Dispara em `push` para `main`, `stage2.1/**`, `migration/**`, `fix/**`, `feat/**` e `pull_request` para `main`.
   - Valida frontend (`test` + `build`), instalação Playwright Chromium + 3 passes Python (incluindo Fase 7 E2E + UI WebView2/Chromium + Study/Lectures/Video/Fases 1–6), `cargo check --locked --all-targets`, `cargo test --locked`, build MSI/NSIS, smoke E2E em máquina limpa e upload de artefactos (`ci-logs/**` + instaladores `.msi` / `*-setup.exe` quando `success()`).
-  - **Validação CI concluída em `a1580f9`:** Run #44 ([`46514931072`](https://github.com/joaofarys200/ai-company-orchestrator/actions/runs/46514931072)) aprovado (`conclusion=success` em todos os passos do job Windows Tauri 2 + Rust + Frontend Build).
+  - **Últimas validações CI em branch antes das correções pré-PR no working tree:** Run #44 (`46514931072` em `a1580f9`) e Run #45 ([`46537414294`](https://github.com/joaofarys200/ai-company-orchestrator/actions/runs/46537414294) em `869070b`) concluídos com `success`.

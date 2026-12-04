@@ -1,14 +1,14 @@
-# AUDITORIA PÓS-COMMIT — ELIMINAÇÃO DE CMD E LIMPEZA DO LEGADO (PÓS-CORREÇÕES)
+# AUDITORIA PÓS-COMMIT & PRÉ-PR — CONSOLIDAÇÃO TAURI 2 E ENDURECIMENTO FINAL
 
-- **Data da Auditoria (UTC):** `2026-11-16`
-- **Branch:** `fix/eliminate-cmd-windows` (`origin/fix/eliminate-cmd-windows`)
-- **Base `main` (intocada):** `7dcd5ffb9677005a6b6faf03b24eaf4599c18b0b` (`7dcd5ff`)
-- **Cadeia de Commits Validados na Branch:**
+- **Última Auditoria (UTC):** `2026-12-04` *(histórico inicial de `2026-11-16` / `fix/eliminate-cmd-windows` preservado nas secções 1–8)*
+- **Branch Canónica:** `main` (após integração consolidada de `fix/workflow-interview-engine` sobre `869070b`)
+- **Baseline `main` Anterior:** `3ec75390e0d439c3b3548b438527394d3b9b6019` (`3ec7539`; baseline histórica inicial `7dcd5ff`)
+- **Cadeia Histórica Inicial (`fix/eliminate-cmd-windows`):**
   1. `ad2c8bfb6fe71228481d08bf2becde34aa3f27a9` (`ad2c8bf`) — Eliminação de consolas CMD, correção do runtime autónomo e limpeza de legado Electron/WS/arquivos obsoletos.
   2. `799f94d` — Restauro de `scripts/run_real_browser_qa.cjs` + fallback Playwright Edge em `RealBrowserQAValidator`, remoção de 4 ficheiros órfãos partidos (`agents/streaming_transport.py`, `scripts/model_harness_stateful_provider_diagnostic.py`, `workspace/infra_monitor/{server,anomaly_detector}.py`), limpeza de `agents.mission_recovery` e alinhamento de testes/docs.
   3. `20f72a2` — Proteção `CREATE_NO_WINDOW` e `SW_HIDE` para `multiprocessing.popen_spawn_win32` e `ProcessPoolExecutor` (`SwarmFederation`).
-  4. Commit final de documentação/licenciamento/artefactos — `THIRD_PARTY_LICENSES.md` (raiz + empacotado em `src-tauri/py-runtime/`), `scripts/prepare_python_runtime.py`, `src-tauri/py-runtime/manifest.json` e este relatório atualizado.
-- **Classificação Final:** **`READY FOR PR`**
+  4. Commit final de documentação/licenciamento/artefactos — `THIRD_PARTY_LICENSES.md` (raiz + empacotado em `src-tauri/py-runtime/`), `scripts/prepare_python_runtime.py`, `src-tauri/py-runtime/manifest.json` e relatório inicial.
+- **Classificação Atual:** **`CONSOLIDATED INTO MAIN`** (todos os trilhos integrados e validados em `main`; branches obsoletos arquivados/removidos)
 
 ---
 
@@ -181,5 +181,32 @@ Com a autorização e conclusão da **Fase 7 — Local Voice, Limpeza Final e Au
   - Removido `voice_service.py` de `APP_ROOT_MODULES` (passou a `["THIRD_PARTY_LICENSES.md", "database.py", "gemini_live.py", "sandbox.py", "websocket_schema.py", "workspace_policy.py"]`) e podados `doc/`, `.pyc`, `.pyo`, `.pdb`, `.pyi`, `.pxi`, `.pyx` e `.lib` dentro de `site-packages/`.
   - `manifest.json` (`schema_version: 1`): `bundle_size_bytes` passou de `190 771 323` para **`189 447 880` bytes** (**`-1 323 443` bytes**), `app_files_count: 804`, `python_files_count: 3529`, `site_packages_count: 127`, `bundle_sha256: d42eda2b0edca690cf226d4d217a166a51ba3865263f92eac223a8abd5210ba5`.
 - **Cobertura End-to-End adicionada:** [`tests/test_phase7_local_voice_cleanup_e2e.py`](../../tests/test_phase7_local_voice_cleanup_e2e.py) (remoção de símbolos/ficheiros legados, integridade AST de 0 imports partidos em todo o repositório, preservação de módulos Study/Lectures/Video/Obsidian/Gemini Live, boot subprocess live dos 4 workers + rejeição CLI do role `knowledge`, e validação UI WebView2/Chromium sobre `frontend/dist` com `TauriTransportAdapter`).
-- **Classificação Final (branch `fix/workflow-interview-engine`):** **`READY FOR PR`** (`fix/workflow-interview-engine -> main`). Validação verde concluída no Run #44 ([`46514931072`](https://github.com/joaofarys200/ai-company-orchestrator/actions/runs/46514931072), `conclusion=success`) sobre o commit `a1580f9` (16 commits sobre `main` `3ec7539`), seguida de commit documental/artefactos CI para publicação dos instaladores MSI/NSIS.
+- **Classificação Fase 7 (`a1580f9` / `869070b`):** Validações CI Run #44 (`46514931072`) e Run #45 ([`46537414294`](https://github.com/joaofarys200/ai-company-orchestrator/actions/runs/46537414294)) concluídas com `success` em `fix/workflow-interview-engine` (publicação `ci-logs/**` e instaladores `.msi` / `*-setup.exe`).
+
+---
+
+## 10. Resolução dos Bloqueadores Pré-Integração (`2026-12-03` / `2026-12-04`)
+
+Para concluir a consolidação final para `main`, foram aplicadas e verificadas as seguintes correções antes da unificação de branches:
+
+1. **Remoção do Falso Sucesso na Fase 6 (`workers/common/domain_bridge.py`, `services/multi_module_orchestrator/orchestrator.py`):**
+   - Removido o fallback silencioso `degraded_local_fallback` / `ok: True` em `_specialist_runner` (passa também `OrchestrationRunStore(project_root=self.project_root)` para isolamento em testes e runtime) e em `_run_specialist_fallback` quando não há executor real ou ocorre exceção no modelo.
+   - `_execute_single_step` falha explicitamente (`step_rec.status = "FAILED"`, `run.status = "FAILED"`) sempre que o resultado indicar `ok: False`, erro ou ausência de executor/serviço.
+2. **Eliminação de UI Simulada e Ligação a Telemetria IPC Real (`ProductionOperationsPanel.tsx`, `MissionDiagnosticsView.tsx`, `ReliabilityIntelligencePanel.tsx`, `runtimeDiagnosticsHelper.ts`, `TauriTransportAdapter.ts`, `WebSocketContext.tsx`):**
+   - Removidas métricas/checks sintéticos (`PID: 14820`, `118.4 ms`, `0.12%`, `127.0.0.1:8000`, `port 5173`, `INC-HTTP-5XX-01`, `HYPO-8421`, `Saudável (Healthy)`, `99.9%`, `Há 2s`, `setTimeout` a promover para `RECOVERED` / `APPROVED`).
+   - Ligados ao Core Rust via `get_worker_health` (`WorkerStatusSnapshot` dos 4 roles `ai`, `study`, `mission`, `voice`), `system_ping` e `OperationSyncStore` / `PermissionStore`; módulos estatísticos/SRE sem motor backend exibem `UNAVAILABLE` / `NOT_IMPLEMENTED`.
+   - Limpo o comentário obsoleto de `Electron IPC` em `frontend/src/context/WebSocketContext.tsx`.
+3. **Correções Reais em `services/computer_agent/` & Fecho de Lacunas de Testes:**
+   - Corrigido `_enum_visible_windows()` em `backends.py` para invocar `agents.tools.get_window_titles_observation()` sem argumento posicional inválido, ler `window_titles` e aplicar `[:30]`.
+   - Aplicado `hidden_subprocess_kwargs()` (`CREATE_NO_WINDOW` + `SW_HIDE`) em `WindowsUiaBackend._run_ps_uia`.
+   - Estendida a guarda fail-closed `input_available` em `ComputerAgent.interact` (`agent.py`) para `chosen_method == "windows_uia"`.
+   - Documentada e testada em isolamento de bundle (`PlaywrightDomBackend` + `ALLOWED_SITE_PACKAGE_PREFIXES` em `prepare_python_runtime.py` e `THIRD_PARTY_LICENSES.md`) a falha determinística `BROWSER_BACKEND_UNAVAILABLE` com fallback explícito `["windows_uia", "desktop_win32"]` quando `playwright` está ausente do bundle.
+   - Adicionado em `src-tauri/src/workers/action_bus.rs` o teste round-trip real com subprocessos Python (`phase6_action_bus_real_worker_roundtrip_computer_and_orchestration`), cobertura Win32/UIA + bundle isolado em `tests/test_phase6_orchestration_and_computer_agent.py` e guarda anti-simulação em `frontend/src/transport/__tests__/diagnosticsHonesty.test.ts`.
+4. **Workflow Studio AI Modify (Topologia DAG) & Preflight `VAULT_READ_ONLY`:**
+   - Precisão de ciclos em [`src-tauri/src/workflows/validator.rs`](../../src-tauri/src/workflows/validator.rs): `find_cycle_member_nodes` via SCC iterativo de Tarjan para excluir nós apenas a jusante do ciclo, e `validate_definition_with_project` / `compute_workflow_diff_with_project` a emitir aviso `OBSIDIAN_VAULT_READ_ONLY` quando existe escrita Obsidian associada a Vault externo só de leitura.
+   - Reparação estrutural automática + regras explícitas de grafo acíclico/Trigger em [`backend/services/workflow_ai_service.py`](../../backend/services/workflow_ai_service.py) (`_detect_structural_dag_errors`, `_run_dag_structured_with_repair`) e [`src-tauri/src/workflows/dispatch.rs`](../../src-tauri/src/workflows/dispatch.rs) (`workflow_ai_modify_preview` + `gather_safe_repo_context` expondo `obsidian_vault_read_only` e `obsidian_allowed_operations`).
+   - Orientação visual sem enfraquecer bloqueios fail-closed em [`NlModifyModal.tsx`](../../frontend/src/features/workflows/NlModifyModal.tsx), [`WorkflowStudioView.tsx`](../../frontend/src/features/workflows/WorkflowStudioView.tsx) e [`phase5Guards.ts`](../../frontend/src/features/sync/phase5Guards.ts).
+5. **Bundle Python Embarcado Regenerado ([`manifest.json`](../../src-tauri/py-runtime/manifest.json)):**
+   - `bundle_size_bytes`: **`189 452 442` bytes** | `bundle_sha256`: `1f27f9fdf19c4e3c7dcff40ca28eef5976ca03ef9e508f770296be5a1a04584d` | `app_files_count: 804` | `python_files_count: 3529` | `site_packages_count: 127`.
+
 
