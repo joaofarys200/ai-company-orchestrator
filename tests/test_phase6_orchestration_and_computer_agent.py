@@ -19,6 +19,7 @@ from services.computer_agent import (
     ContinuousPerceptionLoop,
     DesktopWin32Backend,
     PlaywrightDomBackend,
+    WindowsUiaBackend,
     classify_computer_action_risk,
     detect_dangerous_computer_input,
 )
@@ -359,12 +360,26 @@ def test_orchestrator_end_to_end_multi_agent_coordination_and_playwright_verific
                 return {"allowed": True, "request_id": pid, "authorizer": "gateway_test"}
             return {"allowed": False, "code": "PERMISSION_APPROVAL_REQUIRED", "reason": "Precisa de grant"}
 
+        async def _test_specialist(step, inputs):
+            return {
+                "ok": True,
+                "agent_id": step.owner_agent,
+                "module": step.module,
+                "action": step.action,
+                "summary": f"Etapa real de teste {step.step_id}",
+            }
+
         agent = ComputerAgent(
             browser_backend=PlaywrightDomBackend(headless=True),
             permission_evaluator=_perm,
         )
         store = OrchestrationRunStore(tmp_path / "runs")
-        orch = MultiModuleOrchestrator(store=store, computer_agent=agent, permission_evaluator=_perm)
+        orch = MultiModuleOrchestrator(
+            store=store,
+            computer_agent=agent,
+            specialist_executor=_test_specialist,
+            permission_evaluator=_perm,
+        )
         try:
             plan = orch.create_plan(
                 goal="Coordenar Alex, Clara, Devon, Computer Agent e Quinn num fluxo real",
@@ -464,8 +479,16 @@ def test_orchestrator_partial_failure_compensation_recovery_crash_resume_and_can
         async def _perm(**kwargs):
             return {"allowed": True, "request_id": kwargs.get("permission_request_id") or f"p-{kwargs.get('step_id')}", "authorizer": "gw"}
 
+        async def _specialist_ok(step, inputs):
+            return {"ok": True, "agent_id": step.owner_agent, "action": step.action}
+
         store = OrchestrationRunStore(tmp_path / "rec_runs")
-        orch = MultiModuleOrchestrator(store=store, action_bus_client=_FakeBus(), permission_evaluator=_perm)
+        orch = MultiModuleOrchestrator(
+            store=store,
+            action_bus_client=_FakeBus(),
+            specialist_executor=_specialist_ok,
+            permission_evaluator=_perm,
+        )
         try:
             # 1. Partial failure + compensate policy skips downstream step & runs compensation without faking overall success
             plan = orch.create_plan(
@@ -717,3 +740,272 @@ def test_continuous_perception_loop_detects_real_frame_changes_and_cleans_up():
         assert len(ctx.observation_history) <= 6
 
     asyncio.run(_run())
+
+
+# ── 4. Phase 6 Fail-Closed Specialist, Win32/UIA Backends & Isolated Playwright Guard ───
+
+
+def test_orchestrator_and_domain_bridge_fail_closed_without_fake_specialist_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("JARVIS_ORCHESTRATION_DIR", str(tmp_path / "fail_closed_orch"))
+
+    async def _run() -> None:
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        store = OrchestrationRunStore(tmp_path / "orch_fail_closed")
+
+        # 1. MultiModuleOrchestrator without specialist_executor MUST fail closed
+        orch_missing = MultiModuleOrchestrator(store=store)
+        plan_missing = orch_missing.create_plan(
+            goal="Garantir falha fechada sem executor",
+            steps=[
+                {"step_id": "s1", "title": "Alex analisa", "owner_agent": "alex", "module": "product", "action": "product.analyze"}
+            ],
+        )
+        run_missing = await orch_missing.execute_run(plan_missing.run_id)
+        assert run_missing.status == "FAILED"
+        assert run_missing.step_records["s1"].status == "FAILED"
+        assert "SPECIALIST_EXECUTOR_UNAVAILABLE" in (run_missing.step_records["s1"].error or "")
+
+        # 2. Specialist returning ok=False MUST NOT promote step or run to SUCCEEDED
+        async def _returning_false(step, inputs):
+            return {"ok": False, "status": "FAILED", "error_code": "MODEL_DOWN", "reason": "Ollama indisponível"}
+
+        orch_false = MultiModuleOrchestrator(store=store, specialist_executor=_returning_false)
+        plan_false = orch_false.create_plan(
+            goal="Garantir falha explícita quando executor devolve ok=False",
+            steps=[
+                {
+                    "step_id": "s1",
+                    "title": "Devon analisa",
+                    "owner_agent": "devon",
+                    "module": "coding",
+                    "action": "coding.analyze",
+                    "recovery_policy": "alternate_read_only",
+                }
+            ],
+        )
+        run_false = await orch_false.execute_run(plan_false.run_id)
+        assert run_false.status == "FAILED"
+        assert run_false.step_records["s1"].status == "FAILED"
+        assert "MODEL_DOWN" in (run_false.step_records["s1"].error or "")
+
+        # 3. DomainWorkerRuntime._specialist_runner without _services -> FAILED (no degraded_local_fallback)
+        rt_no_svc = DomainWorkerRuntime("mission", project_root=tmp_path)
+        ctx = MagicMock(spec=WorkerContext)
+        ctx.request_id = "req-fc-1"
+        ctx.raise_if_cancelled = MagicMock()
+        ctx.emit_progress = MagicMock()
+        exec_no_svc = await rt_no_svc.rpc_execute_action(
+            ctx,
+            {
+                "action": "orchestration.execute",
+                "params": {
+                    "goal": "Sem RuntimeServices no worker",
+                    "steps": [{"step_id": "s1", "title": "Analisar", "owner_agent": "alex", "module": "product", "action": "product.analyze"}],
+                },
+                "_action_bus": {"request_id": "ab-fc-1", "caller_role": "ai", "hop_count": 1, "visited_roles": ["ai"]},
+            },
+        )
+        assert exec_no_svc["state"] == "FAILED"
+        assert exec_no_svc["result"]["run"]["status"] == "FAILED"
+        assert exec_no_svc["result"]["run"]["steps"][0]["status"] == "FAILED"
+        assert "degraded_local_fallback" not in json.dumps(exec_no_svc)
+
+        # 4. DomainWorkerRuntime._specialist_runner when wf_ai.execute_agent_step raises -> FAILED
+        rt_broken_ai = DomainWorkerRuntime("mission", project_root=tmp_path)
+        rt_broken_ai._services = SimpleNamespace()  # non-None runtime sentinel
+
+        class _BrokenWfAi:
+            async def execute_agent_step(self, _params):
+                raise RuntimeError("Ollama connection refused")
+
+        rt_broken_ai._workflow_ai_service = lambda: _BrokenWfAi()  # type: ignore[assignment]
+        exec_broken = await rt_broken_ai.rpc_execute_action(
+            ctx,
+            {
+                "action": "orchestration.execute",
+                "params": {
+                    "goal": "Exceção no modelo especialista",
+                    "steps": [{"step_id": "s1", "title": "Analisar", "owner_agent": "alex", "module": "product", "action": "product.analyze"}],
+                },
+                "_action_bus": {"request_id": "ab-fc-2", "caller_role": "ai", "hop_count": 1, "visited_roles": ["ai"]},
+            },
+        )
+        assert exec_broken["state"] == "FAILED"
+        assert exec_broken["result"]["run"]["status"] == "FAILED"
+        assert "Ollama connection refused" in exec_broken["result"]["run"]["steps"][0]["error"]
+        assert "degraded_local_fallback" not in json.dumps(exec_broken)
+
+    asyncio.run(_run())
+
+
+def test_desktop_win32_and_windows_uia_backends_and_fail_closed_guard(monkeypatch: pytest.MonkeyPatch):
+    import subprocess as _sp
+    import sys
+
+    # 1. Real non-mocked call to DesktopWin32Backend._enum_visible_windows() — must NEVER silently raise TypeError
+    win32_backend = DesktopWin32Backend()
+    titles = win32_backend._enum_visible_windows()
+    assert isinstance(titles, list)
+    assert len(titles) <= 30
+    assert all(isinstance(t, str) and t.strip() for t in titles)
+
+    # Also verify direct contract alignment with agents.tools.get_window_titles_observation()
+    if sys.platform == "win32":
+        from agents.tools import get_window_titles_observation
+
+        raw_obs = get_window_titles_observation()
+        assert raw_obs["ok"] is True
+        expected_head = [str(t) for t in (raw_obs.get("window_titles") or []) if str(t).strip()][:30]
+        assert titles[:5] == expected_head[:5]
+
+    # 2. Real Win32 & UIA observe(): structured contract with honest availability (never lies in headless CI)
+    async def _run() -> None:
+        win_obs = await win32_backend.observe()
+        assert win_obs["surface"] == "desktop_win32"
+        assert "capture_available" in win_obs
+        assert "input_available" in win_obs
+        if not win_obs["capture_available"]:
+            assert win_obs["unavailable_reason"]
+
+        uia_backend = WindowsUiaBackend()
+        uia_obs = await uia_backend.observe()
+        assert uia_obs["surface"] == "windows_uia"
+        assert uia_obs["capture_method"] in {"windows_uia_tree", "windows_uia_unavailable"}
+        assert isinstance(uia_obs.get("ui_elements"), list)
+        if not uia_obs["capture_available"]:
+            assert uia_obs["unavailable_reason"]
+
+        # 3. Verify WindowsUiaBackend._run_ps_uia enforces windowless creationflags + SW_HIDE on Windows
+        if sys.platform == "win32":
+            captured_kwargs: dict[str, object] = {}
+
+            def _spy_run(cmd, **kwargs):
+                captured_kwargs.update(kwargs)
+
+                class _Done:
+                    returncode = 0
+                    stdout = json.dumps({"ok": True, "focused_element": {"name": "MockBtn"}, "ui_elements": []})
+                    stderr = ""
+
+                return _Done()
+
+            monkeypatch.setattr(_sp, "run", _spy_run)
+            out = uia_backend._run_ps_uia("Write-Output '{}'")
+            assert out["ok"] is True
+            cflags = int(captured_kwargs.get("creationflags") or 0)
+            assert cflags & 0x08000000  # CREATE_NO_WINDOW
+            assert not (cflags & 0x00000008)  # never combined with DETACHED_PROCESS
+            si = captured_kwargs.get("startupinfo")
+            assert si is not None and int(getattr(si, "wShowWindow", -1)) == 0  # SW_HIDE
+
+        # 4. ComputerAgent.interact with chosen_method == "windows_uia" MUST fail closed when input_available=False
+        class _UnavailableUia(WindowsUiaBackend):
+            def observe_sync(self, *, max_elements: int = 25):
+                return {
+                    "surface": "windows_uia",
+                    "capture_method": "windows_uia_unavailable",
+                    "capture_available": False,
+                    "input_available": False,
+                    "ui_elements": [],
+                    "focused_element": None,
+                    "unavailable_reason": "UIA_FOCUSED_ELEMENT_UNAVAILABLE",
+                }
+
+            async def execute(self, operation: str, params: dict):
+                raise AssertionError("execute() MUST NOT be called when input_available=False")
+
+        async def _always_allow(**kwargs):
+            return {"allowed": True, "request_id": kwargs.get("permission_request_id") or "perm-uia"}
+
+        agent = ComputerAgent(
+            uia_backend=_UnavailableUia(),
+            preferred_surface="windows_uia",
+            permission_evaluator=_always_allow,
+        )
+        try:
+            blocked = await agent.interact(
+                operation="invoke_control",
+                method="windows_uia",
+                params={"automation_id": "btnRun"},
+                permission_request_id="perm-uia-1",
+            )
+            assert blocked.ok is False
+            assert blocked.status == "UNAVAILABLE"
+            assert blocked.error_code == "SURFACE_INPUT_UNAVAILABLE"
+            assert "UIA_FOCUSED_ELEMENT_UNAVAILABLE" in blocked.message
+        finally:
+            await agent.close()
+
+    asyncio.run(_run())
+
+
+def test_isolated_runtime_bundle_excludes_playwright_and_fails_closed_browser_dom():
+    import subprocess
+    import sys
+    import zipfile
+    from scripts.prepare_python_runtime import ALLOWED_SITE_PACKAGE_PREFIXES, MANIFEST_PATH, OUTPUT_DIR
+
+    assert "playwright" not in ALLOWED_SITE_PACKAGE_PREFIXES
+    bundle_zip = OUTPUT_DIR / "runtime-bundle.zip"
+    if bundle_zip.is_file() and MANIFEST_PATH.is_file():
+        with zipfile.ZipFile(bundle_zip, "r") as zf:
+            names = [n.lower() for n in zf.namelist()]
+        assert not any("/site-packages/playwright" in n or "/site-packages/greenlet" in n for n in names)
+
+    repo_root = Path(__file__).resolve().parent.parent
+    probe_script = f"""
+import asyncio, json, sys
+sys.path[:] = [p for p in sys.path if "site-packages" not in p.lower()]
+sys.path.insert(0, {repo_root.as_posix()!r})
+
+from services.computer_agent import ComputerAgent, PlaywrightDomBackend
+
+async def main():
+    async def allow(**kwargs):
+        return {{"allowed": True, "request_id": kwargs.get("permission_request_id") or "p1"}}
+    dom = PlaywrightDomBackend(headless=True)
+    caps = await dom.capabilities()
+    obs = await dom.observe(url="https://example.com")
+    agent = ComputerAgent(browser_backend=dom, permission_evaluator=allow)
+    nav = await agent.interact(
+        operation="navigate",
+        method="browser_dom",
+        params={{"url": "https://example.com"}},
+        permission_request_id="p-nav-1",
+    )
+    auto_ctx = await agent.perceive(surface="auto")
+    print(json.dumps({{
+        "backend_available": dom.is_backend_available(),
+        "caps_reason": caps.unavailable_reason,
+        "obs_reason": obs.get("unavailable_reason"),
+        "obs_fallbacks": obs.get("fallback_surfaces"),
+        "nav_ok": nav.ok,
+        "nav_status": nav.status,
+        "nav_code": nav.error_code,
+        "auto_surface": auto_ctx["observed_state"]["surface"],
+    }}))
+
+asyncio.run(main())
+"""
+    # -I (isolated mode) + stripped site-packages verifies real runtime-bundle isolation without Playwright
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", probe_script],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert data["backend_available"] is False
+    assert data["caps_reason"] == "BROWSER_BACKEND_UNAVAILABLE"
+    assert data["obs_reason"] == "BROWSER_BACKEND_UNAVAILABLE"
+    assert data["obs_fallbacks"] == ["windows_uia", "desktop_win32"]
+    assert data["nav_ok"] is False
+    assert data["nav_status"] == "UNAVAILABLE"
+    assert data["nav_code"] == "BROWSER_BACKEND_UNAVAILABLE"
+    assert data["auto_surface"] in {"desktop_win32", "windows_uia"}

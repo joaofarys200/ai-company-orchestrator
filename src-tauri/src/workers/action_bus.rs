@@ -4964,6 +4964,177 @@ for raw in sys.stdin:
         assert_eq!(missing_grant["state"], "REJECTED");
         assert_eq!(missing_grant["error"]["code"], "PERMISSION_REQUIRED");
     }
+
+    #[tokio::test]
+    async fn phase6_action_bus_real_worker_roundtrip_computer_and_orchestration() {
+        let dir = tempdir().expect("tempdir");
+        let ws_root = dir.path().to_path_buf();
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("repo root").to_path_buf();
+        let canon_db = dir.path().join("phase6_real_ab.db");
+
+        let db = Arc::new(SqliteDatabase::open(&canon_db).expect("db"));
+        let gw = Arc::new(PermissionGateway::new(DEFAULT_PERMISSION_TTL));
+
+        let mut cfg = WorkerSupervisorConfig::for_workspace(ws_root)
+            .with_resource_root(repo_root)
+            .with_canonical_db_path(canon_db.clone());
+        cfg.python_executable = Some(test_python_bin());
+        cfg.ready_timeout = Duration::from_secs(30);
+        let sup = Arc::new(WorkerSupervisor::new(cfg));
+
+        let emitted_events: Arc<std::sync::Mutex<Vec<Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_ref = Arc::clone(&emitted_events);
+        let sink: WorkerEventHandler = Arc::new(move |ev| {
+            sink_ref.lock().unwrap().push(ev);
+        });
+        let bus = ActionBus::new(
+            Arc::downgrade(&sup),
+            Arc::clone(&db),
+            Some(Arc::clone(&gw)),
+            Some(sink),
+        );
+        sup.set_reverse_handler(build_composite_reverse_rpc_handler_with_bus(
+            Arc::clone(&db),
+            Arc::clone(&gw),
+            Some(Arc::clone(&bus)),
+        ))
+        .await;
+
+        // 1. Real round-trip ActionBus -> AI worker (`computer.perceive`)
+        let perceive_win32 = bus
+            .dispatch_from_ui(
+                "computer.perceive",
+                json!({ "surface": "desktop_win32" }),
+                None,
+                Some("req-p6-real-perceive-win32"),
+                false,
+            )
+            .await;
+        assert_eq!(
+            perceive_win32.state,
+            ActionState::Succeeded,
+            "unexpected computer.perceive state: {perceive_win32:?}"
+        );
+        assert_eq!(perceive_win32.target_role.as_deref(), Some("ai"));
+        let ctx_win32 = &perceive_win32.result.as_ref().unwrap()["context"];
+        assert_eq!(ctx_win32["observed_state"]["surface"], "desktop_win32");
+        assert!(ctx_win32["inferred_state"].is_object());
+        assert!(ctx_win32["expected_state"].is_object());
+
+        // browser_dom without open session/Playwright never fabricates capture availability
+        let perceive_browser = bus
+            .dispatch_from_ui(
+                "computer.perceive",
+                json!({ "surface": "browser_dom" }),
+                None,
+                Some("req-p6-real-perceive-browser"),
+                false,
+            )
+            .await;
+        assert_eq!(perceive_browser.state, ActionState::Succeeded);
+        let ctx_browser = &perceive_browser.result.as_ref().unwrap()["context"];
+        assert_eq!(ctx_browser["observed_state"]["capture_available"], false);
+        assert!(ctx_browser["observed_state"]["unavailable_reason"]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false));
+
+        // 2. Real round-trip ActionBus -> Mission worker (`orchestration.plan` & `orchestration.query`)
+        let planned = bus
+            .dispatch_from_ui(
+                "orchestration.plan",
+                json!({
+                    "goal": "Validar round-trip real ActionBus para Mission worker",
+                    "proposer": "alex",
+                    "steps": [{
+                        "step_id": "s1",
+                        "title": "Alex analisa plano",
+                        "owner_agent": "alex",
+                        "module": "product",
+                        "action": "product.analyze"
+                    }]
+                }),
+                None,
+                Some("req-p6-real-plan"),
+                false,
+            )
+            .await;
+        assert_eq!(
+            planned.state,
+            ActionState::Succeeded,
+            "unexpected orchestration.plan result: {planned:?}"
+        );
+        assert_eq!(planned.target_role.as_deref(), Some("mission"));
+        let run_id = planned.result.as_ref().unwrap()["run_id"]
+            .as_str()
+            .expect("run_id")
+            .to_string();
+
+        let queried = bus
+            .dispatch_from_ui(
+                "orchestration.query",
+                json!({ "operation": "get", "run_id": run_id }),
+                None,
+                Some("req-p6-real-query-ok"),
+                false,
+            )
+            .await;
+        assert_eq!(queried.state, ActionState::Succeeded);
+        assert_eq!(queried.result.as_ref().unwrap()["run"]["status"], "PLANNED");
+
+        // 3. Real worker rejection propagation (`ORCHESTRATION_RUN_NOT_FOUND`)
+        let missing = bus
+            .dispatch_from_ui(
+                "orchestration.query",
+                json!({ "operation": "get", "run_id": "run_inexistente_404" }),
+                None,
+                Some("req-p6-real-query-missing"),
+                false,
+            )
+            .await;
+        assert_eq!(missing.state, ActionState::Rejected);
+        assert_eq!(
+            missing.error.as_ref().unwrap().code,
+            "ORCHESTRATION_RUN_NOT_FOUND"
+        );
+
+        // 4. Real failure propagation through ActionBus -> Mission worker when specialist fails closed
+        let exec_params = json!({ "run_id": run_id });
+        let grant_id = create_approved_action_grant(
+            &gw,
+            "voice",
+            "orchestration.execute",
+            &exec_params,
+            "HIGH_RISK_MUTATION",
+        )
+        .await;
+        let exec_failed = bus
+            .handle_reverse_request(make_rev(
+                "action.dispatch",
+                json!({
+                    "action": "orchestration.execute",
+                    "params": exec_params,
+                    "permission_request_id": grant_id
+                }),
+                "voice",
+            ))
+            .await
+            .expect("action.dispatch response envelope");
+        assert_eq!(
+            exec_failed["state"], "FAILED",
+            "uninitialized specialist services must propagate FAILED, got: {exec_failed}"
+        );
+        assert_eq!(exec_failed["error"]["code"], "ORCHESTRATION_FAILED");
+        assert_eq!(exec_failed["result"]["run"]["status"], "FAILED");
+        assert_eq!(
+            exec_failed["result"]["run"]["steps"][0]["status"],
+            "FAILED"
+        );
+
+        sup.shutdown_all().await;
+    }
 }
 
 fn compile_conversational_workflow_steps(

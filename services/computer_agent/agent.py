@@ -166,8 +166,9 @@ class ComputerAgent:
         surf = str(surface or "auto").strip().lower()
         if url:
             self._last_url = url
-            self._preferred_surface = "browser_dom"
             raw = await self.browser.observe(url=url, auto_start=True)
+            if raw.get("capture_available") or self.browser.has_active_page:
+                self._preferred_surface = "browser_dom"
             prev_sha = self.context.observed.frame_sha256
             prev_dhash = self.context.observed.frame_dhash
             obs = ObservedEnvironmentState(
@@ -220,7 +221,12 @@ class ComputerAgent:
             try:
                 await self.perception_loop.capture_once()
             finally:
-                if surf != "auto" and surf != "browser_dom":
+                keep_browser_pin = (
+                    surf == "browser_dom"
+                    and self.browser.is_backend_available()
+                    and (self.browser.has_active_page or self.context.observed.capture_available)
+                )
+                if surf != "auto" and not keep_browser_pin:
                     self._preferred_surface = prev_pref
 
         if expectations:
@@ -523,8 +529,12 @@ class ComputerAgent:
                 )
 
             # For navigate, we don't require pre-existing open page; for other mutating ops, check surface readiness.
-            if op != "navigate" and not pre_obs.get("input_available") and chosen_method == "desktop_win32":
-                reason = pre_obs.get("unavailable_reason") or "Superfície desktop indisponível para input."
+            if (
+                op != "navigate"
+                and not pre_obs.get("input_available")
+                and chosen_method in {"desktop_win32", "windows_uia"}
+            ):
+                reason = pre_obs.get("unavailable_reason") or f"Superfície `{chosen_method}` indisponível para input."
                 self.context.record_action(
                     ComputerActionRecord(
                         action_id=f"cact_{uuid.uuid4().hex[:10]}",
@@ -550,19 +560,27 @@ class ComputerAgent:
                     observed_before=pre_obs,
                 )
 
-            # 3. Execute through selected controlled backend.
-            if chosen_method == "browser_dom":
-                exec_res = await self.browser.execute(op, action_params)
-            elif chosen_method == "windows_uia":
-                exec_res = await self.uia.execute(op, action_params)
-            elif chosen_method == "desktop_win32":
-                exec_res = await self.desktop.execute(op, action_params)
-            else:
-                exec_res = {"ok": False, "error": f"METHOD_NOT_IMPLEMENTED: {chosen_method}"}
+            # 3. Execute through selected controlled backend (never crash unhandled).
+            try:
+                if chosen_method == "browser_dom":
+                    exec_res = await self.browser.execute(op, action_params)
+                elif chosen_method == "windows_uia":
+                    exec_res = await self.uia.execute(op, action_params)
+                elif chosen_method == "desktop_win32":
+                    exec_res = await self.desktop.execute(op, action_params)
+                else:
+                    exec_res = {"ok": False, "error": f"METHOD_NOT_IMPLEMENTED: {chosen_method}"}
+            except Exception as exc:
+                exec_res = {"ok": False, "error": str(exc) or exc.__class__.__name__}
 
             if not isinstance(exec_res, dict) or not exec_res.get("ok"):
                 err = str((exec_res or {}).get("error") or "Falha na execução da ação computacional.")
                 status = "UNAVAILABLE" if "UNAVAILABLE" in err else "FAILED"
+                err_code = (
+                    "BROWSER_BACKEND_UNAVAILABLE"
+                    if "BROWSER_BACKEND_UNAVAILABLE" in err
+                    else ("SURFACE_INPUT_UNAVAILABLE" if "UNAVAILABLE" in err else "COMPUTER_ACTION_EXECUTION_FAILED")
+                )
                 self.context.record_action(
                     ComputerActionRecord(
                         action_id=f"cact_{uuid.uuid4().hex[:10]}",
@@ -582,7 +600,7 @@ class ComputerAgent:
                     operation=op,
                     method=chosen_method,
                     target=target_desc,
-                    error_code="COMPUTER_ACTION_EXECUTION_FAILED",
+                    error_code=err_code,
                     message=err,
                     permission_request_id=resolved_perm_id,
                     observed_before=pre_obs,

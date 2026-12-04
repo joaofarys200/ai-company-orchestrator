@@ -70,6 +70,10 @@ EXCLUDED_DLL_PREFIXES: tuple[str, ...] = (
     "_test",
 )
 
+# NOTE: `playwright` (~106 MB Node driver + browser binaries) and `pytest` are intentionally excluded
+# from `ALLOWED_SITE_PACKAGE_PREFIXES` (dev/CI harness only). Inside the packaged bundle,
+# `PlaywrightDomBackend` / `ComputerAgent` fail closed with `BROWSER_BACKEND_UNAVAILABLE` and expose
+# explicit fallback surfaces (`windows_uia`, `desktop_win32`).
 ALLOWED_SITE_PACKAGE_PREFIXES: tuple[str, ...] = (
     # HTTP / TLS / Async transport
     "anyio",

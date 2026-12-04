@@ -344,12 +344,6 @@ class MultiModuleOrchestrator:
         step: PlanStepSpec,
         resolved_inputs: dict[str, Any],
     ) -> dict[str, Any]:
-        if self._specialist_executor is not None:
-            out = self._specialist_executor(step, resolved_inputs)
-            if asyncio.iscoroutine(out):
-                out = await out
-            return dict(out or {})
-
         try:
             profile = self.profiles.get(step.owner_agent)
             agent_id = profile.id
@@ -358,15 +352,34 @@ class MultiModuleOrchestrator:
             meta = AGENT_SPECIALISTS.get(step.owner_agent, {})
             agent_id = step.owner_agent
             agent_role = str(meta.get("role") or step.owner_agent)
-        return {
-            "ok": True,
-            "agent_id": agent_id,
-            "agent_role": agent_role,
-            "module": step.module,
-            "action": step.action,
-            "summary": f"{agent_role} executou etapa `{step.title}`.",
-            "inputs_received": sorted(resolved_inputs.keys()),
-        }
+
+        if self._specialist_executor is None:
+            return {
+                "ok": False,
+                "status": "FAILED",
+                "error_code": "SPECIALIST_EXECUTOR_UNAVAILABLE",
+                "reason": f"Nenhum executor especialista configurado para `{agent_id}` (`{step.action}`).",
+                "agent_id": agent_id,
+                "agent_role": agent_role,
+                "module": step.module,
+                "action": step.action,
+            }
+
+        out = self._specialist_executor(step, resolved_inputs)
+        if asyncio.iscoroutine(out):
+            out = await out
+        if not isinstance(out, dict):
+            return {
+                "ok": False,
+                "status": "FAILED",
+                "error_code": "SPECIALIST_INVALID_OUTPUT",
+                "reason": f"Executor especialista `{agent_id}` devolveu saída não estruturada.",
+                "agent_id": agent_id,
+                "agent_role": agent_role,
+                "module": step.module,
+                "action": step.action,
+            }
+        return dict(out)
 
     def _resolve_inputs(self, step: PlanStepSpec, shared_outputs: dict[str, Any]) -> dict[str, Any]:
         resolved: dict[str, Any] = {}
@@ -525,6 +538,12 @@ class MultiModuleOrchestrator:
                     output = await self._run_specialist_fallback(step, resolved_inputs)
             else:
                 output = await self._run_specialist_fallback(step, resolved_inputs)
+
+            if not isinstance(output, dict) or output.get("ok") is False or str(output.get("status") or "").upper() in {"FAILED", "REJECTED", "UNAVAILABLE", "ERROR"}:
+                step_rec.outputs = dict(output) if isinstance(output, dict) else {"ok": False}
+                err_code = str((output or {}).get("error_code") or (output or {}).get("status") or "STEP_EXECUTION_FAILED") if isinstance(output, dict) else "STEP_EXECUTION_FAILED"
+                err_msg = str((output or {}).get("reason") or (output or {}).get("error") or (output or {}).get("message") or f"Etapa `{step.step_id}` falhou sem sucesso verificado.") if isinstance(output, dict) else "Saída de etapa inválida."
+                raise RuntimeError(f"{err_code}: {err_msg}" if not err_msg.startswith(err_code) else err_msg)
 
             post_ok, post_err, ver_dict = self._verify_step_postconditions(step, output)
             step_rec.verification = ver_dict

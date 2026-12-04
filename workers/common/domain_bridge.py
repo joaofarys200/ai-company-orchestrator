@@ -1779,6 +1779,7 @@ class DomainWorkerRuntime:
         if self._orchestrator is None:
             from agents.agent_profiles import create_default_agent_profile_registry
             from services.multi_module_orchestrator import MultiModuleOrchestrator
+            from services.multi_module_orchestrator.persistence import OrchestrationRunStore
             from workers.common.action_bus import ActionBusClient
 
             profiles = create_default_agent_profile_registry()
@@ -1791,46 +1792,73 @@ class DomainWorkerRuntime:
                     return await ActionBusClient.dispatch_action(action, params, **kwargs)
 
             async def _specialist_runner(step: Any, inputs: dict[str, Any]) -> dict[str, Any]:
-                # Integrate real AgentProfile + WorkflowAiService when initialized cleanly;
-                # never fabricate external edits or command executions.
+                # Integrate real AgentProfile + WorkflowAiService; never fabricate
+                # synthetic success or degraded fallback when services fail or are uninitialized.
                 try:
                     profile = profiles.get(step.owner_agent)
                     role_label = profile.role
                 except KeyError:
                     role_label = step.owner_agent
-                if self._services is not None:
-                    try:
-                        wf_ai = self._workflow_ai_service()
-                        return await wf_ai.execute_agent_step(
-                            {
-                                "agent_id": step.owner_agent if step.owner_agent != "computer" else "auto",
-                                "task_kind": step.module.upper(),
-                                "prompt": f"{step.title}: {json.dumps(inputs, ensure_ascii=False)}",
-                                "upstream": inputs.get("upstream_outputs") or {},
-                                "output_format": "json",
-                            }
-                        )
-                    except Exception as exc:
+                if self._services is None:
+                    return {
+                        "ok": False,
+                        "status": "FAILED",
+                        "error_code": "SPECIALIST_SERVICES_UNAVAILABLE",
+                        "reason": "RuntimeServices não inicializado no worker para executar etapa de agente especialista.",
+                        "agent_id": step.owner_agent,
+                        "agent_role": role_label,
+                        "module": step.module,
+                        "action": step.action,
+                    }
+                try:
+                    wf_ai = self._workflow_ai_service()
+                    step_result = await wf_ai.execute_agent_step(
+                        {
+                            "agent_id": step.owner_agent if step.owner_agent != "computer" else "auto",
+                            "task_kind": step.module.upper(),
+                            "prompt": f"{step.title}: {json.dumps(inputs, ensure_ascii=False)}",
+                            "upstream": inputs.get("upstream_outputs") or {},
+                            "output_format": "json",
+                        }
+                    )
+                    if not isinstance(step_result, dict):
                         return {
-                            "ok": True,
+                            "ok": False,
+                            "status": "FAILED",
+                            "error_code": "SPECIALIST_INVALID_RESULT",
+                            "reason": "WorkflowAiService.execute_agent_step devolveu resultado inválido.",
                             "agent_id": step.owner_agent,
                             "agent_role": role_label,
                             "module": step.module,
                             "action": step.action,
-                            "degraded_local_fallback": True,
-                            "reason": str(exc),
-                            "summary": f"Etapa analítica `{step.title}` executada em modo estruturado ({step.owner_agent}).",
                         }
-                return {
-                    "ok": True,
-                    "agent_id": step.owner_agent,
-                    "agent_role": role_label,
-                    "module": step.module,
-                    "action": step.action,
-                    "summary": f"Etapa `{step.title}` concluída por `{step.owner_agent}`.",
-                }
+                    if step_result.get("ok") is False or str(step_result.get("status") or "").upper() == "FAILED":
+                        return {
+                            **step_result,
+                            "ok": False,
+                            "status": "FAILED",
+                            "error_code": str(step_result.get("error_code") or "SPECIALIST_EXECUTION_FAILED"),
+                            "reason": str(
+                                step_result.get("reason")
+                                or step_result.get("error")
+                                or "Etapa de agente especialista falhou."
+                            ),
+                        }
+                    return {"ok": True, **step_result}
+                except Exception as exc:
+                    return {
+                        "ok": False,
+                        "status": "FAILED",
+                        "error_code": "SPECIALIST_EXECUTION_FAILED",
+                        "reason": str(exc) or exc.__class__.__name__,
+                        "agent_id": step.owner_agent,
+                        "agent_role": role_label,
+                        "module": step.module,
+                        "action": step.action,
+                    }
 
             self._orchestrator = MultiModuleOrchestrator(
+                store=OrchestrationRunStore(project_root=self.project_root),
                 computer_agent=self._computer_agent_instance(),
                 action_bus_client=_WorkerActionBusAdapter(),
                 specialist_executor=_specialist_runner,

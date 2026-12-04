@@ -121,8 +121,11 @@ class DesktopWin32Backend:
         try:
             from agents.tools import get_window_titles_observation
 
-            titles = get_window_titles_observation(limit=30)
-            return [str(t) for t in titles if str(t).strip()]
+            obs = get_window_titles_observation()
+            if not isinstance(obs, dict) or not obs.get("ok"):
+                return []
+            titles = obs.get("window_titles") or []
+            return [str(t) for t in titles if str(t).strip()][:30]
         except Exception:
             return []
 
@@ -291,6 +294,12 @@ class DesktopWin32Backend:
         return {"ok": True, "typed_length": len(text)}
 
     async def execute(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.is_backend_available():
+            return {
+                "ok": False,
+                "error": "BROWSER_BACKEND_UNAVAILABLE",
+                "fallback_surfaces": ["windows_uia", "desktop_win32"],
+            }
         op = str(operation or "").strip().lower()
         if op in {"click", "double_click", "right_click"}:
             x = int(params.get("x") or 0)
@@ -318,12 +327,16 @@ class WindowsUiaBackend:
         if extra_env:
             env.update(extra_env)
         try:
+            from backend.process_utils import hidden_subprocess_kwargs
+
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                env=env,
+                **hidden_subprocess_kwargs(
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    env=env,
+                ),
             )
         except Exception as exc:
             return {"ok": False, "error": f"UIA_SUBPROCESS_FAILED: {exc}"}
@@ -456,6 +469,12 @@ if ($null -ne $val -and $val -ne "") {
         )
 
     async def execute(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.is_backend_available():
+            return {
+                "ok": False,
+                "error": "BROWSER_BACKEND_UNAVAILABLE",
+                "fallback_surfaces": ["windows_uia", "desktop_win32"],
+            }
         op = str(operation or "").strip().lower()
         if op not in {"invoke_control", "type", "click"}:
             return {"ok": False, "error": f"UNSUPPORTED_UIA_OP: {op}"}
@@ -487,7 +506,33 @@ class PlaywrightDomBackend:
     def has_active_page(self) -> bool:
         return self._page is not None and not self._page.is_closed()
 
+    @staticmethod
+    def is_backend_available() -> bool:
+        import importlib.util
+
+        try:
+            return (
+                importlib.util.find_spec("playwright") is not None
+                and importlib.util.find_spec("playwright.async_api") is not None
+            )
+        except Exception:
+            return False
+
+    async def capabilities(self) -> BackendCapabilities:
+        available = self.is_backend_available()
+        return BackendCapabilities(
+            surface=self.surface,
+            capture_available=available and self.has_active_page,
+            input_available=available and self.has_active_page,
+            structural_tree_available=available,
+            unavailable_reason=None if available else "BROWSER_BACKEND_UNAVAILABLE",
+        )
+
     async def ensure_page(self, url: str | None = None) -> Any:
+        if not self.is_backend_available():
+            raise RuntimeError(
+                "BROWSER_BACKEND_UNAVAILABLE: Playwright não incluído neste runtime empacotado; use fallback explícito `windows_uia` ou `desktop_win32`."
+            )
         async with self._lock:
             if self._playwright is None:
                 from playwright.async_api import async_playwright
@@ -507,6 +552,15 @@ class PlaywrightDomBackend:
             return self._page
 
     async def observe(self, *, url: str | None = None, auto_start: bool = False) -> dict[str, Any]:
+        if not self.is_backend_available():
+            return {
+                "surface": self.surface,
+                "capture_method": "playwright_dom",
+                "capture_available": False,
+                "input_available": False,
+                "unavailable_reason": "BROWSER_BACKEND_UNAVAILABLE",
+                "fallback_surfaces": ["windows_uia", "desktop_win32"],
+            }
         if not self.has_active_page and not url and not auto_start:
             return {
                 "surface": self.surface,
@@ -568,6 +622,12 @@ class PlaywrightDomBackend:
             }
 
     async def execute(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.is_backend_available():
+            return {
+                "ok": False,
+                "error": "BROWSER_BACKEND_UNAVAILABLE",
+                "fallback_surfaces": ["windows_uia", "desktop_win32"],
+            }
         op = str(operation or "").strip().lower()
         target_url = str(params.get("url") or "").strip() or None
         page = await self.ensure_page(target_url if op == "navigate" else None)
