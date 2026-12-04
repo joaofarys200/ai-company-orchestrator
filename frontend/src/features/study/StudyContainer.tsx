@@ -1,22 +1,18 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  Library,
   BookOpen,
-  FileText,
   Bookmark,
   HelpCircle,
   Layers,
   Brain,
   Activity,
-  Sparkles,
-  Home,
   Mic,
   ChevronDown,
   Search,
 } from 'lucide-react';
 import { StudyLandingView } from './StudyLandingView';
 import { StudyLibraryView } from './StudyLibraryView';
-import { StudyReaderView } from './StudyReaderView';
+import { StudyReaderView, type StudyReaderToolbarBridge } from './StudyReaderView';
 import { StudyVideoReaderView } from './StudyVideoReaderView';
 import { StudySummaryView } from './StudySummaryView';
 import { StudyNotesView } from './StudyNotesView';
@@ -192,6 +188,8 @@ interface StudyContainerProps {
   onRequestDocumentDetails?: (docId: string) => void;
   onAddReadingNote?: (docId: string, page: number, note: string, selection?: string, sectionId?: string) => void;
   onAddHighlight?: (docId: string, page: number, selectedText: string, context?: string, color?: string) => void;
+  globalAssistantOpen?: boolean;
+  onToggleGlobalAssistant?: () => void;
 }
 
 export const StudyContainer: React.FC<StudyContainerProps> = ({
@@ -249,12 +247,15 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
   onRequestDocumentDetails,
   onAddReadingNote,
   onAddHighlight,
+  globalAssistantOpen = false,
+  onToggleGlobalAssistant,
 }) => {
   const transportSystem = useTransportSystem();
-  // Navigation — PDF/Video-first when an active or initial document exists, otherwise Landing Overview
+  // Navigation — PDF/Video-first when an active or initial document exists, otherwise Library
   const [activeTab, setActiveTab] = useState<StudyTab>(
-    initialActiveDocumentId || initialDocuments.length > 0 ? 'reader' : 'overview'
+    initialActiveDocumentId || initialDocuments.length > 0 ? 'reader' : 'library'
   );
+  const [readerBridge, setReaderBridge] = useState<StudyReaderToolbarBridge | null>(null);
   const [practiceMenuOpen, setPracticeMenuOpen] = useState<boolean>(false);
   const practiceMenuRef = useRef<HTMLDivElement | null>(null);
   const [ragQuickQuery, setRagQuickQuery] = useState<string>('');
@@ -722,64 +723,103 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[#080c12] text-slate-200">
+    <div className="flex h-full flex-col overflow-hidden bg-[#090a0d] text-[#f5f5f7]">
       {/* ============================================================ */}
-      {/* TOP NAVIGATION BAR: STREAMLINED WORKFLOW + PRACTICE GROUP    */}
+      {/* SINGLE 52px UNIFIED APPLE FROSTED STUDY TOOLBAR              */}
       {/* ============================================================ */}
-      <header className="relative z-20 flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800/80 bg-[#0b111a]/95 px-4 py-2 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header
+        data-testid="study-unified-header"
+        className="relative z-20 flex h-[52px] shrink-0 items-center justify-between gap-3 glass-bar border-b px-4"
+      >
+        {/* Left: Document Switcher + Inline PDF Pagination & Zoom */}
+        <div className="flex items-center gap-2 min-w-0">
           {documents.length > 0 ? (
-            <select
-              aria-label="Selecionar documento de estudo ativo"
-              data-testid="study-document-switcher"
-              value={activeDocumentId || ''}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                if (nextId) {
-                  setActiveDocumentId(nextId);
-                  if (activeTab === 'library' || activeTab === 'overview') {
-                    setActiveTab('reader');
+            <div className="flex items-center gap-2 rounded-lg bg-white/[0.055] border border-white/[0.08] px-2.5 py-1 max-w-[300px] min-w-0">
+              <span className="text-[#e2a878] text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#e2a878]/15 shrink-0">
+                {String(activeDocument?.source_type || 'PDF').slice(0, 5)}
+              </span>
+              <select
+                aria-label="Selecionar documento de estudo ativo"
+                data-testid="study-document-switcher"
+                value={activeDocumentId || ''}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  if (nextId) {
+                    setActiveDocumentId(nextId);
+                    if (activeTab === 'library' || activeTab === 'overview') {
+                      setActiveTab('reader');
+                    }
                   }
-                }
-              }}
-              className="max-w-[230px] sm:max-w-xs md:max-w-sm rounded-md border border-slate-700/70 bg-[#0f1722] px-2.5 py-1 text-xs font-semibold text-white outline-none hover:border-sky-400/50 focus:border-sky-400/60 cursor-pointer"
-            >
-              {documents.map((doc) => (
-                <option key={doc.document_id} value={doc.document_id}>
-                  [{doc.source_type}] {doc.title}
-                </option>
-              ))}
-            </select>
+                }}
+                className="min-w-0 flex-1 bg-transparent text-[12.5px] font-medium text-[#f5f5f7] outline-none cursor-pointer truncate [&>option]:bg-[#111318] [&>option]:text-[#f5f5f7]"
+              >
+                {documents.map((doc) => (
+                  <option key={doc.document_id} value={doc.document_id}>
+                    {doc.title}
+                  </option>
+                ))}
+              </select>
+            </div>
           ) : (
-            <span className="text-xs font-medium text-slate-400">Biblioteca vazia</span>
+            <span className="text-[12.5px] font-medium text-[#8e8e93]">Biblioteca vazia</span>
           )}
 
-          {activeDocument?.language?.toLowerCase() === 'en' && (
-            <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 border border-sky-400/20">
-              EN
-            </span>
+          {activeTab === 'reader' && readerBridge && (
+            <div
+              data-testid="study-pdf-inline-controls"
+              className="hidden lg:flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.04] border border-white/[0.06] text-[11.5px] text-[#aeaeb2] font-mono shrink-0"
+            >
+              <button
+                type="button"
+                onClick={readerBridge.onPrevPage}
+                disabled={readerBridge.currentPage <= 1}
+                className="px-1 text-[#aeaeb2] hover:text-white disabled:opacity-30 cursor-pointer"
+                title="Página anterior"
+              >
+                ‹
+              </button>
+              <span className="text-[#f5f5f7]">{readerBridge.currentPage}</span>
+              <span className="text-[#636366]">/ {readerBridge.numPages}</span>
+              <button
+                type="button"
+                onClick={readerBridge.onNextPage}
+                disabled={readerBridge.currentPage >= readerBridge.numPages}
+                className="px-1 text-[#aeaeb2] hover:text-white disabled:opacity-30 cursor-pointer"
+                title="Página seguinte"
+              >
+                ›
+              </button>
+              <span className="mx-1 text-white/15">|</span>
+              <button
+                type="button"
+                onClick={readerBridge.onZoomOut}
+                className="px-0.5 hover:text-white cursor-pointer"
+                title="Diminuir zoom"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                onClick={readerBridge.onZoomReset}
+                className="px-1 text-[#d1d1d6] hover:text-white cursor-pointer"
+                title="Repor zoom 100%"
+              >
+                {readerBridge.zoomPercent}%
+              </button>
+              <button
+                type="button"
+                onClick={readerBridge.onZoomIn}
+                className="px-0.5 hover:text-white cursor-pointer"
+                title="Aumentar zoom"
+              >
+                +
+              </button>
+            </div>
           )}
         </div>
 
-        {/* Streamlined Study Navigation Tabs */}
-        <nav
-          aria-label="Navegação do módulo de estudo"
-          className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800/90 bg-[#070b11] p-0.5 text-[11px]"
-        >
-          <button
-            id="study-nav-overview-btn"
-            type="button"
-            onClick={() => setActiveTab('overview')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
-              activeTab === 'overview'
-                ? 'bg-sky-500/20 text-sky-200 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Home className="h-3.5 w-3.5" />
-            <span>Início</span>
-          </button>
-
+        {/* Center: Apple Segmented Study Modes */}
+        <nav aria-label="Navegação do módulo de estudo" className="segmented">
           <button
             id="study-nav-library-btn"
             type="button"
@@ -787,60 +827,38 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
               setActiveTab('library');
               if (onRefreshDocuments) onRefreshDocuments();
             }}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
-              activeTab === 'library'
-                ? 'bg-sky-500/20 text-sky-200 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
+            className={`seg-item ${activeTab === 'library' || activeTab === 'overview' ? 'active' : ''}`}
           >
-            <Library className="h-3.5 w-3.5" />
-            <span>Biblioteca</span>
+            Biblioteca
           </button>
 
           <button
             id="study-nav-reader-btn"
             type="button"
             onClick={() => setActiveTab('reader')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
-              activeTab === 'reader'
-                ? 'bg-sky-500/20 text-sky-200 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
+            className={`seg-item ${activeTab === 'reader' ? 'active' : ''}`}
           >
-            <BookOpen className="h-3.5 w-3.5" />
-            <span>Leitura</span>
+            Leitura
           </button>
 
           <button
             id="study-nav-generated-doc-btn"
             type="button"
             onClick={() => setActiveTab('generated_doc')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
-              activeTab === 'generated_doc'
-                ? 'bg-sky-500/20 text-sky-200 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
+            className={`seg-item ${activeTab === 'generated_doc' ? 'active' : ''}`}
             title="Compor documento de estudo aprofundado com IA"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Documento IA</span>
+            Documento IA
           </button>
 
           <button
             id="study-nav-summary-btn"
             type="button"
             onClick={() => setActiveTab('summary')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
-              activeTab === 'summary'
-                ? 'bg-sky-500/20 text-sky-200 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
+            className={`seg-item ${activeTab === 'summary' ? 'active' : ''}`}
           >
-            <FileText className="h-3.5 w-3.5" />
-            <span>Síntese</span>
+            Síntese
           </button>
-
-          <span className="mx-0.5 h-4 w-px bg-slate-800" aria-hidden="true" />
 
           {/* Purpose-Grouped Practice Menu */}
           <div className="relative" ref={practiceMenuRef}>
@@ -850,13 +868,8 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
               type="button"
               onClick={() => setPracticeMenuOpen((v) => !v)}
               aria-expanded={practiceMenuOpen}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
-                isPracticeTabActive
-                  ? 'bg-sky-500/20 text-sky-200 font-semibold shadow-sm'
-                  : 'text-slate-300 hover:bg-white/[0.04] hover:text-white'
-              }`}
+              className={`seg-item inline-flex items-center gap-1 ${isPracticeTabActive ? 'active' : ''}`}
             >
-              <Brain className="h-3.5 w-3.5" />
               <span>{isPracticeTabActive ? practiceTabLabel[activeTab] || 'Praticar' : 'Praticar'}</span>
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
@@ -864,9 +877,9 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
             {practiceMenuOpen && (
               <div
                 data-testid="study-practice-dropdown"
-                className="absolute right-0 top-full mt-1.5 w-60 rounded-xl border border-slate-700/80 bg-[#0d141f] p-2 shadow-2xl z-40"
+                className="absolute right-0 top-full mt-2 w-60 rounded-xl border border-white/[0.11] bg-[#14161c] p-2 shadow-2xl z-40"
               >
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#636366]">
                   Estudar
                 </div>
                 <button
@@ -877,10 +890,10 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                     setPracticeMenuOpen(false);
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                    activeTab === 'notes' ? 'bg-sky-500/15 text-sky-200 font-semibold' : 'text-slate-300 hover:bg-white/[0.05]'
+                    activeTab === 'notes' ? 'bg-[#e2a878]/15 text-[#f9e1cb] font-semibold' : 'text-[#d1d1d6] hover:bg-white/[0.06]'
                   }`}
                 >
-                  <Bookmark className="h-3.5 w-3.5 text-sky-400" />
+                  <Bookmark className="h-3.5 w-3.5 text-[#e2a878]" />
                   <span>Notas Cornell</span>
                 </button>
                 <button
@@ -892,10 +905,10 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                     setPracticeMenuOpen(false);
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                    activeTab === 'flashcards' ? 'bg-sky-500/15 text-sky-200 font-semibold' : 'text-slate-300 hover:bg-white/[0.05]'
+                    activeTab === 'flashcards' ? 'bg-[#e2a878]/15 text-[#f9e1cb] font-semibold' : 'text-[#d1d1d6] hover:bg-white/[0.06]'
                   }`}
                 >
-                  <Layers className="h-3.5 w-3.5 text-sky-400" />
+                  <Layers className="h-3.5 w-3.5 text-[#e2a878]" />
                   <span>Flashcards</span>
                 </button>
                 <button
@@ -906,15 +919,15 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                     setPracticeMenuOpen(false);
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                    activeTab === 'active_recall' ? 'bg-sky-500/15 text-sky-200 font-semibold' : 'text-slate-300 hover:bg-white/[0.05]'
+                    activeTab === 'active_recall' ? 'bg-[#e2a878]/15 text-[#f9e1cb] font-semibold' : 'text-[#d1d1d6] hover:bg-white/[0.06]'
                   }`}
                 >
-                  <Brain className="h-3.5 w-3.5 text-sky-400" />
+                  <Brain className="h-3.5 w-3.5 text-[#e2a878]" />
                   <span>Recordação Ativa</span>
                 </button>
 
-                <div className="my-1.5 border-t border-slate-800/80" />
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="my-1.5 border-t hairline" />
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#636366]">
                   Avaliar
                 </div>
                 <button
@@ -926,10 +939,10 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                     setPracticeMenuOpen(false);
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                    activeTab === 'quiz' ? 'bg-sky-500/15 text-sky-200 font-semibold' : 'text-slate-300 hover:bg-white/[0.05]'
+                    activeTab === 'quiz' ? 'bg-[#e2a878]/15 text-[#f9e1cb] font-semibold' : 'text-[#d1d1d6] hover:bg-white/[0.06]'
                   }`}
                 >
-                  <HelpCircle className="h-3.5 w-3.5 text-amber-400" />
+                  <HelpCircle className="h-3.5 w-3.5 text-[#ff9f0a]" />
                   <span>Avaliações & Quizzes</span>
                 </button>
                 <button
@@ -940,15 +953,15 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                     setPracticeMenuOpen(false);
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                    activeTab === 'adaptive' ? 'bg-sky-500/15 text-sky-200 font-semibold' : 'text-slate-300 hover:bg-white/[0.05]'
+                    activeTab === 'adaptive' ? 'bg-[#e2a878]/15 text-[#f9e1cb] font-semibold' : 'text-[#d1d1d6] hover:bg-white/[0.06]'
                   }`}
                 >
-                  <Activity className="h-3.5 w-3.5 text-emerald-400" />
+                  <Activity className="h-3.5 w-3.5 text-[#30d158]" />
                   <span>Progresso & Plano Diário</span>
                 </button>
 
-                <div className="my-1.5 border-t border-slate-800/80" />
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="my-1.5 border-t hairline" />
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#636366]">
                   Criar & Registar
                 </div>
                 <button
@@ -959,16 +972,48 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                     setPracticeMenuOpen(false);
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                    activeTab === 'lectures' ? 'bg-sky-500/15 text-sky-200 font-semibold' : 'text-slate-300 hover:bg-white/[0.05]'
+                    activeTab === 'lectures' ? 'bg-[#e2a878]/15 text-[#f9e1cb] font-semibold' : 'text-[#d1d1d6] hover:bg-white/[0.06]'
                   }`}
                 >
-                  <Mic className="h-3.5 w-3.5 text-rose-400" />
+                  <Mic className="h-3.5 w-3.5 text-[#ff453a]" />
                   <span>Gravar Aula & Lição</span>
                 </button>
               </div>
             )}
           </div>
         </nav>
+
+        {/* Right: + PDF / Aula + Single Contextual Assistant Toggle */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('library');
+              if (onRefreshDocuments) onRefreshDocuments();
+            }}
+            className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.08] text-[12px] text-[#d1d1d6] hover:text-white hover:bg-white/[0.09] transition cursor-pointer whitespace-nowrap"
+          >
+            + PDF / Aula
+          </button>
+          <button
+            type="button"
+            data-testid="study-assistant-toggle"
+            onClick={() => {
+              if (activeTab === 'reader' && readerBridge) {
+                readerBridge.onToggleAssistant();
+              } else {
+                onToggleGlobalAssistant?.();
+              }
+            }}
+            className={`px-2.5 py-1.5 rounded-lg border text-[12px] font-medium transition cursor-pointer whitespace-nowrap ${
+              (activeTab === 'reader' && readerBridge ? readerBridge.assistantOpen : globalAssistantOpen)
+                ? 'bg-[#e2a878]/15 border-[#e2a878]/32 text-[#f8dec7]'
+                : 'bg-white/[0.05] border-white/[0.08] text-[#d1d1d6] hover:text-white'
+            }`}
+          >
+            Assistente
+          </button>
+        </div>
       </header>
 
       {/* ============================================================ */}
@@ -1062,6 +1107,8 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
               <StudyReaderView
                 key={activeDocument.document_id}
                 document={activeDocument}
+                hideInternalHeader={true}
+                onToolbarBridgeChange={setReaderBridge}
                 onUpdateProgress={handleUpdateProgress}
                 onSaveHighlight={handleSaveHighlight}
                 onSaveNote={handleSaveNote}

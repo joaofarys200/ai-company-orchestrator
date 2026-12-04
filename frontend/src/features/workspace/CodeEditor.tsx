@@ -94,6 +94,8 @@ interface CodeEditorProps {
   projectContext?: ProjectContextData | null;
   onReindex?: () => void;
   isIndexing?: boolean;
+  hideIntelligenceHud?: boolean;
+  createFileSignal?: number;
 }
 
 const languageByExtension: Record<string, string> = {
@@ -381,6 +383,8 @@ export function CodeEditor({
   projectContext,
   onReindex,
   isIndexing = false,
+  hideIntelligenceHud = false,
+  createFileSignal = 0,
 }: CodeEditorProps) {
   const filenames = useMemo(() => Object.keys(files).sort((left, right) => left.localeCompare(right)), [files]);
   const [fileFilter, setFileFilter] = useState('');
@@ -548,27 +552,35 @@ export function CodeEditor({
       base: 'vs-dark',
       inherit: true,
       rules: [
-        { token: 'comment', foreground: '6b7280', fontStyle: 'italic' },
+        { token: 'comment', foreground: '636366', fontStyle: 'italic' },
         { token: 'keyword', foreground: 'c084fc', fontStyle: 'bold' },
-        { token: 'string', foreground: '34d399' },
-        { token: 'number', foreground: 'f59e0b' },
-        { token: 'type', foreground: '38bdf8' },
-        { token: 'function', foreground: '60a5fa' },
+        { token: 'string', foreground: '6ee7b7' },
+        { token: 'number', foreground: 'f0c097' },
+        { token: 'type', foreground: '93c5fd' },
+        { token: 'function', foreground: 'e2a878' },
       ],
       colors: {
-        'editor.background': '#07090e',
-        'editorGutter.background': '#07090e',
-        'editorLineNumber.foreground': '#374151',
-        'editorLineNumber.activeForeground': '#9ca3af',
-        'editor.selectionBackground': '#1e3a5f',
-        'editor.inactiveSelectionBackground': '#14253d',
-        'editorCursor.foreground': '#38bdf8',
-        'editorIndentGuide.background1': '#111827',
-        'editorIndentGuide.activeBackground1': '#1f2937',
-        'editorOverviewRuler.border': '#07090e',
+        'editor.background': '#0c0d11',
+        'editorGutter.background': '#0c0d11',
+        'editorLineNumber.foreground': '#48484a',
+        'editorLineNumber.activeForeground': '#aeaeb2',
+        'editor.selectionBackground': '#2c2520',
+        'editor.inactiveSelectionBackground': '#1c1917',
+        'editorCursor.foreground': '#e2a878',
+        'editorIndentGuide.background1': '#181a20',
+        'editorIndentGuide.activeBackground1': '#2c2e38',
+        'editorOverviewRuler.border': '#0c0d11',
       },
     });
   };
+
+  useEffect(() => {
+    if (createFileSignal > 0 && onCreateFile) {
+      setSidebarOpen(true);
+      setIsCreatingFile(true);
+      setNewFilenameInput('');
+    }
+  }, [createFileSignal, onCreateFile]);
 
   const selectFile = (filename: string, line?: number) => {
     onSelectFile(filename, line);
@@ -602,34 +614,36 @@ export function CodeEditor({
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
-      <CodeIntelligenceHud
-        projectContext={
-          projectContext ?? {
-            project_id: projectId,
-            project_name: projectName,
-            root_path: rootPath,
-            entrypoints: entrypoints,
+      {!hideIntelligenceHud && (
+        <CodeIntelligenceHud
+          projectContext={
+            projectContext ?? {
+              project_id: projectId,
+              project_name: projectName,
+              root_path: rootPath,
+              entrypoints: entrypoints,
+            }
           }
-        }
-        architectureSnapshot={architectureSnapshot}
-        astState={astState}
-        onOpenEntrypoint={(path) => selectFile(path)}
-        onReindex={onReindex}
-        onOpenArchitecture={onOpenArchitecture}
-        onSearchSymbols={() => setInsightsOpen(true)}
-        isIndexing={isIndexing}
-      />
-      <div className="relative flex min-h-0 flex-1 overflow-hidden rounded-b-lg border border-slate-800/90 bg-[#080c12] shadow-2xl">
+          architectureSnapshot={architectureSnapshot}
+          astState={astState}
+          onOpenEntrypoint={(path) => selectFile(path)}
+          onReindex={onReindex}
+          onOpenArchitecture={onOpenArchitecture}
+          onSearchSymbols={() => setInsightsOpen(true)}
+          isIndexing={isIndexing}
+        />
+      )}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden bg-[#0c0d11]">
       {/* ── 1. Sidebar Explorer (Consolidated without redundant icon rail) ── */}
       {sidebarOpen && (
         <>
           <aside
             style={{ width: explorerWidth }}
-            className="absolute inset-y-0 left-0 z-20 flex shrink-0 flex-col border-r border-slate-800/80 bg-[#0b111a] md:relative md:left-auto md:z-auto"
+            className="absolute inset-y-0 left-0 z-20 flex shrink-0 flex-col border-r hairline glass-surface md:relative md:left-auto md:z-auto"
           >
             {/* Header */}
-            <div className="flex h-10 items-center justify-between border-b border-slate-800/80 px-3">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Explorador</span>
+            <div className="flex h-10 items-center justify-between border-b hairline px-3">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#636366]">Ficheiros</span>
               <div className="flex items-center gap-1.5">
                 {dirtyFiles.size > 0 && (
                   <span
@@ -753,16 +767,16 @@ export function CodeEditor({
       )}
 
       {/* ── 3. Main Editor Body ── */}
-      <section className="flex min-w-0 flex-1 flex-col bg-[#080c12]">
+      <section className="flex min-w-0 flex-1 flex-col bg-[#0c0d11]">
         {/* Editor Tabs + Inline Explorer & Symbols Toggles */}
-        <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b border-slate-800/80 bg-[#0b111a] px-2 gap-1">
+        <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b hairline bg-[#111318] px-2.5 gap-1">
           <button
             type="button"
             onClick={() => setSidebarOpen((current) => !current)}
-            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition cursor-pointer shrink-0 ${
+            className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition cursor-pointer shrink-0 ${
               sidebarOpen
-                ? 'border-sky-400/30 bg-sky-500/15 text-sky-200'
-                : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:text-white'
+                ? 'border-[#e2a878]/35 bg-[#e2a878]/14 text-[#fae1ca]'
+                : 'border-white/[0.08] bg-white/[0.03] text-[#8e8e93] hover:text-white'
             }`}
             title="Mostrar/ocultar explorador de ficheiros"
           >
@@ -774,10 +788,10 @@ export function CodeEditor({
           <button
             type="button"
             onClick={() => setInsightsOpen((current) => !current)}
-            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition cursor-pointer shrink-0 mr-1 ${
+            className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition cursor-pointer shrink-0 mr-1 ${
               insightsOpen
-                ? 'border-indigo-400/30 bg-indigo-500/15 text-indigo-200'
-                : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:text-white'
+                ? 'border-[#e2a878]/35 bg-[#e2a878]/14 text-[#fae1ca]'
+                : 'border-white/[0.08] bg-white/[0.03] text-[#8e8e93] hover:text-white'
             }`}
             title="Símbolos e referências do projeto"
           >
@@ -785,7 +799,7 @@ export function CodeEditor({
             <span className="hidden lg:inline">Símbolos</span>
           </button>
 
-          <div className="h-4 w-px bg-slate-800 mx-0.5 shrink-0" />
+          <div className="h-4 w-px bg-white/[0.08] mx-0.5 shrink-0" />
 
           {visibleOpenFiles.map((filename) => {
             const active = filename === selectedFile;
@@ -793,10 +807,10 @@ export function CodeEditor({
             return (
               <div
                 key={filename}
-                className={`group flex h-7 min-w-32 max-w-56 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs transition-all ${
+                className={`group flex h-7 min-w-32 max-w-56 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs transition ${
                   active
-                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/30 font-medium'
-                    : 'text-gray-400 hover:bg-white/[0.04] hover:text-gray-200 border border-transparent'
+                    ? 'bg-white/[0.09] text-[#f5f5f7] border border-white/[0.11] font-medium'
+                    : 'text-[#8e8e93] hover:bg-white/[0.04] hover:text-[#e5e5ea] border border-transparent'
                 }`}
                 title={filename}
               >

@@ -9,8 +9,8 @@ interface SidebarOrbIndicatorProps {
 }
 
 /**
- * Compact orbital indicator mounted at the top of the unified navigation rail.
- * Mirrors JARVIS runtime/voice state and opens the integrated Início / Dashboard view.
+ * Compact Apple-style copper mini-orb mounted at the top of the 72px navigation rail.
+ * Clicking returns directly to the original standby HologramCore Orb screen.
  */
 export const SidebarOrbIndicator: React.FC<SidebarOrbIndicatorProps> = ({
   active,
@@ -20,42 +20,29 @@ export const SidebarOrbIndicator: React.FC<SidebarOrbIndicatorProps> = ({
 }) => {
   const voiceMeta = getVoiceVisualMeta(voiceStatus);
   const isLive = voiceMeta.isActive || systemStatus === 'PROCESSING';
-  const coreColor =
-    voiceStatus !== 'offline' && voiceStatus !== 'idle'
-      ? voiceMeta.hex
-      : systemStatus === 'ONLINE' || systemStatus === 'PROCESSING'
-        ? '#d99a6c'
-        : '#64748b';
 
   return (
     <button
       type="button"
-      data-testid="rail-domain-dashboard"
+      data-testid="rail-return-orb"
       onClick={onClick}
-      title="Início — Orbe JARVIS & Resumo Operacional"
-      className={`group relative mb-1 flex h-10 w-10 items-center justify-center rounded-xl border transition cursor-pointer ${
-        active
-          ? 'border-[#d99a6c]/45 bg-[#d99a6c]/12 shadow-[0_0_16px_rgba(217,154,108,0.18)]'
-          : 'border-slate-800/90 bg-[#0f1722] hover:border-[#d99a6c]/35 hover:bg-[#141e2e]'
-      }`}
+      title="Voltar à Orbe JARVIS"
+      className="group mb-2 flex flex-col items-center gap-1 cursor-pointer focus-visible:outline-none"
     >
-      {active && <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-[#d99a6c]" />}
-      <span className="relative flex h-6 w-6 items-center justify-center">
-        <span
-          className={`absolute inset-0 rounded-full border border-dashed opacity-70 ${
-            isLive ? 'animate-spin' : ''
-          }`}
-          style={{ borderColor: coreColor, animationDuration: '9s' }}
-        />
-        <span
-          className={`h-2.5 w-2.5 rounded-full transition-transform group-hover:scale-110 ${
-            isLive ? 'animate-pulse' : ''
-          }`}
-          style={{
-            backgroundColor: coreColor,
-            boxShadow: `0 0 10px ${coreColor}`,
-          }}
-        />
+      <span
+        className={`mini-orb relative flex items-center justify-center ${
+          active ? 'ring-2 ring-[#e2a878]/50' : ''
+        } ${isLive ? 'animate-pulse' : ''}`}
+      >
+        {voiceMeta.isActive && (
+          <span
+            className="h-2 w-2 rounded-full"
+            style={{ backgroundColor: voiceMeta.hex, boxShadow: `0 0 8px ${voiceMeta.hex}` }}
+          />
+        )}
+      </span>
+      <span className="text-[9px] font-medium text-[#8e8e93] group-hover:text-[#f5d7bc] transition-colors">
+        Orbe
       </span>
     </button>
   );

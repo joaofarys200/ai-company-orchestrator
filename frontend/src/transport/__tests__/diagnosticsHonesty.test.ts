@@ -176,4 +176,37 @@ describe('Diagnostics UI Honesty & Real Tauri Worker Telemetry', () => {
     assert.equal(failed, null);
     transport.dispose();
   });
+
+  it('blocks simulated metrics and fake approvals in ComputerAgentView and SentinelDashboard', () => {
+    const computerSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/computer/ComputerAgentView.tsx'),
+      'utf8'
+    );
+    const sentinelSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/sentinel/SentinelDashboard.tsx'),
+      'utf8'
+    );
+    const combined = `${computerSrc}\n${sentinelSrc}`;
+
+    const forbiddenPatterns: RegExp[] = [
+      /127\.0\.0\.1:8000/,
+      /PID:\s*14820|PID\s+14820/,
+      /Portal Faturas/,
+      /3\/3 testes OK/,
+      /FASE S2: CONTINUOUS WATCHDOG/,
+    ];
+    for (const pat of forbiddenPatterns) {
+      assert.equal(
+        pat.test(combined),
+        false,
+        `Forbidden simulated/legacy text matched in ComputerAgentView or SentinelDashboard: ${pat.source}`
+      );
+    }
+
+    assert.match(computerSrc, /refreshComputerContext/);
+    assert.match(computerSrc, /cancelActionOperation/);
+    assert.match(computerSrc, /usePermissionStore/);
+    assert.match(sentinelSrc, /runtimeWorkerHealth/);
+    assert.match(sentinelSrc, /usePermissionStore/);
+  });
 });

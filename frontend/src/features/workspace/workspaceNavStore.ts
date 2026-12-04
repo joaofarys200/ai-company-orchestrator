@@ -29,6 +29,7 @@ const DOMAIN_DEFAULT_TAB: Record<UnifiedDomain, UnifiedTabType> = {
   dashboard: 'dashboard',
   study: 'study',
   project: 'files',
+  computer: 'computer',
   obsidian: 'knowledge',
   workflow: 'workflows',
   missions: 'mission_control',
@@ -46,6 +47,7 @@ const VALID_TABS_BY_DOMAIN: Record<UnifiedDomain, ReadonlySet<UnifiedTabType>> =
     'preview',
     'terminal',
   ]),
+  computer: new Set<UnifiedTabType>(['computer']),
   obsidian: new Set<UnifiedTabType>(['knowledge', 'rules']),
   workflow: new Set<UnifiedTabType>(['workflows']),
   missions: new Set<UnifiedTabType>(['mission_control', 'planner', 'debates']),
@@ -124,6 +126,17 @@ export class WorkspaceNavigationStoreManager {
     const targetTab = resolveTabForDomain(domain, this.state.lastTabByDomain);
     this.setActiveTab(targetTab);
     return targetTab;
+  }
+
+  /**
+   * Synchronizes the active tab immediately when WorkspaceViewer mounts or opens
+   * from an Orb dock click so a single click never gets stuck on `'dashboard'`.
+   */
+  syncFromBoardDomain(domain?: UnifiedDomain | null): UnifiedTabType {
+    if (!domain) {
+      return this.state.activeTab;
+    }
+    return this.switchDomain(domain);
   }
 
   setViewScroll(viewKey: string, scrollTop: number): void {

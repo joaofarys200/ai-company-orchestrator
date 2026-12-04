@@ -90,6 +90,7 @@ import type {
   StudyModesBridge,
 } from '../features/study/types';
 import {
+  buildComputerSpatialBoard,
   buildDashboardSpatialBoard,
   buildMissionsSpatialBoard,
   buildStudySpatialBoard,
@@ -100,6 +101,7 @@ import {
   type SpatialBoardData,
   type SpatialBoardDomain,
 } from '../features/board/boardBuilders';
+import { workspaceNavStore } from '../features/workspace/workspaceNavStore';
 import type {
   ChatAttachment,
   ChatSession,
@@ -483,8 +485,6 @@ interface WebSocketContextType {
   cancelStudyOperation: (operationId: string, documentId?: string) => void;
   activeDomain: SpatialBoardDomain;
   setActiveDomain: (domain: SpatialBoardDomain) => void;
-  spatialOverviewOpen: boolean;
-  setSpatialOverviewOpen: (open: boolean) => void;
   activeBoard: SpatialBoardData | null;
   focusedCardId: string | null;
   openSpatialBoard: (domain?: SpatialBoardDomain, query?: string) => void;
@@ -683,7 +683,6 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const activeStudyContextRef = useRef<StudyUiContextPayload>({});
   const [activeDomain, setActiveDomainState] = useState<SpatialBoardDomain>('study');
   const activeDomainRef = useRef<SpatialBoardDomain>('study');
-  const [spatialOverviewOpen, setSpatialOverviewOpen] = useState<boolean>(false);
   const [activeBoard, setActiveBoard] = useState<SpatialBoardData | null>(null);
   const [focusedCardId, setFocusedCardId] = useState<string | null>(null);
 
@@ -4122,9 +4121,15 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setFocusedCardId(null);
       activeDomainRef.current = domain;
       setActiveDomainState(domain);
+      workspaceNavStore.syncFromBoardDomain(domain);
 
       if (domain === 'dashboard') {
         setActiveBoard(buildDashboardSpatialBoard());
+        return;
+      }
+
+      if (domain === 'computer') {
+        setActiveBoard(buildComputerSpatialBoard());
         return;
       }
 
@@ -4944,8 +4949,6 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cancelStudyOperation,
         activeDomain,
         setActiveDomain,
-        spatialOverviewOpen,
-        setSpatialOverviewOpen,
         activeBoard,
         focusedCardId,
         openSpatialBoard,
