@@ -136,6 +136,7 @@ class CodingSession:
     product_acceptance_report: dict[str, Any] | None = None
     acceptance_level: str | None = None
     gate_status: str | None = None
+    patch_metrics: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -311,9 +312,78 @@ class CodingSessionService:
             dependency_requirements=[dep.to_dict() for dep in dependency_reqs],
             permission_request_id=perm_request_id,
             status=session_status,
+            patch_metrics=self._compute_session_patch_metrics(prepared),
         )
         self._save(session)
         return session
+
+    @staticmethod
+    def _compute_session_patch_metrics(
+        prepared_changes: list[dict[str, Any]],
+        *,
+        context_metrics: dict[str, Any] | None = None,
+        validation_results: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        lines_added = 0
+        lines_removed = 0
+        for ch in prepared_changes:
+            diff_txt = str(ch.get("unified_diff") or "")
+            for line in diff_txt.splitlines():
+                if line.startswith("+++") or line.startswith("---") or line.startswith("@@"):
+                    continue
+                if line.startswith("+"):
+                    lines_added += 1
+                elif line.startswith("-"):
+                    lines_removed += 1
+        vals = validation_results or []
+        passed = sum(1 for r in vals if r.get("exit_code") == 0)
+        metrics: dict[str, Any] = {
+            "lines_added": lines_added,
+            "lines_removed": lines_removed,
+            "validation_passed": passed,
+            "validation_total": len(vals),
+            "surgical_context_used": False,
+        }
+        if context_metrics:
+            metrics.update(context_metrics)
+        return metrics
+
+    async def run_surgical_patch(
+        self,
+        project_id: str,
+        *,
+        relative_path: str,
+        objective: str,
+        symbol_name: str | None = None,
+        requester: Any | None = None,
+        test_runner: Any | None = None,
+        test_command: list[str] | str | None = None,
+        max_attempts: int = 3,
+    ) -> dict[str, Any]:
+        """Run the compact 9B AST SEARCH/REPLACE surgical loop on a target project file."""
+        from intelligence.surgical_patch import SurgicalPatchEngine
+
+        assessment = SafetyClassifier.evaluate(objective)
+        if not assessment.is_allowed:
+            raise SafetyRefusalError(assessment)
+        context = self.projects.open_project(project_id)
+        graph = self.projects.load_index(project_id)
+        engine = SurgicalPatchEngine(context.root_path, max_attempts=max_attempts)
+        result = await engine.run_surgical_patch_loop(
+            relative_path=relative_path,
+            objective=assessment.sanitized_intent,
+            symbol_name=symbol_name,
+            graph=graph,
+            requester=requester,
+            test_runner=test_runner,
+            test_command=test_command,
+        )
+        if result.ok:
+            try:
+                self.projects.index_project(project_id)
+            except Exception:
+                pass
+        return result.to_dict()
 
     async def create_assisted_session(
         self,
@@ -337,11 +407,20 @@ class CodingSessionService:
                 graph = self.projects.load_index(project_id)
 
         target_objective = assessment.sanitized_intent
+        from intelligence.surgical_patch import build_surgical_file_context_map
+
+        raw_files = self._limited_files(self.projects.read_project_files(project_id))
+        surgical_files, surgical_ctx_metrics = build_surgical_file_context_map(
+            context.root_path,
+            raw_files,
+            objective=target_objective,
+            graph=graph,
+        )
         request_payload = {
             "objective": target_objective,
             "project_context": context.to_dict(),
             "symbols": graph,
-            "files": self._limited_files(self.projects.read_project_files(project_id)),
+            "files": surgical_files,
             "safety_assessment": assessment.to_dict(),
         }
         if _is_visual_only_objective(objective):
@@ -360,7 +439,14 @@ class CodingSessionService:
                 objective=objective,
                 changes=changes,
             )
-            return self.create_session(project_id, objective, changes, risks)
+            session = self.create_session(project_id, objective, changes, risks)
+            session.patch_metrics = self._compute_session_patch_metrics(
+                session.proposed_changes,
+                context_metrics=surgical_ctx_metrics,
+                validation_results=session.validation_results,
+            )
+            self._save(session)
+            return session
 
         first_raw = await _maybe_await(selected_requester, request_payload, None)
         try:
@@ -421,6 +507,16 @@ class CodingSessionService:
             healed = self._attempt_auto_repair(session, root)
             if healed:
                 mandatory_failed = False
+
+        session.patch_metrics = self._compute_session_patch_metrics(
+            session.proposed_changes,
+            context_metrics={
+                k: v
+                for k, v in (session.patch_metrics or {}).items()
+                if k not in {"lines_added", "lines_removed", "validation_passed", "validation_total"}
+            },
+            validation_results=session.validation_results,
+        )
 
         # Avaliação de Aceitação de Produto via ProductDeliveryGate
         delivery_report = ProductDeliveryGate.evaluate_delivery(
@@ -1816,17 +1912,12 @@ def _prune_payload_for_visual_objective(payload: dict[str, Any]) -> dict[str, An
     return pruned
 
 
-def _estimate_context_tokens(*texts: str, output_tokens: int = 4096) -> int:
-    """Smallest 2048-aligned context that fits prompt + output (16k..32k).
-
-    Keeping the floor at 16384 matches TaskProfileRegistry and OLLAMA_NUM_CTX
-    so Ollama does not unload/reload the model when switching between chat,
-    agentic tool calls, and coding plans.
-    """
+def _estimate_context_tokens(*texts: str, output_tokens: int = 2048) -> int:
+    """Smallest 2048-aligned context that fits prompt + output (4k..16k) tuned for local 9B models."""
     prompt_tokens = sum(len(text) for text in texts) // 3 + 1
     needed = prompt_tokens + output_tokens
     aligned = ((needed + 2047) // 2048) * 2048
-    return max(16384, min(32768, aligned))
+    return max(4096, min(16384, aligned))
 
 
 def _plan_timeout_seconds() -> float:

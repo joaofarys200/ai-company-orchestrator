@@ -1,6 +1,7 @@
-//! Native Rust fast-path dispatcher for all 15 Knowledge / Obsidian Vault routes.
+//! Native Rust fast-path dispatcher for all 17 Knowledge / Obsidian Vault routes.
 //!
 //! Replaces `workers/knowledge_worker.py` (`WorkerPoolRole::Knowledge`) in production:
+//! - External Vault association (`obsidian_get_vault_status`, `obsidian_remove_vault`)
 //! - Vault note CRUD (`get_notes`, `read_note`, `save_note`)
 //! - Rust-owned SQLite memory CRUD (`get_rules`, `delete_rule`, `delete_architecture`, `delete_decision`)
 //! - Graph Engine diagnostics, quality audits, safe enrichment, CAS rollback & bounded batches

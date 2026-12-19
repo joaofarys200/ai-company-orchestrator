@@ -11,6 +11,7 @@ export type SpatialBoardDomain =
   | 'study'
   | 'obsidian'
   | 'project'
+  | 'computer'
   | 'sentinel'
   | 'workflow'
   | 'missions';
@@ -188,6 +189,20 @@ export function buildMissionsSpatialBoard(missionsCount = 0): SpatialBoardData {
     cards: [
       { id: 'card_missions_control', title: 'Controlo de Execução', kind: 'stat', type: 'stat' },
       { id: 'card_missions_dag', title: 'Planeador DAG & Debates', kind: 'insight', type: 'insight' },
+    ],
+  };
+}
+
+export function buildComputerSpatialBoard(): SpatialBoardData {
+  return {
+    boardId: 'board_computer_agent',
+    domain: 'computer',
+    title: 'Ecrã & Ações (Computer Agent)',
+    subtitle: 'Observação Win32 / UIA / Browser com aprovação HITL verificada',
+    statusBadge: 'Computer Agent',
+    cards: [
+      { id: 'card_computer_live', title: 'Observação de Ecrã & Alvos UIA', kind: 'video', type: 'video' },
+      { id: 'card_computer_plan', title: 'Plano de Ação Verificado', kind: 'insight', type: 'insight' },
     ],
   };
 }

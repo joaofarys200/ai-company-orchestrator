@@ -185,6 +185,64 @@ class PermissionBridgeClient:
         return raw
 
     @staticmethod
+    async def request_approval(
+        *,
+        action: str,
+        resource: str = "",
+        reason: str = "",
+        risk_level: str = "LOW_RISK_MUTATION",
+        tool_name: str | None = None,
+        affected_resources: list[str] | None = None,
+        project_id: str | None = None,
+        mission_id: str | None = None,
+        operation_id: str | None = None,
+        confirmation_id: str | None = None,
+        params: dict[str, Any] | None = None,
+        timeout_ms: int = 120_000,
+        rpc_server: Any | None = None,
+    ) -> dict[str, Any]:
+        """Create a HITL request in Rust PermissionGateway and await the human decision."""
+        server = _action_bus._resolve_rpc_server(rpc_server)
+        if server is None:
+            raise PermissionBridgeUnavailableError(
+                "PermissionGateway Rust indisponível para aguardar aprovação humana."
+            )
+        clamped_ms = max(1_000, min(int(timeout_ms), 300_000))
+        payload: dict[str, Any] = {
+            "action": action,
+            "tool_name": tool_name or action,
+            "resource": resource,
+            "reason": reason,
+            "risk_level": risk_level,
+            "affected_resources": list(affected_resources or ([resource] if resource else [])),
+            "timeout_ms": clamped_ms,
+        }
+        if project_id:
+            payload["project_id"] = project_id
+        if mission_id:
+            payload["mission_id"] = mission_id
+        if operation_id:
+            payload["operation_id"] = operation_id
+        if confirmation_id:
+            payload["confirmation_id"] = confirmation_id
+        if params is not None:
+            payload["params"] = dict(params)
+
+        try:
+            raw = await server.send_reverse_request(
+                "permission.request_approval",
+                payload,
+                timeout_ms=clamped_ms + 5_000,
+            )
+        except BaseException as exc:
+            raise _map_rpc_error(exc) from exc
+        if not isinstance(raw, dict) or not raw.get("decision"):
+            raise PermissionBridgeUnavailableError(
+                "Resposta inválida de permission.request_approval (decision em falta)."
+            )
+        return raw
+
+    @staticmethod
     async def approve_request(
         request_id: str,
         *,

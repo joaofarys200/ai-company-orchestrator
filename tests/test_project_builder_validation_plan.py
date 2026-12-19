@@ -323,7 +323,7 @@ class ProjectBuilderValidationPlanTest(unittest.IsolatedAsyncioTestCase):
             "dependencies": [],
             "files": [
                 {"path": "package.json", "content": json.dumps(package)},
-                {"path": "index.html", "content": "<!doctype html><main id='app'></main><script>fetch('/api/notes')</script>"},
+                {"path": "index.html", "content": "<!doctype html><html><head><meta charset='utf-8'><title>Notes</title><style>body{font-family:sans-serif;padding:16px;}</style></head><body><main id='app'><h1>Notes</h1></main><script>fetch('/api/notes')</script></body></html>"},
                 {"path": "server.js", "content": server},
                 {"path": "data/notes.json", "content": "[]\n"},
                 {"path": "tests/test.js", "content": test_script},

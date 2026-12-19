@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 import os
 import threading
@@ -38,6 +40,7 @@ class OllamaExecutionOptions:
     keep_alive: str | None = None
     require_readiness: bool = False
     require_done: bool = False
+    allow_reduced_context_retry: bool = True
     output_character_limit: int | None = None
     event_callback: ProviderEventCallback | None = None
     cancellation_check: Callable[[], bool] | None = None
@@ -82,6 +85,106 @@ class OllamaStructuredOutputUnsupportedError(
 
 
 _OLLAMA_GPU_SEM = threading.Semaphore(1)
+
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_OLLAMA_IMAGE_MAX_WIDTH = 1024
+DEFAULT_OLLAMA_IMAGE_MAX_BYTES = 220_000
+
+
+def prepare_ollama_image(
+    image_input: bytes | str,
+    *,
+    max_width: int = DEFAULT_OLLAMA_IMAGE_MAX_WIDTH,
+    max_bytes: int = DEFAULT_OLLAMA_IMAGE_MAX_BYTES,
+    image_format: str = "JPEG",
+    quality: int = 78,
+) -> str:
+    """Deterministically resize/compress an image to bounded base64 for Ollama `/api/chat`.
+
+    Accepts raw PNG/JPEG bytes, raw base64 strings, or `data:image/...;base64,...` data URLs.
+    Returns clean base64 (without a `data:` prefix) bounded to `max_width` and `max_bytes`.
+    """
+    if isinstance(image_input, (bytes, bytearray)):
+        raw_bytes = bytes(image_input)
+    elif isinstance(image_input, str):
+        cleaned = image_input.strip()
+        if not cleaned:
+            raise ValueError("Imagem base64 vazia.")
+        if cleaned.startswith("data:") and "," in cleaned:
+            cleaned = cleaned.split(",", 1)[1].strip()
+        try:
+            raw_bytes = base64.b64decode(cleaned, validate=True)
+        except Exception as exc:
+            raise ValueError(f"Imagem base64 invalida: {exc}") from exc
+    else:
+        raise TypeError("prepare_ollama_image requer bytes ou string base64.")
+
+    if not raw_bytes:
+        raise ValueError("Imagem vazia.")
+
+    target_max_width = max(64, int(max_width))
+    target_max_bytes = max(8_192, int(max_bytes))
+    fmt = "PNG" if str(image_format or "").strip().upper() == "PNG" else "JPEG"
+
+    try:
+        from PIL import Image
+    except ImportError:
+        if len(raw_bytes) > target_max_bytes:
+            raise ValueError(
+                f"Imagem excede limite ({len(raw_bytes)} > {target_max_bytes} bytes) e Pillow indisponivel."
+            )
+        return base64.b64encode(raw_bytes).decode("ascii")
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as src_img:
+            img = src_img.copy()
+    except Exception as exc:
+        raise ValueError(f"Nao foi possivel descodificar imagem: {exc}") from exc
+
+    if fmt == "JPEG":
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+    elif img.mode not in ("RGB", "RGBA", "L"):
+        img = img.convert("RGBA")
+
+    w, h = img.size
+    if w > target_max_width or h > target_max_width:
+        scale = min(target_max_width / max(w, 1), target_max_width / max(h, 1))
+        new_size = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
+        img = img.resize(new_size, Image.Resampling.LANCZOS)
+
+    def _encode(candidate_img: Any, q: int, encode_fmt: str) -> bytes:
+        buf = io.BytesIO()
+        if encode_fmt == "JPEG":
+            rgb = candidate_img.convert("RGB") if candidate_img.mode != "RGB" else candidate_img
+            rgb.save(buf, format="JPEG", quality=q, optimize=True)
+        else:
+            candidate_img.save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+
+    qualities = (max(35, min(95, int(quality))), 64, 50, 38) if fmt == "JPEG" else (quality,)
+    working = img
+    encoded = b""
+    for _scale_round in range(4):
+        for q in qualities:
+            encoded = _encode(working, q, fmt)
+            if len(encoded) <= target_max_bytes:
+                return base64.b64encode(encoded).decode("ascii")
+        if fmt == "PNG":
+            # Fall back to JPEG compression if lossless PNG exceeds byte budget
+            for q in (76, 60, 45):
+                encoded = _encode(working, q, "JPEG")
+                if len(encoded) <= target_max_bytes:
+                    return base64.b64encode(encoded).decode("ascii")
+        cw, ch = working.size
+        if cw <= 160 or ch <= 160:
+            break
+        working = working.resize(
+            (max(1, int(cw * 0.75)), max(1, int(ch * 0.75))),
+            Image.Resampling.LANCZOS,
+        )
+
+    return base64.b64encode(encoded).decode("ascii")
 
 
 class _IncrementalJsonTracker:
@@ -463,7 +566,8 @@ class OllamaChatProvider:
                 raise
             except httpx.HTTPStatusError as exc:
                 if (
-                    not reduced_ctx_retried
+                    options.allow_reduced_context_retry
+                    and not reduced_ctx_retried
                     and exc.response.status_code >= 500
                     and (payload.get("options") or {}).get("num_ctx", 0) > 4096
                 ):
@@ -1007,37 +1111,68 @@ class OllamaChatProvider:
     ) -> list[dict[str, Any]]:
         raw_messages = request.metadata.get("conversation_messages")
         if not isinstance(raw_messages, (list, tuple)):
-            return [
+            normalized = [
                 {"role": "system", "content": request.system_prompt},
                 {"role": "user", "content": user_prompt},
             ]
+        else:
+            normalized = []
+            if request.system_prompt:
+                normalized.append({
+                    "role": "system",
+                    "content": request.system_prompt,
+                })
+            for raw in raw_messages:
+                if not isinstance(raw, Mapping):
+                    continue
+                message = self._normalize_conversation_message(raw)
+                if message is not None:
+                    normalized.append(message)
+            if request.context.items:
+                for message in reversed(normalized):
+                    if message.get("role") == "user":
+                        message["content"] = user_prompt
+                        break
+                else:
+                    normalized.append({
+                        "role": "user",
+                        "content": user_prompt,
+                    })
+            if not normalized or all(
+                item.get("role") == "system" for item in normalized
+            ):
+                normalized.append({"role": "user", "content": user_prompt})
 
-        normalized: list[dict[str, Any]] = []
-        if request.system_prompt:
-            normalized.append({
-                "role": "system",
-                "content": request.system_prompt,
-            })
-        for raw in raw_messages:
-            if not isinstance(raw, Mapping):
-                continue
-            message = self._normalize_conversation_message(raw)
-            if message is not None:
-                normalized.append(message)
-        if request.context.items:
+        raw_images: list[bytes | str] = []
+        if request.images:
+            raw_images.extend(request.images)
+        else:
+            meta_images = request.metadata.get("images")
+            if isinstance(meta_images, (list, tuple)):
+                raw_images.extend(
+                    item
+                    for item in meta_images
+                    if isinstance(item, (bytes, bytearray, str)) and item
+                )
+        if raw_images:
+            max_w = self._optional_int(request.metadata.get("image_max_width")) or DEFAULT_OLLAMA_IMAGE_MAX_WIDTH
+            max_b = self._optional_int(request.metadata.get("image_max_bytes")) or DEFAULT_OLLAMA_IMAGE_MAX_BYTES
+            img_fmt = str(request.metadata.get("image_format") or "JPEG")
+            encoded_images = [
+                prepare_ollama_image(item, max_width=max_w, max_bytes=max_b, image_format=img_fmt)
+                for item in raw_images
+            ]
             for message in reversed(normalized):
                 if message.get("role") == "user":
-                    message["content"] = user_prompt
+                    existing = list(message.get("images") or [])
+                    message["images"] = [*existing, *encoded_images]
                     break
             else:
                 normalized.append({
                     "role": "user",
                     "content": user_prompt,
+                    "images": encoded_images,
                 })
-        if not normalized or all(
-            item.get("role") == "system" for item in normalized
-        ):
-            normalized.append({"role": "user", "content": user_prompt})
         return normalized
 
     @staticmethod
@@ -1082,6 +1217,15 @@ class OllamaChatProvider:
             call_id = raw.get("tool_call_id") or raw.get("tool_use_id")
             if call_id:
                 message["tool_call_id"] = str(call_id)
+        raw_msg_images = raw.get("images")
+        if isinstance(raw_msg_images, (list, tuple)):
+            encoded_msg_images = [
+                prepare_ollama_image(item)
+                for item in raw_msg_images
+                if isinstance(item, (bytes, bytearray, str)) and item
+            ]
+            if encoded_msg_images:
+                message["images"] = encoded_msg_images
         return message
 
     @staticmethod

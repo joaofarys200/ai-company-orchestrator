@@ -69,6 +69,7 @@ from backend.model_harness.providers import (
     OllamaOutputLimitError,
     OllamaProviderResponseError,
     OllamaStructuredOutputUnsupportedError,
+    prepare_ollama_image,
 )
 from backend.model_harness.rho import RetrospectiveEngine
 from backend.model_harness.she import SHERuleBank, SafetyRule

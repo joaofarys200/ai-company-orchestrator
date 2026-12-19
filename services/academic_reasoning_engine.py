@@ -1986,9 +1986,23 @@ class AcademicReasoningEngine:
         progress("CROSS_SECTION_INTEGRATION", 0.80, "A executar raciocínio transversal e deteção de tensões...")
         valid_synth_sections = [sa for sa in all_section_analyses if sa.in_depth_synthesis]
 
+        cross_doc_title = ast.metadata.title or ast.filename or doc_id
+        cross_metadata_summary = json.dumps(
+            {
+                "abstract": ast.metadata.abstract or "",
+                "keywords": ast.metadata.keywords,
+                "total_pages": ast.metadata.page_count,
+            },
+            ensure_ascii=False,
+        )
+        cross_prompt_shell = PROMPT_CROSS_SECTION_INTEGRATION.format(
+            document_title=cross_doc_title,
+            sections_summary="",
+            metadata_summary=cross_metadata_summary,
+        )
         cross_budget = self.budget_manager.calculate_usable_budget(
             SYSTEM_PROMPT_ACADEMIC_REASONING,
-            PROMPT_CROSS_SECTION_INTEGRATION,
+            cross_prompt_shell,
         )
 
         def _build_cross_summary_single(sa: Any) -> str:
@@ -2051,16 +2065,9 @@ class AcademicReasoningEngine:
             parsed_cross = None
         else:
             cross_prompt = PROMPT_CROSS_SECTION_INTEGRATION.format(
-                document_title=ast.metadata.title or ast.filename or doc_id,
+                document_title=cross_doc_title,
                 sections_summary=sections_summary_text,
-                metadata_summary=json.dumps(
-                    {
-                        "abstract": ast.metadata.abstract or "",
-                        "keywords": ast.metadata.keywords,
-                        "total_pages": ast.metadata.page_count,
-                    },
-                    ensure_ascii=False,
-                ),
+                metadata_summary=cross_metadata_summary,
             )
             parsed_cross, cross_telemetry = self._call_model_with_retries(
                 SYSTEM_PROMPT_ACADEMIC_REASONING,

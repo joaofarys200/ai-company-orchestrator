@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -37,9 +38,10 @@ class PredictiveImpactEngine:
 
     _predictions: dict[str, PredictiveImpactReport] = {}
     _outcomes: dict[str, PredictionOutcome] = {}
-    _persistence_file: str = os.path.abspath(
+    _default_persistence_file: str = os.path.abspath(
         os.path.join(os.path.dirname(__file__), "..", "..", "docs", "phase39_prediction_outcomes.json")
     )
+    _persistence_file: str = _default_persistence_file
 
     @classmethod
     def reset(cls) -> None:
@@ -250,9 +252,24 @@ class PredictiveImpactEngine:
         return [o for o in cls._outcomes.values() if o.mission_id == mission_id]
 
     @classmethod
+    def _resolve_persistence_file(cls) -> str:
+        env_override = os.environ.get("JARVIS_PREDICTION_OUTCOMES_PATH")
+        if cls._persistence_file != cls._default_persistence_file:
+            return cls._persistence_file
+        if env_override:
+            return os.path.abspath(env_override)
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return os.path.join(
+                tempfile.gettempdir(),
+                f"jarvis_pytest_phase39_prediction_outcomes_{os.getpid()}.json",
+            )
+        return cls._persistence_file
+
+    @classmethod
     def _persist(cls) -> None:
         try:
-            os.makedirs(os.path.dirname(cls._persistence_file), exist_ok=True)
+            target_file = cls._resolve_persistence_file()
+            os.makedirs(os.path.dirname(target_file), exist_ok=True)
             data = {
                 "predictions": [p.to_dict() for p in cls._predictions.values()],
                 "outcomes": [o.to_dict() for o in cls._outcomes.values()],
@@ -260,6 +277,6 @@ class PredictiveImpactEngine:
             }
             from backend.atomic_io import atomic_write_json
 
-            atomic_write_json(cls._persistence_file, data, indent=2)
+            atomic_write_json(target_file, data, indent=2)
         except Exception:
             pass  # Non-blocking telemetry persistence

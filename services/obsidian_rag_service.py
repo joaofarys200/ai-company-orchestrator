@@ -823,7 +823,9 @@ class ObsidianRagService:
         env_db = (os.environ.get("JARVIS_OBSIDIAN_RAG_DB_PATH") or "").strip()
         chosen_db = Path(db_path) if db_path is not None else (Path(env_db) if env_db else DEFAULT_RAG_DB_PATH)
         self.db_path = chosen_db.resolve()
-        self.ollama_url = (ollama_url or os.environ.get("OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
+        from backend.model_harness.providers.ollama import DEFAULT_OLLAMA_BASE_URL
+
+        self.ollama_url = (ollama_url or os.environ.get("OLLAMA_URL") or DEFAULT_OLLAMA_BASE_URL).rstrip("/")
         if use_ollama_embed is None:
             flag = (os.environ.get("JARVIS_OBSIDIAN_USE_OLLAMA_EMBED") or "1").strip().lower()
             self.use_ollama_embed = flag not in ("0", "false", "no", "off")

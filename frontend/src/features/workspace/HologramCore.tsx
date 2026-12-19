@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAppSession } from '../../context/AppSessionContext';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Globe, MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Shield, Workflow, Activity, Square } from 'lucide-react';
-import { getVoiceVisualMeta } from './voiceUi';
+import { motion } from 'framer-motion';
+import { MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Monitor, Shield, Workflow, Square } from 'lucide-react';
+import { getVoiceVisualMeta, shouldTriggerOrbVoiceShortcut } from './voiceUi';
+import { useOllamaOnboarding } from '../ollama';
+import { isTauriRuntime } from '../../transport/JarvisTransport';
 
 interface HologramCoreProps {
   docked?: boolean;
@@ -18,17 +20,31 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
   const {
     systemStatus,
     voiceStatus,
+    voiceMode,
     voiceError,
     chatPanelOpen,
     setChatPanelOpen,
     toggleVoice,
+    setVoiceMode,
     cancelVoiceOperation,
     stopVoiceSpeaking,
     isConnected,
     activeBoard,
     openSpatialBoard,
     closeSpatialBoard,
+    sendDirective,
+    runtimeWorkerHealth,
+    refreshRuntimeDiagnostics,
   } = useAppSession();
+
+  const ollamaOnboarding = useOllamaOnboarding();
+  const [quickPrompt, setQuickPrompt] = useState('');
+
+  useEffect(() => {
+    if (!embedded && !docked && isConnected && runtimeWorkerHealth === null) {
+      void refreshRuntimeDiagnostics();
+    }
+  }, [docked, embedded, isConnected, refreshRuntimeDiagnostics, runtimeWorkerHealth]);
 
   const [timeStr, setTimeStr] = useState(() =>
     new Date().toLocaleTimeString('pt-PT', { hour12: false })
@@ -37,7 +53,33 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
     const options: Intl.DateTimeFormatOptions = { weekday: 'short', day: '2-digit', month: 'short' };
     return new Date().toLocaleDateString('pt-PT', options).toUpperCase() + ' // JARVIS OS';
   });
-  const [showStatusAlert, setShowStatusAlert] = useState(false);
+
+  const handleQuickPromptSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = quickPrompt.trim();
+    if (!trimmed) {
+      setChatPanelOpen(true);
+      return;
+    }
+    sendDirective(trimmed);
+    setQuickPrompt('');
+    setChatPanelOpen(true);
+  };
+
+  const healthyWorkersCount = runtimeWorkerHealth
+    ? runtimeWorkerHealth.filter((w) => w.running && w.health !== 'unhealthy').length
+    : null;
+  const totalWorkersCount = runtimeWorkerHealth ? runtimeWorkerHealth.length : null;
+  const ambientModelStatus = (() => {
+    if (!isConnected) return 'Runtime desconectado';
+    const diag = ollamaOnboarding.diagnostic;
+    if (diag?.state === 'installed_and_ready' && diag.target_model) {
+      return `${diag.target_model} local pronto`;
+    }
+    if (diag?.state === 'model_missing') return 'Modelo local por transferir';
+    if (diag?.state === 'installed_not_running') return 'Ollama em standby';
+    return systemStatus === 'PROCESSING' ? 'A processar diretiva…' : 'Tauri IPC ativo';
+  })();
 
   useEffect(() => {
     const updateClock = () => {
@@ -51,6 +93,74 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
     const timer = setInterval(updateClock, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  const lastVoiceShortcutAtRef = useRef(0);
+
+  useEffect(() => {
+    if (docked || embedded) return;
+    const triggerOrbVoice = () => {
+      const now = Date.now();
+      if (now - lastVoiceShortcutAtRef.current < 300) {
+        return;
+      }
+      lastVoiceShortcutAtRef.current = now;
+      const shouldActivate = voiceStatus === 'offline' || voiceStatus === 'error';
+      const activeMode = voiceMode === 'single' ? 'single' : 'hands_free';
+      toggleVoice(shouldActivate, { mode: activeMode });
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        !shouldTriggerOrbVoiceShortcut({
+          altKey: event.altKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          repeat: event.repeat,
+          code: event.code,
+          key: event.key,
+          target: target
+            ? { tagName: target.tagName, isContentEditable: target.isContentEditable }
+            : null,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      triggerOrbVoice();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+
+    let disposed = false;
+    let unlistenGlobal: (() => void) | null = null;
+    if (isTauriRuntime()) {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) =>
+          listen<{ action?: string }>('jarvis:global_shortcut', (ev) => {
+            if (ev.payload?.action === 'quick_invoke') {
+              triggerOrbVoice();
+            }
+          })
+        )
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlistenGlobal = unlisten;
+          }
+        })
+        .catch(() => {
+          // Non-fatal in stubbed/browser environments
+        });
+    }
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('keydown', handleKeyDown);
+      if (unlistenGlobal) {
+        unlistenGlobal();
+      }
+    };
+  }, [docked, embedded, toggleVoice, voiceMode, voiceStatus]);
 
   const voiceMeta = getVoiceVisualMeta(voiceStatus, voiceError);
 
@@ -187,18 +297,66 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
   };
 
   return (
-    <>
+    <div
+      className={
+        docked
+          ? ''
+          : embedded
+            ? 'flex flex-col items-center justify-center w-full'
+            : 'orb-stage relative flex h-full w-full flex-col items-center justify-between px-6 py-6 sm:px-8 sm:py-7 overflow-hidden'
+      }
+    >
+      {/* Subtle Apple-quiet Top Ambient Bar (Standby only) */}
+      {!docked && !embedded && (
+        <div
+          data-testid="orb-ambient-bar"
+          className="w-full flex items-center justify-between text-[12px] text-[#8e8e93] select-none z-10"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                isConnected ? 'bg-[#30d158]' : 'bg-[#ff453a]'
+              }`}
+            />
+            <span className="font-medium text-[#d1d1d6] shrink-0">JARVIS OS</span>
+            <span className="text-[#56565c]">·</span>
+            <span className="truncate">{ambientModelStatus}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openSpatialBoard('sentinel')}
+              className="px-3 py-1 rounded-full glass-bar border text-[11.5px] text-[#c7c7cc] hover:text-white transition cursor-pointer"
+              title="Abrir Sentinel & Estado dos Workers"
+            >
+              {healthyWorkersCount !== null && totalWorkersCount !== null && totalWorkersCount > 0
+                ? `${healthyWorkersCount}/${totalWorkersCount} Workers`
+                : isConnected
+                  ? 'Sentinel'
+                  : 'Offline'}
+            </button>
+            <button
+              type="button"
+              onClick={() => openSpatialBoard('study')}
+              className="px-3 py-1 rounded-full glass-bar border text-[11.5px] text-[#f5d7bc] hover:border-[#e2a878]/40 transition cursor-pointer"
+            >
+              Abrir Workspace
+            </button>
+          </div>
+        </div>
+      )}
+
       <motion.div
         layout
         transition={{ type: 'spring', damping: 26, stiffness: 210 }}
         onClick={docked ? handleBoardToggle : undefined}
-        title={docked ? 'Clica no Orbe para descansar o Quadro Espacial e voltar ao centro' : undefined}
+        title={docked ? 'Clica no Orbe para voltar ao centro' : undefined}
         className={
           docked
             ? 'fixed bottom-20 right-6 z-40 flex flex-col items-center justify-center select-none cursor-pointer group'
             : embedded
               ? 'flex flex-col items-center justify-center py-2 px-2 relative z-10 w-full select-none'
-              : 'flex flex-col items-center justify-center py-12 px-6 relative z-10 w-full select-none'
+              : 'flex flex-col items-center justify-center py-2 px-4 relative z-10 w-full select-none -mt-2'
         }
       >
         <motion.div
@@ -337,179 +495,207 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
 
             <div
               className={`${
-                embedded ? 'mt-2.5 px-3 py-1' : 'mt-4.5 px-4 py-1.5'
-              } rounded-full bg-[#0b111a] border border-slate-700/80 inline-flex items-center gap-2.5`}
+                embedded ? 'mt-2.5 px-3 py-1' : 'mt-3.5 px-4 py-1.5'
+              } rounded-full bg-[#0d1016]/90 border border-white/[0.10] inline-flex items-center gap-3`}
             >
-              <div className="font-mono text-xs sm:text-sm text-slate-100 tracking-wider font-semibold">{timeStr}</div>
-              <div className="w-[1px] h-3.5 bg-slate-700" />
-              <div className="font-mono text-[11px] text-slate-300 tracking-wider uppercase">{dateStr.split(' // ')[0]}</div>
+              <div className="font-mono text-xs sm:text-[13px] text-[#f5f5f7] tracking-wider font-semibold">{timeStr}</div>
+              <div className="w-[1px] h-3.5 bg-white/15" />
+              <div className="font-mono text-[11px] text-[#98989f] tracking-wider uppercase">{dateStr.split(' // ')[0]}</div>
             </div>
+
+            {/* Quiet Apple Spotlight Quick Chat / Voice Bar directly below clock */}
+            {!embedded && (
+              <form
+                onSubmit={handleQuickPromptSubmit}
+                data-testid="orb-quick-chat-bar"
+                className="mt-5 w-[min(620px,calc(100vw-3rem))] glass-dock rounded-2xl px-4 py-2 flex items-center gap-2 select-auto"
+              >
+                <MessageSquare className="w-4 h-4 text-[#8e8e93] shrink-0" />
+                <input
+                  type="text"
+                  aria-label="Escrever diretiva rápida ao JARVIS"
+                  value={quickPrompt}
+                  onChange={(e) => setQuickPrompt(e.target.value)}
+                  placeholder="Escreve ao JARVIS ou usa Alt+Space para voz…"
+                  className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[13px] text-[#f5f5f7] placeholder:text-[#8e8e93]"
+                />
+                <div
+                  role="group"
+                  aria-label="Modo de captura de voz"
+                  data-testid="orb-voice-mode-toggle"
+                  className="inline-flex items-center rounded-full bg-white/[0.045] border border-white/[0.08] p-0.5 shrink-0"
+                >
+                  <button
+                    type="button"
+                    data-testid="orb-voice-mode-handsfree"
+                    aria-pressed={voiceMode !== 'single'}
+                    onClick={() => setVoiceMode('hands_free')}
+                    title="Hands-Free contínuo (Alt+Space)"
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+                      voiceMode !== 'single'
+                        ? 'bg-white/[0.13] text-[#f5f5f7]'
+                        : 'text-[#8e8e93] hover:text-[#d1d1d6]'
+                    }`}
+                  >
+                    Hands-Free
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="orb-voice-mode-ptt"
+                    aria-pressed={voiceMode === 'single'}
+                    onClick={() => setVoiceMode('single')}
+                    title="Push-to-Talk: turno único de voz (Alt+Space)"
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+                      voiceMode === 'single'
+                        ? 'bg-[#d99a6c]/25 text-[#fbe5d1]'
+                        : 'text-[#8e8e93] hover:text-[#d1d1d6]'
+                    }`}
+                  >
+                    PTT
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  data-testid="orb-quick-voice-btn"
+                  aria-label={
+                    voiceMeta.isActive
+                      ? `Desativar voz (${voiceMode === 'single' ? 'PTT' : 'Hands-Free'})`
+                      : `Ativar voz em modo ${voiceMode === 'single' ? 'PTT' : 'Hands-Free'} (Alt+Space)`
+                  }
+                  onClick={() =>
+                    toggleVoice(voiceStatus === 'offline' || voiceStatus === 'error', {
+                      mode: voiceMode === 'single' ? 'single' : 'hands_free',
+                    })
+                  }
+                  className={`w-8 h-8 rounded-full border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    voiceMeta.isActive
+                      ? 'bg-[#30d158]/20 border-[#30d158]/45 text-[#6ee7b7]'
+                      : 'bg-white/[0.06] border-white/[0.10] text-[#d99a6c] hover:bg-[#d99a6c]/15'
+                  }`}
+                  title={`${voiceMeta.label} · ${voiceMode === 'single' ? 'PTT' : 'Hands-Free'} (Alt+Space)`}
+                >
+                  {voiceMeta.isActive ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+                </button>
+                {voiceMeta.canStopSpeaking && (
+                  <button
+                    type="button"
+                    onClick={() => stopVoiceSpeaking()}
+                    className="w-8 h-8 rounded-full bg-white/[0.06] border border-white/[0.10] text-[#e2a878] hover:bg-white/[0.12] flex items-center justify-center transition cursor-pointer shrink-0"
+                    title="Interromper resposta falada (Gemini Live)"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                  </button>
+                )}
+                {!voiceMeta.canStopSpeaking && voiceMeta.canCancel && voiceStatus !== 'listening' && (
+                  <button
+                    type="button"
+                    onClick={() => cancelVoiceOperation()}
+                    className="w-8 h-8 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-200 hover:bg-amber-500/25 flex items-center justify-center transition cursor-pointer shrink-0"
+                    title="Cancelar operação de voz"
+                  >
+                    <Square className="w-3 h-3" />
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  data-testid="orb-quick-send-btn"
+                  className="px-3.5 py-1.5 rounded-xl bg-[#d99a6c] hover:bg-[#e2a878] text-[#0c0d10] font-semibold text-[12px] transition cursor-pointer shrink-0"
+                >
+                  Enviar
+                </button>
+              </form>
+            )}
           </div>
         )}
       </motion.div>
 
-      {/* ── FLOATING BOTTOM HUD DOCK (Direct Spatial Domain Triggers in Standby) ── */}
+      {/* ── FLOATING APPLE TRANSLUCENT DOCK (1-Click Direct Domain Entry) ── */}
       {!embedded && (
-      <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 sm:gap-3 px-4 py-2 bg-[#0b111a] border border-slate-700/80 rounded-full shadow-[0_12px_35px_rgba(0,0,0,0.65)] transition-all">
-        <button
-          onClick={() => {
-            setShowStatusAlert(true);
-            setTimeout(() => setShowStatusAlert(false), 3000);
-          }}
-          className="relative p-2 rounded-full hover:bg-white/5 transition-all text-slate-400 hover:text-white cursor-pointer"
-          title={isConnected ? 'Tauri IPC Conectado' : 'Runtime Desconectado'}
+        <nav
+          aria-label="Dock principal do JARVIS OS"
+          data-testid="orb-floating-dock"
+          className="z-30 glass-dock rounded-full px-3 py-1.5 flex items-center gap-1 max-w-[calc(100vw-2rem)] overflow-x-auto"
         >
-          <Globe className={`w-4 h-4 transition-colors ${isConnected ? 'text-emerald-400' : 'text-rose-500'}`} />
-          <span
-            className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-              isConnected ? 'bg-emerald-400' : 'bg-rose-500'
-            }`}
-          />
-        </button>
-
-        <div className="w-[1px] h-4 bg-white/10" />
-
-        {/* Estudos */}
-        <button
-          onClick={() => (activeBoard?.domain === 'study' ? closeSpatialBoard() : openSpatialBoard('study'))}
-          className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-            activeBoard?.domain === 'study'
-              ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-slate-300 hover:text-white hover:bg-white/5'
-          }`}
-          title="Quadro de Estudos & Aulas"
-        >
-          <BookOpen className="w-4 h-4" />
-          <span className="hidden sm:inline">Estudos</span>
-        </button>
-
-        {/* Projetos & Código */}
-        <button
-          onClick={() => (activeBoard?.domain === 'project' ? closeSpatialBoard() : openSpatialBoard('project'))}
-          className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-            activeBoard?.domain === 'project'
-              ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-slate-300 hover:text-white hover:bg-white/5'
-          }`}
-          title="Quadro de Projetos, Editor de Código & Live Preview"
-        >
-          <Code2 className="w-4 h-4" />
-          <span className="hidden sm:inline">Projetos</span>
-        </button>
-
-        {/* Obsidian Vault */}
-        <button
-          onClick={() => (activeBoard?.domain === 'obsidian' ? closeSpatialBoard() : openSpatialBoard('obsidian'))}
-          className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-            activeBoard?.domain === 'obsidian'
-              ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-slate-300 hover:text-white hover:bg-white/5'
-          }`}
-          title="Quadro do Obsidian Knowledge Vault"
-        >
-          <Database className="w-4 h-4" />
-          <span className="hidden sm:inline">Obsidian</span>
-        </button>
-
-        {/* Sentinel */}
-        <button
-          onClick={() => (activeBoard?.domain === 'sentinel' ? closeSpatialBoard() : openSpatialBoard('sentinel'))}
-          className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-            activeBoard?.domain === 'sentinel'
-              ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-slate-300 hover:text-white hover:bg-white/5'
-          }`}
-          title="Quadro de Segurança Sentinel"
-        >
-          <Shield className="w-4 h-4" />
-          <span className="hidden sm:inline">Sentinel</span>
-        </button>
-
-        {/* Workflow Studio */}
-        <button
-          onClick={() => (activeBoard?.domain === 'workflow' ? closeSpatialBoard() : openSpatialBoard('workflow'))}
-          className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-            activeBoard?.domain === 'workflow'
-              ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-slate-300 hover:text-white hover:bg-white/5'
-          }`}
-          title="Workflow Studio & Automações"
-        >
-          <Workflow className="w-4 h-4" />
-          <span className="hidden sm:inline">Workflows</span>
-        </button>
-
-        {/* Missões */}
-        <button
-          onClick={() => (activeBoard?.domain === 'missions' ? closeSpatialBoard() : openSpatialBoard('missions'))}
-          className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-            activeBoard?.domain === 'missions'
-              ? 'bg-[#d99a6c]/25 text-[#f3c39f] border border-[#d99a6c]/45'
-              : 'text-slate-300 hover:text-white hover:bg-white/5'
-          }`}
-          title="Missões & Planeamento"
-        >
-          <Activity className="w-4 h-4" />
-          <span className="hidden sm:inline">Missões</span>
-        </button>
-
-        <div className="w-[1px] h-4 bg-white/10" />
-
-        {/* Assistente JARVIS */}
-        <button
-          onClick={() => setChatPanelOpen(!chatPanelOpen)}
-          className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-            chatPanelOpen
-              ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
-              : 'text-slate-300 hover:text-white hover:bg-white/5'
-          }`}
-          title="Abrir Assistente & Consola JARVIS (Ctrl+J)"
-        >
-          <MessageSquare className="w-4 h-4" />
-          <span className="hidden sm:inline">Assistente</span>
-        </button>
-
-        {/* Microphone Toggle & Stop Speaking/Cancel */}
-        <button
-          onClick={() => toggleVoice(voiceStatus === 'offline' || voiceStatus === 'error')}
-          className={`p-2 rounded-full hover:bg-white/5 transition-all cursor-pointer ${voiceMeta.textClass}`}
-          title={voiceMeta.label}
-        >
-          {voiceMeta.isActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-        </button>
-        {voiceMeta.canStopSpeaking && (
           <button
-            onClick={() => stopVoiceSpeaking()}
-            className="p-2 rounded-full text-cyan-300 hover:bg-cyan-500/15 transition-all cursor-pointer"
-            title="Interromper resposta falada (Gemini Live)"
+            type="button"
+            data-testid="dock-domain-study"
+            onClick={() => openSpatialBoard('study')}
+            className={`dock-btn ${activeBoard?.domain === 'study' ? 'primary-glow' : ''}`}
+            title="Estudos & Leitor PDF Nativo"
           >
-            <Square className="w-3.5 h-3.5 fill-current" />
+            <BookOpen className="w-[15px] h-[15px]" />
+            <span>Estudos</span>
           </button>
-        )}
-        {!voiceMeta.canStopSpeaking && voiceMeta.canCancel && voiceStatus !== 'listening' && (
-          <button
-            onClick={() => cancelVoiceOperation()}
-            className="p-2 rounded-full text-amber-300 hover:bg-amber-500/15 transition-all cursor-pointer"
-            title="Cancelar captura/transcrição atual"
-          >
-            <Square className="w-3.5 h-3.5" />
-          </button>
-        )}
 
-        <AnimatePresence>
-          {showStatusAlert && (
-            <motion.div
-              initial={{ opacity: 0, y: 15, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 10, scale: 0.95 }}
-              className="absolute bottom-14 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-[#0b111a] border border-slate-700/80 text-slate-200 text-xs font-mono whitespace-nowrap shadow-xl"
-            >
-              {isConnected ? 'LIGAÇÃO ESTÁVEL: TAURI IPC' : 'SEM SINAL DE BACKEND'}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+          <button
+            type="button"
+            data-testid="dock-domain-project"
+            onClick={() => openSpatialBoard('project')}
+            className={`dock-btn ${activeBoard?.domain === 'project' ? 'primary-glow' : ''}`}
+            title="Projetos, Editor de Código & Live Preview"
+          >
+            <Code2 className="w-[15px] h-[15px]" />
+            <span>Projetos</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="dock-domain-computer"
+            onClick={() => openSpatialBoard('computer')}
+            className={`dock-btn ${!activeBoard || activeBoard.domain === 'computer' ? 'primary-glow' : ''}`}
+            title="Ecrã & Ações — Computer Agent ao vivo"
+          >
+            <Monitor className="w-[15px] h-[15px]" />
+            <span>Ecrã</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="dock-domain-obsidian"
+            onClick={() => openSpatialBoard('obsidian')}
+            className={`dock-btn ${activeBoard?.domain === 'obsidian' ? 'primary-glow' : ''}`}
+            title="Obsidian Knowledge Vault"
+          >
+            <Database className="w-[15px] h-[15px]" />
+            <span>Obsidian</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="dock-domain-workflow"
+            onClick={() => openSpatialBoard('workflow')}
+            className={`dock-btn ${activeBoard?.domain === 'workflow' ? 'primary-glow' : ''}`}
+            title="Workflow Studio & Automações"
+          >
+            <Workflow className="w-[15px] h-[15px]" />
+            <span>Workflows</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="dock-domain-sentinel"
+            onClick={() => openSpatialBoard('sentinel')}
+            className={`dock-btn ${activeBoard?.domain === 'sentinel' ? 'primary-glow' : ''}`}
+            title="Sentinel Watchdog & Permissões"
+          >
+            <Shield className="w-[15px] h-[15px]" />
+            <span>Sentinel</span>
+          </button>
+
+          <div className="w-[1px] h-4 bg-white/12 mx-1.5 shrink-0" />
+
+          <button
+            type="button"
+            data-testid="dock-toggle-assistant"
+            onClick={() => setChatPanelOpen(!chatPanelOpen)}
+            className={`dock-btn ${chatPanelOpen ? 'primary-glow' : ''}`}
+            title="Abrir Assistente & Consola JARVIS (Ctrl+J)"
+          >
+            <MessageSquare className="w-[15px] h-[15px]" />
+            <span>Assistente</span>
+          </button>
+        </nav>
       )}
-    </>
+    </div>
   );
 };

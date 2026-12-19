@@ -54,6 +54,7 @@ class OrchestrationCallbacks:
     on_file_update: Callable[..., Any]
     on_kanban_update: Callable[..., Any]
     build_template_payload: Callable[[str], dict]
+    get_computer_agent: Callable[[], Any] | None = None
 
 
 class OrchestrationService:
@@ -611,6 +612,7 @@ class OrchestrationService:
         correlation_id: str | None = None,
         study_context: dict | None = None,
         chat_session_id: str | None = None,
+        screen_context: dict | None = None,
     ) -> None:
         try:
             origin_chat_sid = normalize_chat_session_id(
@@ -618,10 +620,14 @@ class OrchestrationService:
                 or (study_context.get("chat_session_id") if isinstance(study_context, dict) else None)
             )
             clean_prompt = prompt.lower().strip(" .?!,")
-            if await self._handle_ui_command(clean_prompt):
+            is_screen_domain = (
+                isinstance(screen_context, dict)
+                and str(screen_context.get("active_domain") or "").strip().lower() == "screen"
+            )
+            if not is_screen_domain and await self._handle_ui_command(clean_prompt):
                 return
             local_app = find_local_app_request(prompt)
-            if local_app:
+            if local_app and not is_screen_domain:
                 await self._open_local_app(local_app)
                 return
             if env_bool("ORCHESTRATOR_AUTO_LEARN", False):
@@ -653,8 +659,18 @@ class OrchestrationService:
                 }
                 if effective_study_ctx is not None:
                     bridge_kwargs["study_context"] = effective_study_ctx
+                if isinstance(screen_context, dict):
+                    bridge_kwargs["screen_context"] = dict(screen_context)
                 bridge_res = await self.bridge.handle_directive(**bridge_kwargs)
-                if bridge_res.get("status") in {"COMPLETED", "FAILED", "REFUSED", "BLOCKED", "NEEDS_CLARIFICATION", "RUNNING"}:
+                if bridge_res.get("status") in {
+                    "COMPLETED",
+                    "FAILED",
+                    "REFUSED",
+                    "BLOCKED",
+                    "NEEDS_CLARIFICATION",
+                    "RUNNING",
+                    "WAITING_FOR_APPROVAL",
+                }:
                     return
 
             intent = await self.classify_intent(

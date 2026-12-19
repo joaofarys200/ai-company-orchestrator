@@ -37,12 +37,12 @@ class ScheduledTaskDisableExecutor(BaseActionExecutor):
         try:
             res = subprocess.run(
                 cmd,
-                **hidden_subprocess_kwargs(capture_output=True, text=True, timeout=5, shell=False),
+                **hidden_subprocess_kwargs(capture_output=True, text=True, errors="replace", timeout=5, shell=False),
             )
             if res.returncode != 0:
-                return {"exists": False, "raw_output": res.stderr}
+                return {"exists": False, "raw_output": res.stderr or ""}
 
-            output = res.stdout
+            output = res.stdout or ""
             status = "UNKNOWN"
             task_to_run = ""
             author = ""
@@ -100,17 +100,17 @@ class ScheduledTaskDisableExecutor(BaseActionExecutor):
         cmd = ["schtasks.exe", "/Change", "/TN", task_name, "/DISABLE"]
         res = subprocess.run(
             cmd,
-            **hidden_subprocess_kwargs(capture_output=True, text=True, timeout=5, shell=False),
+            **hidden_subprocess_kwargs(capture_output=True, text=True, errors="replace", timeout=5, shell=False),
         )
 
         if res.returncode != 0:
-            raise RuntimeError(f"Falha ao desativar tarefa '{task_name}': {res.stderr.strip() or res.stdout.strip()}")
+            raise RuntimeError(f"Falha ao desativar tarefa '{task_name}': {(res.stderr or '').strip() or (res.stdout or '').strip()}")
 
         return {
             "task_name": task_name,
             "action": "DISABLE",
             "executed_at": time.time(),
-            "stdout": res.stdout.strip(),
+            "stdout": (res.stdout or "").strip(),
         }
 
     def verify(self, action: SecurityResponseAction) -> Tuple[bool, Dict[str, Any]]:
@@ -145,13 +145,13 @@ class ScheduledTaskDisableExecutor(BaseActionExecutor):
         cmd = ["schtasks.exe", "/Change", "/TN", task_name, "/ENABLE"]
         res = subprocess.run(
             cmd,
-            **hidden_subprocess_kwargs(capture_output=True, text=True, timeout=5, shell=False),
+            **hidden_subprocess_kwargs(capture_output=True, text=True, errors="replace", timeout=5, shell=False),
         )
 
         if res.returncode != 0:
             return False, {
                 "rollback_applied": False,
-                "error": f"Falha ao reativar tarefa '{task_name}': {res.stderr.strip()}",
+                "error": f"Falha ao reativar tarefa '{task_name}': {(res.stderr or '').strip()}",
             }
 
         # Verifica se voltou ao estado ativo

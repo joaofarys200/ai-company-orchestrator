@@ -1,19 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Shield,
   ShieldAlert,
   ShieldCheck,
-  Activity,
-  Cpu,
   RefreshCw,
   Search,
   CheckCircle,
   AlertTriangle,
   Lock,
-  Globe,
-  Radio,
   Clock,
-  Database,
   ChevronRight,
   Info,
   Check,
@@ -21,12 +15,15 @@ import {
   RotateCcw,
   Eye,
   UserCheck,
+  Loader2,
 } from 'lucide-react';
 import { useAppSession } from '../../context/AppSessionContext';
+import { usePermissionStore } from '../permissions/PermissionStore';
 import { Modal } from '../../components/Modal';
 
 export const SentinelDashboard: React.FC = () => {
   const {
+    isConnected,
     sentinelStatus,
     sentinelEvents,
     sentinelBaseline,
@@ -41,11 +38,19 @@ export const SentinelDashboard: React.FC = () => {
     rejectSentinelAction,
     rollbackSentinelAction,
     submitSentinelReview,
+    runtimeWorkerHealth,
+    isRefreshingRuntimeDiagnostics,
+    refreshRuntimeDiagnostics,
+    approvePermissionRequest,
+    denyPermissionRequest,
+    getPendingPermissions,
   } = useAppSession();
+  const { pendingRequests, historyRequests, decisionErrors } = usePermissionStore();
 
-  const [activeTab, setActiveTab] = useState<
-    'overview' | 'actions' | 'processes' | 'network' | 'persistence' | 'browser' | 'events' | 'evidence'
-  >('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'permissions' | 'system' | 'audit'>('overview');
+  const [systemSubTab, setSystemSubTab] = useState<'processes' | 'network' | 'persistence' | 'browser'>('processes');
+  const [auditSubTab, setAuditSubTab] = useState<'events' | 'evidence'>('events');
+  const [submittingPermissionIds, setSubmittingPermissionIds] = useState<Record<string, boolean>>({});
 
   const [searchFilter, setSearchFilter] = useState('');
   const [processFilter, setProcessFilter] = useState<'all' | 'temp' | 'unsigned'>('all');
@@ -67,19 +72,37 @@ export const SentinelDashboard: React.FC = () => {
     getSentinelStatus();
     getSentinelBaseline();
     getSentinelActions();
-  }, [getSentinelStatus, getSentinelBaseline, getSentinelActions]);
+    getPendingPermissions();
+    void refreshRuntimeDiagnostics();
+  }, [getSentinelStatus, getSentinelBaseline, getSentinelActions, getPendingPermissions, refreshRuntimeDiagnostics]);
+
+  const handlePermissionDecision = useCallback(
+    async (requestId: string, decision: 'approve' | 'deny') => {
+      setSubmittingPermissionIds((prev) => ({ ...prev, [requestId]: true }));
+      try {
+        if (decision === 'approve') {
+          await approvePermissionRequest(requestId);
+        } else {
+          await denyPermissionRequest(requestId, 'Rejeitado no Sentinel');
+        }
+      } finally {
+        setSubmittingPermissionIds((prev) => ({ ...prev, [requestId]: false }));
+      }
+    },
+    [approvePermissionRequest, denyPermissionRequest]
+  );
 
   const posture = sentinelStatus?.posture || 'MONITORING';
-  const postureColor =
+  const postureBadge =
     posture === 'GOOD'
-      ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
+      ? { cls: 'text-[#6ee7b7] border-[#30d158]/30 bg-[#30d158]/12', dot: 'bg-[#30d158]' }
       : posture === 'MONITORING'
-      ? 'text-cyan-400 border-cyan-500/30 bg-cyan-500/10'
-      : posture === 'ATTENTION'
-      ? 'text-amber-400 border-amber-500/30 bg-amber-500/10'
-      : posture === 'HIGH_RISK'
-      ? 'text-rose-400 border-rose-500/30 bg-rose-500/10'
-      : 'text-gray-400 border-gray-500/30 bg-gray-500/10';
+        ? { cls: 'text-[#f8dec7] border-[#e2a878]/30 bg-[#e2a878]/12', dot: 'bg-[#e2a878]' }
+        : posture === 'ATTENTION'
+          ? { cls: 'text-[#ffd599] border-[#ff9f0a]/35 bg-[#ff9f0a]/12', dot: 'bg-[#ff9f0a]' }
+          : posture === 'HIGH_RISK'
+            ? { cls: 'text-[#ffb3ae] border-[#ff453a]/35 bg-[#ff453a]/12', dot: 'bg-[#ff453a]' }
+            : { cls: 'text-[#aeaeb2] border-white/[0.10] bg-white/[0.04]', dot: 'bg-[#8e8e93]' };
 
   const processes = (sentinelBaseline?.processes as Array<Record<string, unknown>>) || [];
   const network = (sentinelBaseline?.network as Array<Record<string, unknown>>) || [];
@@ -125,186 +148,114 @@ export const SentinelDashboard: React.FC = () => {
     }
   };
 
-  const pendingApprovalCount =
+  const pendingSentinelActionsCount =
     sentinelActions?.filter((a) => a.status === 'WAITING_APPROVAL' || a.status === 'PROPOSED').length || 0;
-  const highRiskEventsCount =
-    sentinelEvents?.filter((ev) => ev.severity === 'CONFIRMED_MALICIOUS').length || 0;
-  const suspiciousEventsCount =
-    sentinelEvents?.filter((ev) => ev.severity === 'SUSPICIOUS').length || 0;
+  const totalPendingApprovals = pendingRequests.length + pendingSentinelActionsCount;
+  const healthyWorkers = runtimeWorkerHealth
+    ? runtimeWorkerHealth.filter((w) => w.running && w.health !== 'unhealthy')
+    : [];
+  const totalWorkers = runtimeWorkerHealth ? runtimeWorkerHealth.length : 0;
+  const hasBaselineSecurity = Object.keys(winSec).length > 0;
 
   return (
-    <div className="flex flex-col h-full bg-[#080c12] text-slate-200 overflow-hidden font-sans">
-      {/* Compact Security Posture Bar (consolidated with Topbar) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 border-b border-slate-800/80 bg-[#0b111a]">
-        <div className="flex items-center gap-2.5">
-          <div className="h-7 w-7 rounded-md bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400">
-            <Shield className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-slate-100">Monitorização & Segurança Sentinel</h2>
-              {sentinelStatus?.shadow_mode !== false && (
-                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md border border-slate-700 bg-[#0f1722] text-slate-300 font-medium">
-                  <Eye className="w-3 h-3 text-sky-400" />
-                  <span>Watchdog Read-Only</span>
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Status Pill & Audit Action */}
-        <div className="flex items-center gap-2">
-          <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold uppercase ${postureColor}`}>
-            {posture === 'GOOD' ? (
-              <ShieldCheck className="w-3.5 h-3.5" />
-            ) : posture === 'HIGH_RISK' ? (
-              <ShieldAlert className="w-3.5 h-3.5" />
-            ) : (
-              <Activity className="w-3.5 h-3.5" />
-            )}
+    <div className="flex flex-col h-full bg-[#090a0d] text-[#f5f5f7] overflow-hidden font-sans">
+      {/* Single Consolidated Apple Glass Topbar (52px) */}
+      <header className="h-[52px] shrink-0 glass-bar border-b hairline px-5 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="text-[13.5px] font-semibold text-[#f5f5f7] whitespace-nowrap">Sentinel</span>
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap ${postureBadge.cls}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${postureBadge.dot}`} />
             <span>Postura: {posture}</span>
-          </div>
-
-          <button
-            onClick={() => runSentinelAudit()}
-            disabled={isSentinelAuditing}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isSentinelAuditing ? 'animate-spin' : ''}`} />
-            <span>{isSentinelAuditing ? 'A auditar...' : 'Executar Auditoria'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Severity-Ordered Triage & Action Strip */}
-      <div
-        data-testid="sentinel-severity-strip"
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#090f18] px-6 py-2 text-xs"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Triagem Prioritária:
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('actions');
-              setActionFilter('pending');
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-              pendingApprovalCount > 0
-                ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                : 'border-slate-800 bg-[#0b111a] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>{pendingApprovalCount} aprovações HITL pendentes</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('events')}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-              highRiskEventsCount > 0
-                ? 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
-                : 'border-slate-800 bg-[#0b111a] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <ShieldAlert className="h-3.5 w-3.5" />
-            <span>{highRiskEventsCount} eventos de risco elevado</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('events')}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-[#0b111a] px-2.5 py-1 text-[11px] text-slate-300 hover:text-white cursor-pointer"
-          >
-            <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
-            <span>{suspiciousEventsCount} suspeitos</span>
-          </button>
+          {sentinelStatus?.shadow_mode !== false && (
+            <span className="hidden xl:inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-full border border-white/[0.08] bg-white/[0.03] text-[#8e8e93]">
+              <Eye className="w-3 h-3 text-[#e2a878]" />
+              <span>Watchdog Read-Only</span>
+            </span>
+          )}
         </div>
 
-        <span className="text-[11px] font-mono text-slate-500">
-          {processes.length} proc • {network.length} lig • {persistence.length} persist
-        </span>
-      </div>
-
-      {/* Navigation Sub-Tabs */}
-      <div className="flex border-b border-slate-800/80 bg-[#080c12] px-6 gap-2 select-none overflow-x-auto">
-        {[
-          { id: 'overview', label: 'Overview', icon: Activity },
-          {
-            id: 'actions',
-            label: `Ações & Contenção (${sentinelActions?.length || 0})`,
-            icon: ShieldCheck,
-            badge: sentinelActions?.filter((a) => a.status === 'WAITING_APPROVAL' || a.status === 'PROPOSED').length || 0,
-          },
-          { id: 'processes', label: `Processos (${processes.length})`, icon: Cpu },
-          { id: 'network', label: `Rede & Portas (${network.length})`, icon: Globe },
-          { id: 'persistence', label: `Persistência (${persistence.length})`, icon: Lock },
-          { id: 'browser', label: `Extensões (${browserExts.length})`, icon: Radio },
-          { id: 'events', label: `Eventos de Segurança (${sentinelEvents.length})`, icon: AlertTriangle },
-          { id: 'evidence', label: 'Evidence Inspector', icon: Database },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
+        {/* 4 Apple Segmented Tabs */}
+        <nav className="segmented" aria-label="Secções do Sentinel">
+          {[
+            { id: 'overview' as const, label: 'Visão Geral', badge: 0 },
+            { id: 'permissions' as const, label: 'Permissões', badge: totalPendingApprovals },
+            { id: 'system' as const, label: 'Processos & Rede', badge: 0 },
+            { id: 'audit' as const, label: 'Auditoria', badge: sentinelEvents.length },
+          ].map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id as typeof activeTab)}
-              className={`flex items-center gap-2 px-4 py-3 text-xs font-medium border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-                isActive
-                  ? 'border-cyan-400 text-cyan-300 bg-white/[0.03]'
-                  : 'border-transparent text-gray-400 hover:text-gray-200 hover:bg-white/[0.01]'
-              }`}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`seg-item ${activeTab === tab.id ? 'active' : ''}`}
             >
-              <Icon className="w-3.5 h-3.5" />
               <span>{tab.label}</span>
-              {tab.badge && tab.badge > 0 ? (
-                <span className="px-1.5 py-0.2 rounded-full bg-amber-500/30 text-amber-300 font-mono text-[10px] font-bold">
+              {tab.badge > 0 && (
+                <span
+                  className={`ml-1 rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                    tab.id === 'permissions'
+                      ? 'bg-[#ff9f0a]/25 text-[#ffd599]'
+                      : 'bg-white/[0.12] text-[#e5e5ea]'
+                  }`}
+                >
                   {tab.badge}
                 </span>
-              ) : null}
+              )}
             </button>
-          );
-        })}
-      </div>
+          ))}
+        </nav>
+
+        <button
+          type="button"
+          onClick={() => {
+            runSentinelAudit();
+            void refreshRuntimeDiagnostics();
+          }}
+          disabled={isSentinelAuditing}
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#e2a878] hover:bg-[#ebb78d] text-[#0c0d10] font-semibold text-[12px] transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${isSentinelAuditing ? 'animate-spin' : ''}`} />
+          <span>{isSentinelAuditing ? 'A auditar...' : 'Executar Auditoria'}</span>
+        </button>
+      </header>
 
       {/* Main Content Area */}
-      <div className="flex-1 overflow-y-auto p-6 space-y-6">
+      <div className="flex-1 overflow-y-auto p-6">
+        <div className="mx-auto max-w-6xl space-y-6">
         {/* OVERVIEW TAB */}
         {activeTab === 'overview' && (
           <div className="space-y-6">
             {/* Startup Lifecycle / Degraded Mode Banners */}
             {sentinelStatus?.lifecycle_state === 'BASELINE_RUNNING' && (
-              <div className="p-4 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-between gap-3 text-cyan-300">
+              <div className="p-4 rounded-2xl bg-[#e2a878]/10 border border-[#e2a878]/30 flex items-center justify-between gap-3 text-[#f8dec7]">
                 <div className="flex items-center gap-3">
-                  <RefreshCw className="w-5 h-5 animate-spin text-cyan-400" />
+                  <RefreshCw className="w-5 h-5 animate-spin text-[#e2a878]" />
                   <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-white">
+                    <h4 className="text-xs font-semibold text-[#f5f5f7]">
                       Captura de Baseline Inicial em Background
                     </h4>
-                    <p className="text-xs text-cyan-200/80">
+                    <p className="text-xs text-[#aeaeb2]">
                       O Sentinel está a mapear processos, conexões de rede e persistência sem bloquear o sistema.
                     </p>
                   </div>
                 </div>
-                <span className="text-[10px] px-2.5 py-1 rounded bg-cyan-500/20 font-mono text-cyan-300 font-bold">
+                <span className="text-[10px] px-2.5 py-1 rounded-full bg-[#e2a878]/15 font-mono text-[#e2a878] font-semibold">
                   BASELINE_RUNNING
                 </span>
               </div>
             )}
 
             {sentinelStatus?.lifecycle_state === 'DEGRADED' && (
-              <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3 text-amber-300">
+              <div className="p-4 rounded-2xl bg-[#ff9f0a]/10 border border-[#ff9f0a]/30 flex items-center justify-between gap-3 text-[#ffe2b3]">
                 <div className="flex items-center gap-3">
-                  <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+                  <AlertTriangle className="w-5 h-5 text-[#ff9f0a] shrink-0" />
                   <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-white">
+                    <h4 className="text-xs font-semibold text-[#f5f5f7]">
                       Sentinel em Modo Degradado
                     </h4>
-                    <p className="text-xs text-amber-200/80">
+                    <p className="text-xs text-[#ffd599]/80">
                       {sentinelStatus?.degraded_reason || 'Alguns coletores de telemetria falharam.'}
                     </p>
                   </div>
@@ -312,7 +263,7 @@ export const SentinelDashboard: React.FC = () => {
                 {sentinelStatus?.degraded_collectors && sentinelStatus.degraded_collectors.length > 0 && (
                   <div className="flex gap-1 flex-wrap">
                     {sentinelStatus.degraded_collectors.map((c) => (
-                      <span key={c} className="text-[9px] px-2 py-0.5 rounded bg-amber-500/20 font-mono text-amber-200">
+                      <span key={c} className="text-[9.5px] px-2 py-0.5 rounded bg-[#ff9f0a]/20 font-mono text-[#ffe2b3]">
                         {c}
                       </span>
                     ))}
@@ -322,232 +273,413 @@ export const SentinelDashboard: React.FC = () => {
             )}
 
             {sentinelStatus?.lifecycle_state === 'FAILED' && (
-              <div className="p-4 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-between gap-3 text-rose-300">
+              <div className="p-4 rounded-2xl bg-[#ff453a]/10 border border-[#ff453a]/30 flex items-center justify-between gap-3 text-[#ffb3ae]">
                 <div className="flex items-center gap-3">
-                  <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
+                  <ShieldAlert className="w-5 h-5 text-[#ff453a] shrink-0" />
                   <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-white">
+                    <h4 className="text-xs font-semibold text-[#f5f5f7]">
                       Falha Crítica no Sentinel
                     </h4>
-                    <p className="text-xs text-rose-200/80">
+                    <p className="text-xs text-[#ffb3ae]/80">
                       {sentinelStatus?.degraded_reason || 'Erro irrecuperável durante a inicialização.'}
                     </p>
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => runSentinelAudit()}
-                  className="text-xs px-3 py-1.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold cursor-pointer"
+                  className="text-xs px-3 py-1.5 rounded-lg bg-[#ff453a]/20 hover:bg-[#ff453a]/30 text-[#ffd3d0] font-semibold cursor-pointer"
                 >
                   Tentar Reiniciar
                 </button>
               </div>
             )}
 
-            {/* KPI Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="p-4 rounded-lg bg-white/[0.03] border border-white/8 flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-gray-400">
-                  <span>Watchdog Status</span>
-                  <Activity className="w-4 h-4 text-cyan-400" />
+            {/* 4 Clean Apple KPI Cards (100% Real Telemetry) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div className="p-4 rounded-2xl glass-card flex flex-col justify-between">
+                <div className="flex items-center justify-between text-[11.5px] text-[#8e8e93]">
+                  <span>Workers Ativos</span>
+                  <button
+                    type="button"
+                    onClick={() => void refreshRuntimeDiagnostics()}
+                    title="Atualizar estado dos workers"
+                    className="text-[#8e8e93] hover:text-[#f5f5f7] cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingRuntimeDiagnostics ? 'animate-spin text-[#e2a878]' : ''}`} />
+                  </button>
                 </div>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-xl font-bold text-white font-mono">{sentinelStatus?.status || 'RUNNING'}</span>
-                  <span className="text-[10px] text-gray-500">Scan: a cada {sentinelStatus?.scan_interval_seconds || 60}s</span>
+                <div className="mt-1.5 flex items-baseline gap-2">
+                  <span
+                    className={`text-[22px] font-semibold ${
+                      totalWorkers > 0
+                        ? healthyWorkers.length === totalWorkers
+                          ? 'text-[#30d158]'
+                          : 'text-[#ff9f0a]'
+                        : 'text-[#8e8e93]'
+                    }`}
+                  >
+                    {totalWorkers > 0 ? `${healthyWorkers.length} / ${totalWorkers}` : 'Indisponível'}
+                  </span>
                 </div>
-                <div className="mt-2 text-[10px] text-gray-400 flex justify-between">
-                  <span>Total Scans: {sentinelStatus?.total_scans || 0}</span>
-                  <span>Próximo em: {sentinelStatus?.next_scan_in_seconds || 0}s</span>
+                <div className="mt-1 text-[11px] text-[#636366] truncate">
+                  {totalWorkers > 0
+                    ? runtimeWorkerHealth!.map((w) => w.role).join(' · ')
+                    : 'Sem telemetria de workers ativa'}
                 </div>
               </div>
 
-              <div className="p-4 rounded-lg bg-white/[0.03] border border-white/8 flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-gray-400">
-                  <span>Recursos Sentinel</span>
-                  <Cpu className="w-4 h-4 text-violet-400" />
+              <button
+                type="button"
+                onClick={() => setActiveTab('permissions')}
+                className="p-4 rounded-2xl glass-card text-left flex flex-col justify-between hover:border-[#e2a878]/35 transition cursor-pointer"
+              >
+                <div className="flex items-center justify-between text-[11.5px] text-[#8e8e93]">
+                  <span>Aprovações Pendentes</span>
+                  <ShieldCheck className="w-4 h-4 text-[#e2a878]" />
                 </div>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-xl font-bold text-white font-mono">{sentinelStatus?.memory_mb || 0} MB</span>
-                  <span className="text-[10px] text-gray-500">RAM (RSS)</span>
+                <div className="mt-1.5">
+                  <span
+                    className={`text-[22px] font-semibold ${
+                      totalPendingApprovals > 0 ? 'text-[#ff9f0a]' : 'text-[#f5f5f7]'
+                    }`}
+                  >
+                    {totalPendingApprovals}
+                  </span>
                 </div>
-                <div className="mt-2 text-[10px] text-gray-400 flex justify-between">
-                  <span>CPU: {sentinelStatus?.cpu_percent || 0}%</span>
-                  <span>Duração: {sentinelStatus?.last_scan_duration_seconds || 0}s</span>
+                <div className="mt-1 text-[11px] text-[#636366]">
+                  PermissionGateway ({pendingRequests.length}) · Sentinel ({pendingSentinelActionsCount})
                 </div>
-              </div>
+              </button>
 
-              <div className="p-4 rounded-lg bg-white/[0.03] border border-white/8 flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-gray-400">
+              <div className="p-4 rounded-2xl glass-card flex flex-col justify-between">
+                <div className="flex items-center justify-between text-[11.5px] text-[#8e8e93]">
                   <span>Windows Defender</span>
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <ShieldCheck className="w-4 h-4 text-[#30d158]" />
                 </div>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-xl font-bold text-emerald-400 font-mono">
-                    {winSec.defender_realtime_enabled !== false ? 'ATIVO' : 'DESATIVADO'}
+                <div className="mt-1.5">
+                  <span
+                    className={`text-[22px] font-semibold ${
+                      !hasBaselineSecurity
+                        ? 'text-[#8e8e93]'
+                        : winSec.defender_realtime_enabled !== false
+                          ? 'text-[#30d158]'
+                          : 'text-[#ff453a]'
+                    }`}
+                  >
+                    {!hasBaselineSecurity
+                      ? 'A aguardar'
+                      : winSec.defender_realtime_enabled !== false
+                        ? 'Ativo'
+                        : 'Desativado'}
                   </span>
                 </div>
-                <div className="mt-2 text-[10px] text-gray-400">
-                  Antivírus & Proteção em Tempo Real
+                <div className="mt-1 text-[11px] text-[#636366]">
+                  Proteção em tempo real
                 </div>
               </div>
 
-              <div className="p-4 rounded-lg bg-white/[0.03] border border-white/8 flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-gray-400">
+              <div className="p-4 rounded-2xl glass-card flex flex-col justify-between">
+                <div className="flex items-center justify-between text-[11.5px] text-[#8e8e93]">
                   <span>Windows Firewall</span>
-                  <Lock className="w-4 h-4 text-emerald-400" />
+                  <Lock className="w-4 h-4 text-[#30d158]" />
                 </div>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-xl font-bold text-emerald-400 font-mono">
-                    {winSec.firewall_public_enabled !== false ? 'ATIVO' : 'DESATIVADO'}
+                <div className="mt-1.5">
+                  <span
+                    className={`text-[22px] font-semibold ${
+                      !hasBaselineSecurity
+                        ? 'text-[#8e8e93]'
+                        : winSec.firewall_public_enabled !== false
+                          ? 'text-[#30d158]'
+                          : 'text-[#ff453a]'
+                    }`}
+                  >
+                    {!hasBaselineSecurity
+                      ? 'A aguardar'
+                      : winSec.firewall_public_enabled !== false
+                        ? 'Ativo'
+                        : 'Desativado'}
                   </span>
                 </div>
-                <div className="mt-2 text-[10px] text-gray-400">
-                  Perfis Domínio, Privado e Público
+                <div className="mt-1 text-[11px] text-[#636366]">
+                  Perfis domínio, privado e público
                 </div>
               </div>
             </div>
 
-            {/* Baseline ID Banner */}
-            <div className="p-4 rounded-lg bg-white/[0.02] border border-white/8 flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <span className="text-xs text-gray-400">Baseline Ativo Atual:</span>
-                <div className="text-sm font-mono font-bold text-cyan-300">
-                  {String(sentinelBaseline?.baseline_id || 'Carregando baseline...')}
+            {/* 2-Column Apple Detail Row: Baseline Integrity + Workers / Recent Events */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Baseline Integrity & Watchdog Telemetry */}
+              <div className="p-5 rounded-2xl glass-card space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[13px] font-semibold text-[#f5f5f7]">Integridade do Baseline</h3>
+                  <span className="text-[11px] font-mono text-[#8e8e93]">
+                    {sentinelStatus?.status || 'OFFLINE'}
+                  </span>
+                </div>
+                <div className="space-y-2 text-[12px]">
+                  <div className="flex items-center justify-between py-2 border-b hairline">
+                    <span className="text-[#8e8e93]">Baseline ID</span>
+                    <span className="font-mono text-[#e2a878] truncate max-w-[240px]">
+                      {String(sentinelBaseline?.baseline_id || 'A aguardar auditoria')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-2 border-b hairline">
+                    <span className="text-[#8e8e93]">SHA-256</span>
+                    <span className="font-mono text-[11px] text-[#d1d1d6] truncate max-w-[240px]">
+                      {String(sentinelBaseline?.integrity_hash || '—')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-2 border-b hairline">
+                    <span className="text-[#8e8e93]">Processos / Rede / Persistência</span>
+                    <span className="font-mono text-[#e5e5ea]">
+                      {processes.length} · {network.length} · {persistence.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-2 border-b hairline">
+                    <span className="text-[#8e8e93]">Recursos Watchdog</span>
+                    <span className="font-mono text-[#d1d1d6]">
+                      {sentinelStatus ? `${sentinelStatus.memory_mb || 0} MB · CPU ${sentinelStatus.cpu_percent || 0}%` : 'Indisponível'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[#8e8e93]">Hosts / Extensões</span>
+                    <span className="font-mono text-[#d1d1d6]">
+                      {String(hostsInfo.line_count ?? 0)} linhas · {browserExts.length} ext.
+                    </span>
+                  </div>
                 </div>
               </div>
-              <div>
-                <span className="text-xs text-gray-400">Integridade SHA-256:</span>
-                <div className="text-xs font-mono text-gray-500 max-w-md truncate">
-                  {String(sentinelBaseline?.integrity_hash || '...')}
-                </div>
-              </div>
-              <div className="flex gap-2">
-                <span className="text-xs px-2.5 py-1 rounded bg-white/[0.05] border border-white/10 text-gray-300 font-mono">
-                  Hosts: {String(hostsInfo.line_count || 0)} linhas
-                </span>
-                <span className="text-xs px-2.5 py-1 rounded bg-white/[0.05] border border-white/10 text-gray-300 font-mono">
-                  Extensões: {browserExts.length}
-                </span>
-              </div>
-            </div>
 
-            {/* Recent Correlated Security Events */}
-            <div className="space-y-3">
-              <h3 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-cyan-400" />
-                Eventos e Alterações Observadas Recentemente
-              </h3>
-
-              {sentinelEvents.length === 0 ? (
-                <div className="p-8 rounded-lg bg-white/[0.02] border border-white/8 text-center text-gray-500">
-                  <CheckCircle className="w-8 h-8 text-emerald-400/50 mx-auto mb-2" />
-                  <p className="text-sm font-medium text-gray-300">Nenhuma anomalia crítica detetada.</p>
-                  <p className="text-xs text-gray-500 mt-1">O sistema mantém a integridade face ao baseline ativo.</p>
+              {/* Real Workers Status & Recent Security Activity */}
+              <div className="p-5 rounded-2xl glass-card space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[13px] font-semibold text-[#f5f5f7]">Estado dos Workers & Eventos</h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('audit')}
+                    className="text-[11px] text-[#e2a878] hover:text-[#f0c097] cursor-pointer"
+                  >
+                    Ver auditoria ({sentinelEvents.length})
+                  </button>
                 </div>
-              ) : (
-                <div className="space-y-3">
-                  {sentinelEvents.slice(0, 5).map((ev) => (
-                    <div
-                      key={ev.event_id}
-                      className="p-4 rounded-lg bg-white/[0.03] border border-white/8 hover:border-cyan-500/30 transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded border uppercase ${
-                              ev.severity === 'HIGH_RISK'
-                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
-                                : ev.severity === 'SUSPICIOUS'
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                                : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30'
-                            }`}
-                          >
-                            {ev.severity}
-                          </span>
-                          <span className="text-xs font-mono text-gray-400">[{ev.category}]</span>
-                          <span className="text-xs font-bold text-white">{ev.event_id}</span>
-                          {ev.is_known_good && (
-                            <span className="text-[10px] bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 px-2 py-0.2 rounded">
-                              KNOWN GOOD
-                            </span>
-                          )}
+
+                {runtimeWorkerHealth && runtimeWorkerHealth.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    {runtimeWorkerHealth.map((w) => (
+                      <div
+                        key={w.role}
+                        className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-semibold text-[#f5f5f7] capitalize">{w.role}</div>
+                          <div className="text-[10.5px] font-mono text-[#8e8e93]">
+                            {w.pid ? `PID ${w.pid}` : 'Parado'} · {Math.round(w.rss_memory_mb)} MB
+                          </div>
                         </div>
-                        <p className="text-xs text-gray-300">{ev.rationale}</p>
-                        <p className="text-[10px] text-gray-500">
-                          Recomendação defensiva: {ev.recommended_action}
-                        </p>
+                        <span
+                          className={`h-2 w-2 rounded-full shrink-0 ${
+                            w.running ? 'bg-[#30d158]' : 'bg-[#ff453a]'
+                          }`}
+                        />
                       </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 text-[11.5px] text-[#8e8e93]">
+                    Telemetria direta dos 4 workers disponível quando executado no runtime desktop Tauri.
+                  </div>
+                )}
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {!ev.is_known_good && (
+                {sentinelEvents.length === 0 ? (
+                  <div className="p-5 rounded-xl bg-white/[0.02] border border-white/[0.06] text-center">
+                    <CheckCircle className="w-6 h-6 text-[#30d158]/70 mx-auto mb-1.5" />
+                    <p className="text-[12.5px] font-medium text-[#e5e5ea]">Nenhuma anomalia crítica detetada.</p>
+                    <p className="text-[11px] text-[#8e8e93] mt-0.5">
+                      O sistema mantém a integridade face ao baseline ativo.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {sentinelEvents.slice(0, 3).map((ev) => (
+                      <div
+                        key={ev.event_id}
+                        className="p-3 rounded-xl bg-white/[0.025] border border-white/[0.07] hover:border-[#e2a878]/35 transition flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`text-[9.5px] font-semibold px-2 py-0.5 rounded-full border uppercase ${
+                                ev.severity === 'HIGH_RISK'
+                                  ? 'bg-[#ff453a]/15 text-[#ffb3ae] border-[#ff453a]/30'
+                                  : ev.severity === 'SUSPICIOUS'
+                                    ? 'bg-[#ff9f0a]/15 text-[#ffd599] border-[#ff9f0a]/30'
+                                    : 'bg-[#e2a878]/15 text-[#fae1ca] border-[#e2a878]/30'
+                              }`}
+                            >
+                              {ev.severity}
+                            </span>
+                            <span className="text-[12px] font-medium text-[#f5f5f7] truncate">{ev.event_id}</span>
+                          </div>
+                          <p className="text-[11px] text-[#8e8e93] truncate mt-1">{ev.rationale}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {!ev.is_known_good && (
+                            <button
+                              type="button"
+                              onClick={() => setKnownGoodModalItem(ev.fingerprint)}
+                              className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-[#30d158]/20 border border-white/[0.08] text-[11px] text-[#d1d1d6] cursor-pointer"
+                            >
+                              Benigno
+                            </button>
+                          )}
                           <button
-                            onClick={() => setKnownGoodModalItem(ev.fingerprint)}
-                            className="px-3 py-1.5 rounded bg-white/[0.05] hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-500/30 text-xs text-gray-300 hover:text-emerald-200 transition-all cursor-pointer"
+                            type="button"
+                            onClick={() => {
+                              setSelectedEvidence(ev as unknown as Record<string, unknown>);
+                              setAuditSubTab('evidence');
+                              setActiveTab('audit');
+                            }}
+                            className="p-1.5 rounded-lg hover:bg-white/[0.08] text-[#8e8e93] hover:text-white cursor-pointer"
                           >
-                            Aceitar como Benigno
+                            <ChevronRight className="w-4 h-4" />
                           </button>
-                        )}
-                        <button
-                          onClick={() => {
-                            setSelectedEvidence(ev as unknown as Record<string, unknown>);
-                            setActiveTab('evidence');
-                          }}
-                          className="p-1.5 rounded hover:bg-white/10 text-gray-400 hover:text-white"
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
 
-        {/* ACTIONS & CONTAINMENT TAB */}
-        {activeTab === 'actions' && (
+        {/* PERMISSIONS & CONTAINMENT TAB */}
+        {activeTab === 'permissions' && (
           <div className="space-y-6">
-            {/* Safety Policy Notice */}
-            <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-start gap-3 text-amber-200">
-              <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-              <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-white">
-                  Política de Resposta & Contenção Defensiva (Fase S3)
-                </h4>
-                <p className="text-xs text-amber-200/90 mt-1">
-                  Todas as mutações no sistema operativo exigem autorização humana prévia. Nenhuma ação destrutiva é executada autonomamente. Cada ação gera evidência imutável, verificação de pós-estado e plano determinístico de reversão (rollback).
-                </p>
+            {/* Live PermissionGateway HITL Queue */}
+            <div className="p-5 rounded-2xl glass-card space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-[13.5px] font-semibold text-[#f5f5f7]">
+                    PermissionGateway — Aprovações HITL em Tempo Real
+                  </h3>
+                  <p className="text-[11.5px] text-[#8e8e93] mt-0.5">
+                    Ações de risco médio ou elevado de todos os módulos aguardam autorização explícita aqui.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => getPendingPermissions()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08] text-[11.5px] text-[#d1d1d6] cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Atualizar</span>
+                </button>
               </div>
+
+              {pendingRequests.length === 0 ? (
+                <div className="p-5 rounded-xl bg-white/[0.02] border border-white/[0.06] text-[12px] text-[#8e8e93] flex items-center gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-[#30d158] shrink-0" />
+                  <span>Sem pedidos de permissão pendentes no PermissionGateway.</span>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {pendingRequests.map((req) => {
+                    const busy = Boolean(submittingPermissionIds[req.request_id]);
+                    const err = decisionErrors[req.request_id];
+                    return (
+                      <div
+                        key={req.request_id}
+                        className="p-4 rounded-xl bg-[#ff9f0a]/8 border border-[#ff9f0a]/30 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[12.5px] font-semibold text-[#ffe2b3] font-mono">
+                              {req.tool_name}
+                            </span>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#ff9f0a]/20 text-[#ffd599] font-mono">
+                              {req.risk_level}
+                            </span>
+                          </div>
+                          <p className="text-[12px] text-[#d1d1d6]">{req.reason}</p>
+                          {err && <p className="text-[11px] text-[#ffb3ae]">{err}</p>}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy || !isConnected}
+                            onClick={() => void handlePermissionDecision(req.request_id, 'deny')}
+                            className="px-3 py-1.5 rounded-lg border border-white/[0.10] bg-white/[0.05] hover:bg-[#ff453a]/20 text-[12px] text-[#d1d1d6] cursor-pointer disabled:opacity-45"
+                          >
+                            Rejeitar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || !isConnected}
+                            onClick={() => void handlePermissionDecision(req.request_id, 'approve')}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#e2a878] hover:bg-[#ebb78d] text-[#0c0d10] font-semibold text-[12px] cursor-pointer disabled:opacity-45"
+                          >
+                            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>Aprovar</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {historyRequests.length > 0 && (
+                <div className="pt-2 border-t hairline space-y-1.5">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#636366]">
+                    Decisões Recentes ({historyRequests.length})
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {historyRequests.slice(0, 4).map((h) => (
+                      <div
+                        key={h.request_id}
+                        className="px-3 py-2 rounded-lg bg-white/[0.02] border border-white/[0.06] flex items-center justify-between gap-2 text-[11.5px]"
+                      >
+                        <span className="font-mono text-[#d1d1d6] truncate">{h.tool_name}</span>
+                        <span className="font-mono text-[10.5px] text-[#8e8e93] shrink-0">{h.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Filter Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-4 p-3 rounded-lg bg-white/[0.02] border border-white/8">
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-gray-400 font-medium">Filtrar Ações:</span>
+            {/* Sentinel Containment Filter Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-4 p-3 rounded-xl glass-card">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs text-[#8e8e93] font-medium">Ações Sentinel:</span>
                 {(['all', 'pending', 'completed', 'rolled_back'] as const).map((filter) => (
                   <button
                     key={filter}
+                    type="button"
                     onClick={() => setActionFilter(filter)}
-                    className={`px-3 py-1 text-xs rounded-md border transition-all cursor-pointer ${
+                    className={`px-3 py-1 text-xs rounded-lg border transition cursor-pointer ${
                       actionFilter === filter
-                        ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300 font-semibold'
-                        : 'border-white/5 bg-white/[0.02] text-gray-400 hover:text-white'
+                        ? 'bg-[#e2a878]/18 border-[#e2a878]/40 text-[#fae1ca] font-medium'
+                        : 'border-white/[0.06] bg-white/[0.02] text-[#8e8e93] hover:text-white'
                     }`}
                   >
                     {filter === 'all'
                       ? `Todas (${sentinelActions?.length || 0})`
                       : filter === 'pending'
-                      ? `Pendentes (${sentinelActions?.filter((a) => a.status === 'PROPOSED' || a.status === 'WAITING_APPROVAL').length || 0})`
-                      : filter === 'completed'
-                      ? `Concluídas (${sentinelActions?.filter((a) => a.status === 'COMPLETED').length || 0})`
-                      : `Revertidas (${sentinelActions?.filter((a) => a.status === 'ROLLED_BACK').length || 0})`}
+                        ? `Pendentes (${pendingSentinelActionsCount})`
+                        : filter === 'completed'
+                          ? `Concluídas (${sentinelActions?.filter((a) => a.status === 'COMPLETED').length || 0})`
+                          : `Revertidas (${sentinelActions?.filter((a) => a.status === 'ROLLED_BACK').length || 0})`}
                   </button>
                 ))}
               </div>
 
               <button
+                type="button"
                 onClick={() => getSentinelActions()}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-white/[0.05] hover:bg-white/10 text-xs text-gray-300 cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs text-[#d1d1d6] cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Atualizar Ações</span>
@@ -663,7 +795,8 @@ export const SentinelDashboard: React.FC = () => {
                                 key={evId}
                                 onClick={() => {
                                   setSelectedEvidence({ evidence_id: evId, action_id: action.action_id, target: action.target });
-                                  setActiveTab('evidence');
+                                  setAuditSubTab('evidence');
+                                  setActiveTab('audit');
                                 }}
                                 className="px-2 py-0.5 rounded bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 font-mono text-[10px] text-cyan-300 flex items-center gap-1 cursor-pointer"
                               >
@@ -727,7 +860,8 @@ export const SentinelDashboard: React.FC = () => {
                             <button
                               onClick={() => {
                                 setSelectedEvidence(action as unknown as Record<string, unknown>);
-                                setActiveTab('evidence');
+                                setAuditSubTab('evidence');
+                                setActiveTab('audit');
                               }}
                               className="px-3 py-1.5 rounded bg-white/[0.05] hover:bg-white/10 text-xs text-gray-400 hover:text-white cursor-pointer"
                             >
@@ -743,8 +877,31 @@ export const SentinelDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* PROCESSES TAB */}
-        {activeTab === 'processes' && (
+        {/* SYSTEM TAB: Processes / Network / Persistence / Extensions */}
+        {activeTab === 'system' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="segmented">
+                {[
+                  { id: 'processes' as const, label: `Processos (${processes.length})` },
+                  { id: 'network' as const, label: `Rede & Portas (${network.length})` },
+                  { id: 'persistence' as const, label: `Persistência (${persistence.length})` },
+                  { id: 'browser' as const, label: `Extensões (${browserExts.length})` },
+                ].map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setSystemSubTab(sub.id)}
+                    className={`seg-item ${systemSubTab === sub.id ? 'active' : ''}`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+        {/* PROCESSES SUB-TAB */}
+        {systemSubTab === 'processes' && (
           <div className="space-y-4">
             {/* Search & Filter Bar */}
             <div className="flex flex-wrap items-center justify-between gap-4 p-3 rounded-lg bg-white/[0.02] border border-white/8">
@@ -827,8 +984,8 @@ export const SentinelDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* NETWORK TAB */}
-        {activeTab === 'network' && (
+        {/* NETWORK SUB-TAB */}
+        {systemSubTab === 'network' && (
           <div className="space-y-4">
             {/* Filter Bar */}
             <div className="flex flex-wrap items-center justify-between gap-4 p-3 rounded-lg bg-white/[0.02] border border-white/8">
@@ -906,8 +1063,8 @@ export const SentinelDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* PERSISTENCE TAB */}
-        {activeTab === 'persistence' && (
+        {/* PERSISTENCE SUB-TAB */}
+        {systemSubTab === 'persistence' && (
           <div className="space-y-4">
             <div className="border border-white/8 rounded-lg overflow-hidden bg-white/[0.01]">
               <div className="overflow-x-auto">
@@ -944,8 +1101,8 @@ export const SentinelDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* BROWSER EXTENSIONS TAB */}
-        {activeTab === 'browser' && (
+        {/* BROWSER EXTENSIONS SUB-TAB */}
+        {systemSubTab === 'browser' && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {browserExts.map((ext, idx) => {
               const perms = (ext.permissions as string[]) || [];
@@ -993,8 +1150,33 @@ export const SentinelDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* SECURITY EVENTS TAB */}
-        {activeTab === 'events' && (
+        </div>
+        )}
+
+        {/* AUDIT TAB: Security Events + Evidence Inspector */}
+        {activeTab === 'audit' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="segmented">
+                <button
+                  type="button"
+                  onClick={() => setAuditSubTab('events')}
+                  className={`seg-item ${auditSubTab === 'events' ? 'active' : ''}`}
+                >
+                  Eventos de Segurança ({sentinelEvents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuditSubTab('evidence')}
+                  className={`seg-item ${auditSubTab === 'evidence' ? 'active' : ''}`}
+                >
+                  Evidence Inspector
+                </button>
+              </div>
+            </div>
+
+        {/* SECURITY EVENTS SUB-TAB */}
+        {auditSubTab === 'events' && (
           <div className="space-y-4">
             {sentinelEvents.length === 0 ? (
               <div className="p-12 text-center rounded-xl bg-white/[0.02] border border-white/8 space-y-3">
@@ -1102,8 +1284,8 @@ export const SentinelDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* EVIDENCE INSPECTOR TAB */}
-        {activeTab === 'evidence' && (
+        {/* EVIDENCE INSPECTOR SUB-TAB */}
+        {auditSubTab === 'evidence' && (
           <div className="space-y-4">
             <div className="p-4 rounded-lg bg-white/[0.02] border border-white/8">
               <h4 className="text-sm font-bold text-white mb-2">Evidence Metadata & Cryptographic Integrity</h4>
@@ -1124,6 +1306,9 @@ export const SentinelDashboard: React.FC = () => {
             </div>
           </div>
         )}
+          </div>
+        )}
+        </div>
       </div>
 
       {/* Accept Known Good Modal */}

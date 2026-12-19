@@ -4,6 +4,7 @@ import http.server
 import json
 import os
 import socketserver
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 SCREENSHOT_DIR = Path(
     os.environ.get(
         "JARVIS_SCREENSHOT_DIR",
-        r"C:\Users\joaor\.gemini\antigravity\brain\7671961e-b812-4384-9eac-bbe685b273d1\scratch\screenshots",
+        str(Path(tempfile.gettempdir()) / "jarvis_redesign_e2e_screenshots"),
     )
 )
 
@@ -245,8 +246,25 @@ def test_full_redesign_consolidation_and_screenshots(dist_http_server):
                             "decisions": [{"decision": "Shell unificado Dark Navy", "reason": "Eliminar UI duplicada SpatialBoard/WorkspaceViewer", "impact": "Workspace unico"}],
                         }
                     )
+                elif mtype == "obsidian_get_vault_status":
+                    send(
+                        {
+                            "type": "obsidian_vault_status",
+                            "status": {
+                                "state": "connected",
+                                "configured": True,
+                                "source": "configured",
+                                "vault_name": "TestVault",
+                                "display_location": "C:/Vault/TestVault",
+                                "notes_count": 3,
+                                "error_code": None,
+                                "error_message": None,
+                            },
+                            "notes": ["EVM_Resumo.md", "Arquitetura_StudyEngine.md", "Nota_Orfa_Teste.md"],
+                        }
+                    )
                 elif mtype == "list_notes":
-                    send({"type": "notes_list", "notes": ["EVM_Resumo.md", "Arquitetura_StudyEngine.md", "Nota_Orfa_Teste.md"]})
+                    send({"type": "notes_list", "notes": ["EVM_Resumo.md", "Arquitetura_StudyEngine.md", "Nota_Orfa_Teste.md"], "vault_state": "connected"})
                 elif mtype == "read_note":
                     send({"type": "note_content", "filename": msg.get("filename"), "content": "# Nota Obsidian\n\nLigada a [[Arquitetura_StudyEngine]].\n", "request_id": req_id})
                 elif mtype == "get_vault_diagnostics":
@@ -297,7 +315,23 @@ def test_full_redesign_consolidation_and_screenshots(dist_http_server):
                     ],
                 }
             )
-            send({"type": "notes_list", "notes": ["EVM_Resumo.md", "Arquitetura_StudyEngine.md", "Nota_Orfa_Teste.md"]})
+            send(
+                {
+                    "type": "obsidian_vault_status",
+                    "status": {
+                        "state": "connected",
+                        "configured": True,
+                        "source": "configured",
+                        "vault_name": "TestVault",
+                        "display_location": "C:/Vault/TestVault",
+                        "notes_count": 3,
+                        "error_code": None,
+                        "error_message": None,
+                    },
+                    "notes": ["EVM_Resumo.md", "Arquitetura_StudyEngine.md", "Nota_Orfa_Teste.md"],
+                }
+            )
+            send({"type": "notes_list", "notes": ["EVM_Resumo.md", "Arquitetura_StudyEngine.md", "Nota_Orfa_Teste.md"], "vault_state": "connected"})
 
         page.route_web_socket("ws://127.0.0.1:8001/**", handle_ws)
         page.goto(f"{dist_http_server}/index.html")
@@ -310,12 +344,8 @@ def test_full_redesign_consolidation_and_screenshots(dist_http_server):
         page.wait_for_timeout(300)
         page.screenshot(path=str(SCREENSHOT_DIR / "02_study_pdf_reader.png"))
 
-        # 2. Study Overview / Landing
-        page.locator("#study-nav-overview-btn").click()
-        page.wait_for_selector('[data-testid="study-landing-view"]')
-        page.screenshot(path=str(SCREENSHOT_DIR / "03_study_landing.png"))
-
-        # 3. Study Library List + Grid toggle
+        # 2. Study Library List + Grid toggle (consolidated Apple Study toolbar)
+        page.wait_for_selector('[data-testid="study-unified-header"]')
         page.locator("#study-nav-library-btn").click()
         page.wait_for_selector('[data-testid="study-library-view"]')
         page.screenshot(path=str(SCREENSHOT_DIR / "04_study_library_list.png"))
@@ -357,11 +387,15 @@ def test_full_redesign_consolidation_and_screenshots(dist_http_server):
         assert any(m.get("type") == "create_project_file" for m in ws_requests)
         page.screenshot(path=str(SCREENSHOT_DIR / "08_project_ide_dock.png"))
 
-        # Toggle Spatial Overview Overlay
-        page.locator('[data-testid="toggle-spatial-overview"]').click()
-        page.wait_for_selector('[data-testid="spatial-overview-panel"]')
-        page.screenshot(path=str(SCREENSHOT_DIR / "09_spatial_overview_overlay.png"))
-        page.locator('[data-testid="toggle-spatial-overview"]').click()
+        # Toggle Unified Contextual Assistant Panel (replaces legacy spatial-overview)
+        page.locator('[data-testid="toggle-context-assistant"]').click()
+        page.wait_for_selector('[data-testid="contextual-jarvis-panel"]')
+        page.screenshot(path=str(SCREENSHOT_DIR / "09_contextual_assistant_panel.png"))
+        page.locator('[data-testid="toggle-context-assistant"]').click()
+
+        # 6b. Ecrã & Ações (Computer Agent workspace)
+        page.locator('[data-testid="rail-domain-computer"]').click()
+        page.wait_for_selector('[data-testid="computer-agent-view"]')
 
         # 7. Obsidian Vault + Graph + Rules
         page.locator('[data-testid="rail-domain-obsidian"]').click()
@@ -372,14 +406,15 @@ def test_full_redesign_consolidation_and_screenshots(dist_http_server):
         page.locator('[data-testid="obsidian-tab-rules"]').click()
         page.wait_for_selector('[data-testid="obsidian-rules-panel"]')
 
-        # 8. Sentinel + Global Chat Drawer + Assistant Panel
+        # 8. Sentinel + Global Assistant shortcut (Ctrl+J)
         page.locator('[data-testid="rail-domain-sentinel"]').click()
-        page.wait_for_selector('[data-testid="sentinel-severity-strip"]')
+        page.get_by_text("Postura: GOOD").first.wait_for(state="visible", timeout=5000)
         assert page.get_by_text("Postura: GOOD").first.is_visible()
         page.screenshot(path=str(SCREENSHOT_DIR / "11_sentinel_cockpit.png"))
 
-        page.locator('[data-testid="open-global-chat-btn"]').click()
-        page.wait_for_timeout(350)
+        page.keyboard.press("Control+j")
+        page.wait_for_selector('[data-testid="contextual-jarvis-panel"]')
+        page.wait_for_timeout(200)
         page.screenshot(path=str(SCREENSHOT_DIR / "12_global_chat_drawer.png"))
 
         assert page_errors == [], f"Uncaught frontend page errors: {page_errors}"

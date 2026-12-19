@@ -802,6 +802,15 @@ export interface CodingSessionData {
   status: string;
   errors: string[];
   change_plan: CodingChangePlan;
+  patch_metrics?: {
+    context_tokens_estimated?: number;
+    context_lines?: number;
+    lines_added?: number;
+    lines_removed?: number;
+    validation_passed?: number;
+    validation_total?: number;
+    surgical_context_used?: boolean;
+  };
   created_at: string;
   updated_at: string;
 }
@@ -1762,11 +1771,28 @@ export interface ComputerObservedState {
   capture_available: boolean;
   input_available: boolean;
   active_window_title: string;
+  active_window_bounds?: { x?: number; y?: number; width?: number; height?: number } | null;
+  visible_windows?: string[];
   browser_url: string;
   browser_title: string;
   screen_size?: { width: number; height: number };
   frame_sha256?: string | null;
   frame_delta_score?: number;
+  screenshot_data_url?: string | null;
+  numbered_targets?: Array<{
+    target_id: number;
+    label: string;
+    name?: string;
+    role: string;
+    control_type?: string;
+    source?: string;
+    selector?: string;
+    automation_id?: string;
+    control_name?: string;
+    bounds?: { x: number; y: number; width: number; height: number } | null;
+    center?: { x: number; y: number } | null;
+    compact_line?: string;
+  }>;
   last_observed_iso?: string;
   stale: boolean;
   unavailable_reason?: string | null;
@@ -2186,8 +2212,21 @@ export type NormalizedServerMessage =
 
 export type ServerMessage = NormalizedServerMessage & { request_id?: string };
 
+export interface ComputerScreenDirectiveContext {
+  active_domain: 'screen';
+  selected_target_id?: number | null;
+  selected_target_label?: string | null;
+  active_window_title?: string | null;
+}
+
 export type ClientMessage =
-  | { type: 'directive'; text: string; attachments?: ChatAttachment[]; study_context?: StudyUiContextPayload }
+  | {
+      type: 'directive';
+      text: string;
+      attachments?: ChatAttachment[];
+      study_context?: StudyUiContextPayload;
+      screen_context?: ComputerScreenDirectiveContext;
+    }
   | { type: 'select_template'; template: string }
   | { type: 'toggle_voice'; active: boolean; mode?: VoiceCaptureMode; language?: VoiceLanguage }
   | { type: 'voice_set_mode'; mode: VoiceCaptureMode; language?: VoiceLanguage }

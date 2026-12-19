@@ -748,17 +748,71 @@ def derive_web_query(prompt: str, rag_result: Any = None) -> str:
         stripped,
         flags=re.IGNORECASE,
     )
+    # Strip response-formatting directives (instructions for answer style, never public Web search terms)
+    stripped = re.sub(
+        r"(?:^|[.?!;]\s*|,?\s+)(?:"
+        r"(?:responde|responda|explica|explique|resume|resuma|apresenta|apresente|sintetiza|sintetize|diz-me|diga-me)"
+        r"(?:\s+(?:apenas|s[oó]))?"
+        r"(?:\s+(?:de\s+forma|em|com|por|num|numa))?"
+        r"\s+(?:"
+        r"(?:\d+\s+)?(?:linhas?|frases?|pontos?|t[oó]picos?|par[aá]grafos?|palavras?|bullet\s+points?)(?:\s+(?:curt[oa]s?|breves?|concis[oa]s?|simples|diret[oa]s?))?"
+        r"|(?:breve|curta|curto|concisa|conciso|resumida|resumido|direta|direto|objetiva|objetivo|simples)(?:\s+e\s+(?:breve|curta|curto|concisa|conciso|direta|direto|objetiva|objetivo|simples))?"
+        r"|portugu[eê]s|ingl[eê]s|english|pt-pt|pt-br"
+        r")"
+        r"|(?:s[eê]|seja)\s+(?:breve|concis[oa]|curt[oa]|diret[oa]|objetiv[oa])"
+        r"|(?:answer|reply|respond|summarize|explain)\s+(?:in\s+(?:\d+\s+)?(?:short\s+|brief\s+)?(?:lines?|sentences?|bullet\s+points?|points?|paragraphs?|words?)|concisely|briefly)"
+        r"|keep\s+it\s+(?:short|brief|concise)"
+        r")(?:\s*[.?!;]|$)",
+        " ",
+        stripped,
+        flags=re.IGNORECASE,
+    )
+    # Remove stray punctuation while preserving version dots (e.g. "2.0", "Node.js")
+    stripped = re.sub(r"[?!;:]+", " ", stripped)
+    stripped = re.sub(r"(?<!\w)[.,]+|[.,]+(?!\w)", " ", stripped)
     stripped = re.sub(r"^(?:(?:o|a|sobre|acerca\s+de)\s+)+", "", re.sub(r"\s+", " ", stripped).strip(" ?.,:"), flags=re.IGNORECASE)
     stripped = re.sub(r"\s+", " ", stripped).strip(" ?.,:")
 
     # When prompt refers generically ("uma tecnologia que já tenho documentada no Obsidian"),
-    # inject sanitized top note topic keywords WITHOUT exposing note body or paths.
+    # strip generic placeholders and inject sanitized top note topic keywords WITHOUT exposing note body or paths.
     refers_generically = any(
         cue in clean_lower
-        for cue in ("uma tecnologia", "algum tema", "que já tenho documentada", "que ja tenho documentada")
+        for cue in (
+            "uma tecnologia",
+            "essa tecnologia",
+            "esta tecnologia",
+            "alguma tecnologia",
+            "algum tema",
+            "um tema",
+            "esse tema",
+            "uma ferramenta",
+            "alguma ferramenta",
+            "que já tenho documentada",
+            "que ja tenho documentada",
+            "que já tenho documentado",
+            "que ja tenho documentado",
+        )
     ) or (
-        "documentado no obsidian" in clean_lower and not _extract_core_query_terms(stripped)
+        ("documentado no obsidian" in clean_lower or "documentada no obsidian" in clean_lower)
+        and not _extract_core_query_terms(stripped)
     )
+    if refers_generically:
+        stripped = re.sub(
+            r"\b(?:n?uma|nessa|nesta|alguma|a|essa|esta)\s+(?:tecnologia|ferramenta|coisa)\b"
+            r"|\b(?:num|nesse|neste|algum|um|esse|este|o)\s+(?:tema|assunto|projeto|projecto|t[oó]pico)\b"
+            r"|\balgo\b",
+            " ",
+            stripped,
+            flags=re.IGNORECASE,
+        )
+        stripped = re.sub(
+            r"^(?:(?:o|a|os|as|um|uma|sobre|acerca\s+de|de|do|da|em|no|na)\s+)+",
+            "",
+            re.sub(r"\s+", " ", stripped).strip(" ?.,:"),
+            flags=re.IGNORECASE,
+        )
+        stripped = re.sub(r"\s+", " ", stripped).strip(" ?.,:")
+
     if (refers_generically or len(stripped) < 12) and rag_result and getattr(rag_result, "hits", None):
         topic_tokens: list[str] = []
         seen_t: set[str] = set()
@@ -778,7 +832,17 @@ def derive_web_query(prompt: str, rag_result: Any = None) -> str:
                 break
         if topic_tokens:
             prefix = " ".join(topic_tokens)
-            return f"{prefix} {stripped}".strip()[:160]
+            if refers_generically and not _extract_core_query_terms(stripped):
+                return prefix[:160]
+            if stripped:
+                prefix_folded = {_fold_search_text(t) for t in topic_tokens}
+                extra_words = [
+                    w for w in stripped.split()
+                    if _fold_search_text(w.strip(".,;:?!")) not in prefix_folded
+                ]
+                if extra_words:
+                    return f"{prefix} {' '.join(extra_words)}".strip()[:160]
+            return prefix[:160]
 
     return (stripped or clean)[:160]
 

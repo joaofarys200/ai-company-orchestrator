@@ -47,6 +47,7 @@ class ChatIntentType(str, enum.Enum):
     FILE_READ = "FILE_READ"
     FILE_DELIVERY = "FILE_DELIVERY"
     LOCAL_ACTION = "LOCAL_ACTION"
+    COMPUTER_ACTION = "COMPUTER_ACTION"
     STUDY_OPERATION = "STUDY_OPERATION"
     EXECUTION_REQUEST = "EXECUTION_REQUEST"
     CONTINUATION = "CONTINUATION"
@@ -151,6 +152,14 @@ class ChatRequestResolver:
 
     LOCAL_ACTION_PATTERNS = [
         r"\b(abre|abrir|inicia|iniciar|lan[cç]a|lan[cç]ar|executa|executar|open|run)\s+(o\s+|a\s+)?(bloco\s+de\s+notas|notepad|calculadora|calc|paint|explorador|explorer|chrome|edge|browser|navegador|terminal|cmd|powershell)\b",
+    ]
+
+    COMPUTER_ACTION_PATTERNS = [
+        r"\[alvo\s+selecionado\s+#\d+",
+        r"\b(foca|focar|muda\s+para|traz\s+para\s+(a\s+)?frente|vai\s+para)\s+(a\s+janela\s+(do|da|de)\s+|o\s+|a\s+)?(discord|chrome|edge|firefox|brave|notepad|bloco\s+de\s+notas|excel|word|powerpoint|spotify|vscode|vs\s*code|explorador|explorer|whatsapp|telegram|teams|slack)\b",
+        r"\b(clica|clicar|duplo\s+clique|clique\s+direito|carrega|carregar|seleciona|selecionar)\s+(no|na|em)\s+(bot[aã]o|alvo|elemento|ecr[aã]|ecra|link|campo|separador|aba|menu|#\d+)",
+        r"\b(muta|mutar|silencia|silenciar|desmuta|desmutar)\b.*\b(discord|chamada|canal|microfone|mic)\b",
+        r"\b(escreve|digita|digitar|faz\s+scroll|rola|rolar)\s+(no|na|o|a)\s+(ecr[aã]|ecra|janela|discord|browser|navegador)\b",
     ]
 
     FILE_EXTENSION_PATTERN = r"\b([a-zA-Z0-9_\-\.\/]+\.(?:js|ts|py|html|css|json|md|txt|sql|yaml|yml|sh|env|jsx|tsx))\b"
@@ -330,10 +339,42 @@ class ChatRequestResolver:
                 decision_reason="Conteúdo classificado como violação de segurança pelas políticas ativas.",
             )
 
+        # ── 1.5. Computer Agent / Screen Interaction Detection ───────────────
+        raw_screen_ctx = context.get("screen_context") if isinstance(context, Mapping) else None
+        is_explicit_screen_domain = (
+            isinstance(raw_screen_ctx, Mapping)
+            and str(raw_screen_ctx.get("active_domain") or "").strip().lower() == "screen"
+        )
+        bare_norm_early = re.sub(r"[.!?,;:\s]+$", "", clean_lower).strip()
+        is_bare_confirmation_word = bare_norm_early in {
+            "sim",
+            "yes",
+            "ok",
+            "okay",
+            "confirmo",
+            "confirma",
+            "confirmar",
+            "aprovo",
+            "aprovar",
+            "autorizo",
+            "autorizar",
+            "recuso",
+            "recusar",
+            "cancela",
+            "cancelar",
+            "não",
+            "nao",
+        }
+        has_computer_pattern = any(re.search(pat, clean_lower) for pat in self.COMPUTER_ACTION_PATTERNS)
+
         # ── 2. Local Action Detection (Open Local App / UI Commands) ───────────
         from backend.services.local_app_service import find_local_app_request
         detected_app = find_local_app_request(clean)
-        if detected_app or any(re.search(pat, clean_lower) for pat in self.LOCAL_ACTION_PATTERNS):
+        if (
+            not is_explicit_screen_domain
+            and not has_computer_pattern
+            and (detected_app or any(re.search(pat, clean_lower) for pat in self.LOCAL_ACTION_PATTERNS))
+        ):
             app_name = detected_app.get("name", "aplicação") if isinstance(detected_app, dict) else "aplicação"
             if app_name == "aplicação":
                 for target in ["excel", "word", "powerpoint", "outlook", "bloco de notas", "notepad", "calculadora", "calc", "paint", "explorador", "chrome", "edge", "terminal", "cmd", "powershell"]:
@@ -352,6 +393,24 @@ class ChatRequestResolver:
                 requires_mission=False,
                 requires_model=False,
                 decision_reason="Comando operacional local para abrir aplicação de sistema.",
+            )
+
+        if not is_bare_confirmation_word and (is_explicit_screen_domain or has_computer_pattern):
+            return ResolvedChatRequest(
+                raw_prompt=clean,
+                intent=ChatIntentType.COMPUTER_ACTION,
+                title=self._generate_title(clean, default="Ação no Ecrã"),
+                objective=clean,
+                project_id=project_id,
+                confidence=0.97 if is_explicit_screen_domain else 0.92,
+                context_reference={
+                    "screen_context": dict(raw_screen_ctx) if isinstance(raw_screen_ctx, Mapping) else {"active_domain": "screen"},
+                },
+                planned_action="computer_agent_action",
+                requires_mission=False,
+                requires_model=True,
+                requires_approval=True,
+                decision_reason="Pedido de interação controlada no ecrã via Computer Agent e PermissionGateway.",
             )
 
         # ── 2.5. Study Engine Intent & Context Continuity Detection ───────────
@@ -1094,6 +1153,7 @@ class ChatMissionBridge:
         self._pending_dependency_requests: dict[str, dict[str, Any]] = {}
         self._pending_action_confirmations: dict[str, dict[str, Any]] = {}
         self._terminated_confirmations: dict[str, str] = {}
+        self._computer_agent: Any = None
         self.rehydrate_pending_dependency_requests()
 
     def _sweep_expired_pending_confirmations(self) -> list[str]:
@@ -1199,6 +1259,63 @@ class ChatMissionBridge:
             self.study_coordinator = get_study_coordinator(svc, model_service=models)
             return self.study_coordinator
         return None
+
+    @staticmethod
+    def resolve_active_tool_budget_mode(
+        resolved: ResolvedChatRequest | None = None,
+        context: Mapping[str, Any] | None = None,
+        prompt: str = "",
+    ) -> str:
+        """Resolve the focused local 9B Tool Budget domain (`code` | `screen` | `study` | `workflow`)."""
+        from services.gemini_tool_hub import normalize_tool_budget_mode
+
+        if isinstance(context, Mapping):
+            for key in ("active_domain", "domain", "mode", "workspace_domain"):
+                cand = normalize_tool_budget_mode(str(context.get(key) or ""))
+                if cand:
+                    return cand
+            if context.get("has_active_study_context") or context.get("study_context"):
+                return "study"
+
+        if resolved is not None:
+            if resolved.intent == ChatIntentType.STUDY_OPERATION:
+                return "study"
+            if resolved.intent in {ChatIntentType.LOCAL_ACTION, ChatIntentType.COMPUTER_ACTION}:
+                return "screen"
+            if resolved.intent in {
+                ChatIntentType.PROJECT_QUERY,
+                ChatIntentType.PROJECT_INSPECTION,
+                ChatIntentType.ROOT_CAUSE_DIAGNOSIS,
+                ChatIntentType.FILE_READ,
+                ChatIntentType.FILE_DELIVERY,
+            }:
+                return "code"
+
+        lowered = (prompt or (resolved.raw_prompt if resolved else "") or "").lower()
+        if any(tok in lowered for tok in ("workflow", "automação", "automacao", "gatilho", "trigger", "dag")):
+            return "workflow"
+        if any(tok in lowered for tok in ("ecrã", "ecra", "clica", "clicar", "janela", "screenshot", "alvo #", "target_id", "browser")):
+            return "screen"
+        if any(tok in lowered for tok in ("estudo", "flashcard", "cornell", "pdf", "resumo", "quiz", "capítulo", "capitulo")):
+            return "study"
+        return "code"
+
+    @staticmethod
+    def get_focused_tools_for_mode(
+        mode: str,
+        *,
+        include_mutations: bool = True,
+        max_tools: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Return only the 4-6 Ollama tool schemas relevant to the active workspace mode."""
+        from services.gemini_tool_hub import GeminiToolHub
+
+        hub = GeminiToolHub()
+        return hub.get_ollama_tool_schemas(
+            mode=mode,
+            include_mutations=include_mutations,
+            max_tools=max_tools,
+        )
 
     async def broadcast_chat(
         self,
@@ -1322,6 +1439,7 @@ class ChatMissionBridge:
         correlation_id: str | None = None,
         study_context: dict[str, Any] | None = None,
         chat_session_id: str | None = None,
+        screen_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Entry point for incoming chat directives."""
         correlation_id = correlation_id or uuid.uuid4().hex[:12]
@@ -1342,10 +1460,12 @@ class ChatMissionBridge:
         has_ui_study_fields = isinstance(study_context, dict) and any(
             bool(v) for k, v in study_context.items() if k != "chat_session_id"
         )
-        resolver_ctx = {
+        resolver_ctx: dict[str, Any] = {
             "study_context": dict(study_context) if isinstance(study_context, dict) else {},
             "has_active_study_context": has_ui_study_fields or has_persisted_study_ctx,
         }
+        if isinstance(screen_context, dict):
+            resolver_ctx["screen_context"] = dict(screen_context)
 
         resolved: ResolvedChatRequest = self.resolver.resolve_request(
             prompt,
@@ -1800,6 +1920,15 @@ class ChatMissionBridge:
                 "correlation_id": correlation_id,
                 "result": clarify_msg,
             }
+
+        # ── 2.5. COMPUTER AGENT ACTION (Governed Perceive -> Plan -> HITL -> Interact) ─
+        if resolved.intent == ChatIntentType.COMPUTER_ACTION:
+            return await self._handle_computer_action(
+                prompt=prompt,
+                resolved=resolved,
+                correlation_id=correlation_id,
+                screen_context=screen_context or resolved.context_reference.get("screen_context"),
+            )
 
         # ── 3. LOCAL ACTION (Gated by PermissionGateway + Explicit Confirmation) ─
         if resolved.intent == ChatIntentType.LOCAL_ACTION:
@@ -3228,4 +3357,635 @@ class ChatMissionBridge:
             )
         except Exception as exc:
             return f"Diagnóstico concluído com observações locais para '{project_id}': {exc}"
+
+    def _get_computer_agent(self) -> Any:
+        getter = getattr(self.callbacks, "get_computer_agent", None) if self.callbacks is not None else None
+        if callable(getter):
+            agent = getter()
+            if agent is not None:
+                return agent
+        if self._computer_agent is None:
+            from services.computer_agent import ComputerAgent
+
+            def _emit_ctx(ctx_d: dict[str, Any]) -> None:
+                if self.connections is None:
+                    return
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(
+                        self.connections.broadcast(
+                            {"type": "computer_context_updated", "context": ctx_d}
+                        )
+                    )
+                except RuntimeError:
+                    pass
+
+            self._computer_agent = ComputerAgent(on_context_update=_emit_ctx)
+        return self._computer_agent
+
+    async def _emit_computer_action_status(
+        self,
+        *,
+        action: str,
+        state: str,
+        operation_id: str,
+        request_id: str,
+        result: dict[str, Any] | None = None,
+        error: dict[str, Any] | None = None,
+    ) -> None:
+        if not self.connections:
+            return
+        payload: dict[str, Any] = {
+            "type": "action_status",
+            "request_id": request_id,
+            "action": action,
+            "state": state,
+            "target_role": "ai",
+            "caller_role": "ui",
+            "operation_id": operation_id,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        if result is not None:
+            payload["result"] = result
+        if error is not None:
+            payload["error"] = error
+        await self.connections.broadcast(payload)
+
+    @staticmethod
+    def _try_deterministic_screen_plan(
+        goal: str,
+        obs: Mapping[str, Any],
+        screen_context: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Deterministic fallback when Ollama is offline ONLY for explicit unambiguous commands."""
+        clean = (goal or "").strip()
+        lower = clean.lower()
+
+        # 1. Explicit focus_window when user explicitly asks to focus/switch to a visible window.
+        focus_match = re.search(
+            r"\b(?:foca|focar|muda\s+para|traz\s+para\s+(?:a\s+)?frente|vai\s+para)\s+(?:a\s+janela\s+(?:do|da|de)\s+|o\s+|a\s+)?([a-zA-Z0-9_\-\s\.]{2,40})$",
+            lower,
+        )
+        visible_windows = [str(w).strip() for w in (obs.get("visible_windows") or []) if str(w).strip()]
+        if focus_match:
+            wanted = focus_match.group(1).strip(" .?!,")
+            matched_win = next((w for w in visible_windows if wanted and wanted in w.lower()), None)
+            if matched_win:
+                return {
+                    "ok": True,
+                    "status": "PLANNED",
+                    "deterministic": True,
+                    "plan": {
+                        "action": "focus_window",
+                        "target_id": None,
+                        "text": None,
+                        "window_title": matched_win,
+                        "postconditions": {"expected_window_title_contains": matched_win[:32]},
+                        "reason": f"Trazer a janela '{matched_win}' para primeiro plano.",
+                    },
+                }
+
+        # 2. Explicit selected Set-of-Mark target_id with explicit click/type verb.
+        selected_tid: int | None = None
+        if isinstance(screen_context, Mapping) and isinstance(screen_context.get("selected_target_id"), int):
+            selected_tid = int(screen_context["selected_target_id"])
+        else:
+            tid_match = re.search(r"\[alvo\s+selecionado\s+#(\d+)", lower)
+            if tid_match:
+                selected_tid = int(tid_match.group(1))
+
+        if selected_tid is not None and selected_tid >= 1:
+            targets = list(obs.get("numbered_targets") or [])
+            target_obj = next(
+                (t for t in targets if isinstance(t, dict) and int(t.get("target_id") or 0) == selected_tid),
+                None,
+            )
+            if target_obj is not None:
+                tlabel = str(target_obj.get("label") or f"Alvo #{selected_tid}")
+                if re.search(r"\b(duplo\s+clique|double\s*click)\b", lower):
+                    return {
+                        "ok": True,
+                        "status": "PLANNED",
+                        "deterministic": True,
+                        "plan": {
+                            "action": "double_click",
+                            "target_id": selected_tid,
+                            "text": None,
+                            "postconditions": {"expected_visual_change": True},
+                            "reason": f"Duplo clique no alvo selecionado #{selected_tid} ({tlabel}).",
+                        },
+                    }
+                if re.search(r"\b(clique\s+direito|right\s*click)\b", lower):
+                    return {
+                        "ok": True,
+                        "status": "PLANNED",
+                        "deterministic": True,
+                        "plan": {
+                            "action": "right_click",
+                            "target_id": selected_tid,
+                            "text": None,
+                            "postconditions": {"expected_visual_change": True},
+                            "reason": f"Clique direito no alvo selecionado #{selected_tid} ({tlabel}).",
+                        },
+                    }
+                type_match = re.search(r"\b(?:escreve|digita)\s+['\"]([^'\"]+)['\"]", clean, flags=re.IGNORECASE)
+                if type_match:
+                    typed_val = type_match.group(1)
+                    return {
+                        "ok": True,
+                        "status": "PLANNED",
+                        "deterministic": True,
+                        "plan": {
+                            "action": "type",
+                            "target_id": selected_tid,
+                            "text": typed_val,
+                            "postconditions": {"expected_visual_change": True},
+                            "reason": f"Escrever texto no alvo selecionado #{selected_tid} ({tlabel}).",
+                        },
+                    }
+                if re.search(r"\b(clica|clicar|carrega|carregar|seleciona|selecionar|click)\b", lower):
+                    return {
+                        "ok": True,
+                        "status": "PLANNED",
+                        "deterministic": True,
+                        "plan": {
+                            "action": "click",
+                            "target_id": selected_tid,
+                            "text": None,
+                            "postconditions": {"expected_visual_change": True},
+                            "reason": f"Clicar no alvo selecionado #{selected_tid} ({tlabel}).",
+                        },
+                    }
+        return None
+
+    async def _handle_computer_action(
+        self,
+        *,
+        prompt: str,
+        resolved: ResolvedChatRequest,
+        correlation_id: str,
+        screen_context: Mapping[str, Any] | None = None,
+        max_steps: int = 5,
+    ) -> dict[str, Any]:
+        """Governed end-to-end Computer Agent loop: perceive -> plan -> HITL permission -> interact -> verify."""
+        from services.computer_agent.backends import (
+            classify_computer_action_risk,
+            detect_dangerous_computer_input,
+            extract_uia_query_terms,
+        )
+        from workers.common.domain_bridge import current_worker_context
+        from workers.common.permission_client import (
+            PermissionBridgeClient,
+            PermissionBridgeDeniedError,
+        )
+        from workers.common.stdio_rpc import get_active_rpc_server
+
+        agent = self._get_computer_agent()
+        models = getattr(self.orchestration_service, "models", None) if self.orchestration_service else None
+        plan_op_id = f"op-comp-plan-{uuid.uuid4().hex[:10]}"
+        plan_req_id = f"req-comp-{correlation_id}"
+        executed_steps: list[dict[str, Any]] = []
+        capped_steps = max(1, min(int(max_steps), 6))
+        goal_query_terms = extract_uia_query_terms(prompt)
+
+        await self._emit_computer_action_status(
+            action="computer.plan",
+            state="RUNNING",
+            operation_id=plan_op_id,
+            request_id=plan_req_id,
+            result={"goal": prompt},
+        )
+
+        try:
+            for step_idx in range(1, capped_steps + 1):
+                wctx = current_worker_context()
+                if wctx is not None:
+                    wctx.raise_if_cancelled()
+
+                # 1. Real observation of the current screen/UIA/browser surface.
+                ctx_snap = await agent.perceive(
+                    surface="auto",
+                    query_terms=goal_query_terms or None,
+                )
+                if self.connections:
+                    await self.connections.broadcast(
+                        {"type": "computer_context_updated", "context": ctx_snap}
+                    )
+                obs = ctx_snap.get("observed_state") or {}
+                if not obs.get("capture_available"):
+                    unavail_msg = str(
+                        obs.get("unavailable_reason")
+                        or "Captura de ecrã indisponível neste ambiente; não é possível agir com segurança."
+                    )
+                    await self._emit_computer_action_status(
+                        action="computer.plan",
+                        state="FAILED",
+                        operation_id=plan_op_id,
+                        request_id=plan_req_id,
+                        error={"code": "CAPTURE_UNAVAILABLE", "message": unavail_msg},
+                    )
+                    await self.broadcast_chat("JARVIS", "Assistant", f"⚠️ {unavail_msg}", correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "FAILED",
+                        "intent": resolved.intent.value,
+                        "error": unavail_msg,
+                        "steps_executed": executed_steps,
+                        "correlation_id": correlation_id,
+                    }
+
+                # 2. Plan next atomic step (Set-of-Mark + strict JSON Schema; NEVER executes directly).
+                plan_res: dict[str, Any] | None = None
+                planner_exc_msg = ""
+                try:
+                    plan_res = await agent.plan_next_action(
+                        prompt,
+                        model_service=models,
+                        include_som_image=True,
+                        refresh_perception=False,
+                        previous_steps=executed_steps,
+                    )
+                except Exception as exc:
+                    planner_exc_msg = (
+                        models.describe_provider_error(exc)
+                        if models is not None and hasattr(models, "describe_provider_error")
+                        else (str(exc) or exc.__class__.__name__)
+                    )
+
+                deterministic_used = False
+                if (plan_res is None or not plan_res.get("ok")) and step_idx == 1:
+                    det_plan = self._try_deterministic_screen_plan(prompt, obs, screen_context)
+                    if det_plan is not None:
+                        plan_res = det_plan
+                        deterministic_used = True
+
+                if plan_res is None or not isinstance(plan_res.get("plan"), dict):
+                    err_text = (
+                        planner_exc_msg
+                        or str((plan_res or {}).get("error") or "O planeador visual não conseguiu propor uma ação segura para o ecrã atual.")
+                    )
+                    if "connect" in err_text.lower() or "ollama" in err_text.lower():
+                        err_text += " (Confirma que o Ollama está ativo com o modelo multimodal `qwen3.5:9b`, ou seleciona diretamente um alvo numerado `#N` na vista Ecrã.)"
+                    await self._emit_computer_action_status(
+                        action="computer.plan",
+                        state="FAILED",
+                        operation_id=plan_op_id,
+                        request_id=plan_req_id,
+                        error={"code": "COMPUTER_PLAN_FAILED", "message": err_text},
+                    )
+                    await self.broadcast_chat("JARVIS", "Assistant", f"⚠️ {err_text}", correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "FAILED",
+                        "intent": resolved.intent.value,
+                        "error": err_text,
+                        "steps_executed": executed_steps,
+                        "correlation_id": correlation_id,
+                    }
+
+                plan = dict(plan_res["plan"])
+                action = str(plan.get("action") or "unavailable").strip().lower()
+                reason = str(plan.get("reason") or f"Passo {step_idx} no ecrã.").strip()
+                postconditions = (
+                    dict(plan.get("postconditions"))
+                    if isinstance(plan.get("postconditions"), dict)
+                    else None
+                )
+                planned_tid = plan.get("target_id")
+                if not isinstance(planned_tid, int) or isinstance(planned_tid, bool):
+                    planned_tid = None
+
+                if action == "done":
+                    if executed_steps:
+                        done_lines = "\n".join(
+                            f"- Passo {i}: `{s['operation']}` em `{s['target']}` — {s['summary']}"
+                            for i, s in enumerate(executed_steps, start=1)
+                        )
+                        final_msg = f"✅ Tarefa de ecrã concluída e verificada ({len(executed_steps)} passo(s)):\n{done_lines}"
+                    else:
+                        final_msg = f"ℹ️ O estado observado já corresponde ao pedido: {reason}"
+                    await self._emit_computer_action_status(
+                        action="computer.plan",
+                        state="SUCCEEDED",
+                        operation_id=plan_op_id,
+                        request_id=plan_req_id,
+                        result={"steps_executed": executed_steps, "summary": final_msg},
+                    )
+                    await self.broadcast_chat("JARVIS", "Assistant", final_msg, correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "COMPLETED",
+                        "intent": resolved.intent.value,
+                        "steps_executed": executed_steps,
+                        "result": final_msg,
+                        "correlation_id": correlation_id,
+                    }
+
+                if action == "unavailable" or not plan_res.get("ok"):
+                    msg = f"⚠️ Não foi possível continuar no ecrã: {reason}"
+                    await self._emit_computer_action_status(
+                        action="computer.plan",
+                        state="FAILED",
+                        operation_id=plan_op_id,
+                        request_id=plan_req_id,
+                        error={"code": "COMPUTER_TARGET_UNAVAILABLE", "message": reason},
+                    )
+                    await self.broadcast_chat("JARVIS", "Assistant", msg, correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "FAILED",
+                        "intent": resolved.intent.value,
+                        "error": reason,
+                        "steps_executed": executed_steps,
+                        "correlation_id": correlation_id,
+                    }
+
+                step_params: dict[str, Any] = {}
+                if plan.get("text") is not None:
+                    step_params["text"] = str(plan["text"])
+                if plan.get("url") is not None:
+                    step_params["url"] = str(plan["url"])
+                if plan.get("keys") is not None:
+                    step_params["keys"] = str(plan["keys"])
+                if plan.get("window_title") is not None:
+                    step_params["window_title"] = str(plan["window_title"])
+                    step_params["target"] = str(plan["window_title"])
+
+                if action == "wait_for_change":
+                    wait_res = await agent.interact(
+                        operation="wait_for_change",
+                        params=step_params,
+                        caller_role="ai",
+                        rpc_server=get_active_rpc_server(),
+                    )
+                    executed_steps.append(
+                        {
+                            "operation": "wait_for_change",
+                            "target": "screen",
+                            "status": wait_res.status,
+                            "summary": wait_res.message,
+                        }
+                    )
+                    continue
+
+                # 3. Fail-closed policy & dangerous-input check BEFORE requesting HITL approval.
+                danger = detect_dangerous_computer_input(action, step_params)
+                if danger:
+                    await self._emit_computer_action_status(
+                        action="computer.interact",
+                        state="REJECTED",
+                        operation_id=f"op-comp-step-{step_idx}-{uuid.uuid4().hex[:6]}",
+                        request_id=plan_req_id,
+                        error={"code": "PERMISSION_BLOCKED_BY_POLICY", "message": danger},
+                    )
+                    await self.broadcast_chat("JARVIS", "Segurança", f"⛔ {danger}", correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "REFUSED",
+                        "intent": resolved.intent.value,
+                        "reason": danger,
+                        "steps_executed": executed_steps,
+                        "correlation_id": correlation_id,
+                    }
+
+                resolved_target = plan_res.get("resolved_target") if isinstance(plan_res.get("resolved_target"), dict) else None
+                target_label = str(
+                    (resolved_target or {}).get("target")
+                    or (resolved_target or {}).get("label")
+                    or step_params.get("window_title")
+                    or step_params.get("url")
+                    or (f"Alvo #{planned_tid}" if planned_tid else action)
+                )
+                step_op_id = f"op-comp-step-{step_idx}-{uuid.uuid4().hex[:8]}"
+                risk_level = classify_computer_action_risk(action, step_params)
+                approval_reason = f"Passo {step_idx}/{capped_steps} ({action} em '{target_label}'): {reason}"
+
+                await self._emit_computer_action_status(
+                    action="computer.interact",
+                    state="WAITING_APPROVAL",
+                    operation_id=step_op_id,
+                    request_id=plan_req_id,
+                    result={"operation": action, "target": target_label, "reason": reason},
+                )
+                await self.broadcast_chat(
+                    "JARVIS",
+                    "Segurança",
+                    f"🛡️ {approval_reason}\nA aguardar a tua aprovação no modal ou no painel **Ecrã & Ações**.",
+                    correlation_id=correlation_id,
+                    suppress_completion_mark=True,
+                )
+
+                # 4. Authoritative HITL approval through Rust PermissionGateway (fail-closed).
+                rpc_srv = get_active_rpc_server()
+                approved_perm_id: str | None = None
+                if PermissionBridgeClient.is_available(rpc_srv):
+                    try:
+                        decision = await PermissionBridgeClient.request_approval(
+                            action="computer.interact",
+                            tool_name="computer.interact",
+                            resource=target_label,
+                            reason=approval_reason,
+                            risk_level=risk_level,
+                            affected_resources=["computer", action, target_label],
+                            operation_id=step_op_id,
+                            params={"operation": action, **step_params},
+                            timeout_ms=120_000,
+                            rpc_server=rpc_srv,
+                        )
+                    except PermissionBridgeDeniedError as exc:
+                        err_msg = str(exc) or "Ação bloqueada pela política de segurança."
+                        await self._emit_computer_action_status(
+                            action="computer.interact",
+                            state="REJECTED",
+                            operation_id=step_op_id,
+                            request_id=plan_req_id,
+                            error={"code": "PERMISSION_BLOCKED_BY_POLICY", "message": err_msg},
+                        )
+                        await self.broadcast_chat("JARVIS", "Segurança", f"⛔ {err_msg}", correlation_id=correlation_id)
+                        await self.broadcast_state("idle")
+                        return {
+                            "status": "REFUSED",
+                            "intent": resolved.intent.value,
+                            "reason": err_msg,
+                            "steps_executed": executed_steps,
+                            "correlation_id": correlation_id,
+                        }
+                    except Exception as exc:
+                        err_msg = f"PermissionGateway indisponível ao aguardar aprovação: {exc}"
+                        await self._emit_computer_action_status(
+                            action="computer.interact",
+                            state="FAILED",
+                            operation_id=step_op_id,
+                            request_id=plan_req_id,
+                            error={"code": "PERMISSION_GATEWAY_UNAVAILABLE", "message": err_msg},
+                        )
+                        await self.broadcast_chat("JARVIS", "Segurança", f"⛔ {err_msg}", correlation_id=correlation_id)
+                        await self.broadcast_state("idle")
+                        return {
+                            "status": "FAILED",
+                            "intent": resolved.intent.value,
+                            "error": err_msg,
+                            "steps_executed": executed_steps,
+                            "correlation_id": correlation_id,
+                        }
+
+                    dec_val = str(decision.get("decision") or "").strip().lower()
+                    approved_perm_id = str(decision.get("request_id") or "").strip() or None
+                    if dec_val != "approved" or not approved_perm_id:
+                        deny_reason = str(decision.get("reason") or "Ação recusada ou expirada pelo operador.")
+                        await self._emit_computer_action_status(
+                            action="computer.interact",
+                            state="REJECTED",
+                            operation_id=step_op_id,
+                            request_id=plan_req_id,
+                            error={"code": "PERMISSION_DENIED", "message": deny_reason},
+                        )
+                        await self.broadcast_chat(
+                            "JARVIS",
+                            "Assistant",
+                            f"Ação cancelada antes de tocar no ecrã: {deny_reason}",
+                            correlation_id=correlation_id,
+                        )
+                        await self.broadcast_state("idle")
+                        return {
+                            "status": "REFUSED",
+                            "intent": resolved.intent.value,
+                            "reason": deny_reason,
+                            "steps_executed": executed_steps,
+                            "correlation_id": correlation_id,
+                        }
+                elif getattr(agent, "_permission_evaluator", None) is None:
+                    msg = "⛔ PermissionGateway Rust indisponível neste modo: nenhuma ação mutável de ecrã é executada sem aprovação HITL."
+                    await self._emit_computer_action_status(
+                        action="computer.interact",
+                        state="REJECTED",
+                        operation_id=step_op_id,
+                        request_id=plan_req_id,
+                        error={"code": "PERMISSION_GATEWAY_UNAVAILABLE", "message": msg},
+                    )
+                    await self.broadcast_chat("JARVIS", "Segurança", msg, correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "WAITING_FOR_APPROVAL",
+                        "intent": resolved.intent.value,
+                        "requires_approval": True,
+                        "error": msg,
+                        "steps_executed": executed_steps,
+                        "correlation_id": correlation_id,
+                    }
+
+                # 5. Execute governed interaction and verify post-action state.
+                await self._emit_computer_action_status(
+                    action="computer.interact",
+                    state="RUNNING",
+                    operation_id=step_op_id,
+                    request_id=plan_req_id,
+                    result={"operation": action, "target": target_label},
+                )
+                outcome = await agent.interact(
+                    operation=action,
+                    target_id=planned_tid,
+                    params=step_params,
+                    postconditions=postconditions,
+                    permission_request_id=approved_perm_id,
+                    caller_role="ai",
+                    rpc_server=rpc_srv,
+                )
+                if self.connections:
+                    await self.connections.broadcast(
+                        {"type": "computer_context_updated", "context": agent.context.to_dict()}
+                    )
+                await self._emit_computer_action_status(
+                    action="computer.interact",
+                    state="SUCCEEDED" if outcome.ok else "FAILED",
+                    operation_id=step_op_id,
+                    request_id=plan_req_id,
+                    result=outcome.to_dict() if outcome.ok else None,
+                    error=None if outcome.ok else {"code": outcome.error_code or outcome.status, "message": outcome.message},
+                )
+
+                executed_steps.append(
+                    {
+                        "operation": action,
+                        "target": target_label,
+                        "status": outcome.status,
+                        "summary": outcome.message,
+                        "permission_request_id": outcome.permission_request_id,
+                    }
+                )
+                if not outcome.ok:
+                    fail_msg = f"⚠️ Passo {step_idx} (`{action}` em `{target_label}`) falhou: {outcome.message}"
+                    await self._emit_computer_action_status(
+                        action="computer.plan",
+                        state="FAILED",
+                        operation_id=plan_op_id,
+                        request_id=plan_req_id,
+                        error={"code": outcome.error_code or outcome.status, "message": outcome.message},
+                    )
+                    await self.broadcast_chat("JARVIS", "Assistant", fail_msg, correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "FAILED",
+                        "intent": resolved.intent.value,
+                        "error": outcome.message,
+                        "steps_executed": executed_steps,
+                        "correlation_id": correlation_id,
+                    }
+
+                if deterministic_used:
+                    done_msg = f"✅ Passo executado e verificado: `{action}` em `{target_label}` — {outcome.message}"
+                    await self._emit_computer_action_status(
+                        action="computer.plan",
+                        state="SUCCEEDED",
+                        operation_id=plan_op_id,
+                        request_id=plan_req_id,
+                        result={"steps_executed": executed_steps, "summary": done_msg},
+                    )
+                    await self.broadcast_chat("JARVIS", "Assistant", done_msg, correlation_id=correlation_id)
+                    await self.broadcast_state("idle")
+                    return {
+                        "status": "COMPLETED",
+                        "intent": resolved.intent.value,
+                        "steps_executed": executed_steps,
+                        "result": done_msg,
+                        "correlation_id": correlation_id,
+                    }
+
+                if action == "focus_window":
+                    await asyncio.sleep(0.25)
+
+            summary_lines = "\n".join(
+                f"- Passo {i}: `{s['operation']}` em `{s['target']}` — {s['summary']}"
+                for i, s in enumerate(executed_steps, start=1)
+            )
+            limit_msg = (
+                f"ℹ️ Limite de {capped_steps} passos governados atingido. Passos verificados:\n{summary_lines}"
+            )
+            await self._emit_computer_action_status(
+                action="computer.plan",
+                state="SUCCEEDED",
+                operation_id=plan_op_id,
+                request_id=plan_req_id,
+                result={"steps_executed": executed_steps, "summary": limit_msg},
+            )
+            await self.broadcast_chat("JARVIS", "Assistant", limit_msg, correlation_id=correlation_id)
+            await self.broadcast_state("idle")
+            return {
+                "status": "COMPLETED",
+                "intent": resolved.intent.value,
+                "steps_executed": executed_steps,
+                "result": limit_msg,
+                "correlation_id": correlation_id,
+            }
+        except asyncio.CancelledError:
+            await self._emit_computer_action_status(
+                action="computer.plan",
+                state="CANCELLED",
+                operation_id=plan_op_id,
+                request_id=plan_req_id,
+                error={"code": "CANCELLED", "message": "Operação cancelada pelo operador."},
+            )
+            await self.broadcast_state("idle")
+            raise
+
 

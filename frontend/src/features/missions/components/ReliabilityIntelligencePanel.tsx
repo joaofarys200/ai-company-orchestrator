@@ -2,9 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Cpu,
+  Database,
   Monitor,
   RefreshCw,
-  ShieldAlert,
   Sparkles,
 } from 'lucide-react';
 import { useAppSession } from '../../../context/AppSessionContext';
@@ -25,6 +25,8 @@ export const ReliabilityIntelligencePanel: React.FC<ReliabilityIntelligencePanel
     isConnected,
     runtimeWorkerHealth,
     runtimePing,
+    runtimePingLatencyMs,
+    runtimeEventLogs,
     runtimeDiagnosticsUpdatedAt,
     runtimeDiagnosticsError,
     isRefreshingRuntimeDiagnostics,
@@ -32,6 +34,7 @@ export const ReliabilityIntelligencePanel: React.FC<ReliabilityIntelligencePanel
     actionOperations,
     orchestrationRuns,
     computerContext,
+    sentinelStatus,
   } = useAppSession();
   const syncState = useOperationSyncStore();
   const { pendingRequests } = usePermissionStore();
@@ -47,6 +50,9 @@ export const ReliabilityIntelligencePanel: React.FC<ReliabilityIntelligencePanel
     connectionStatus: syncState.connectionStatus,
     workerHealth: runtimeWorkerHealth,
     runtimePing,
+    pingLatencyMs: runtimePingLatencyMs,
+    eventLogs: runtimeEventLogs,
+    sentinelStatus,
     diagnosticsUpdatedAt: runtimeDiagnosticsUpdatedAt,
     diagnosticsError: runtimeDiagnosticsError,
     actionOperations,
@@ -59,7 +65,7 @@ export const ReliabilityIntelligencePanel: React.FC<ReliabilityIntelligencePanel
   const subtabs: Array<{ id: ReliabilitySubtab; label: string; icon: React.ComponentType<{ className?: string }>; elementId: string }> = [
     { id: 'sync_telemetry', label: '01. Sincronização & Workers', icon: Activity, elementId: 'rel-tab-observations' },
     { id: 'computer_surface', label: '02. Superfície ComputerAgent', icon: Monitor, elementId: 'rel-tab-computer-surface' },
-    { id: 'models_status', label: '03. Modelos Estatísticos', icon: Cpu, elementId: 'rel-tab-models-status' },
+    { id: 'models_status', label: '03. Telemetria SRE & Auditoria', icon: Cpu, elementId: 'rel-tab-models-status' },
   ];
 
   const handleEvaluate = () => {
@@ -217,20 +223,99 @@ export const ReliabilityIntelligencePanel: React.FC<ReliabilityIntelligencePanel
 
         {activeSubtab === 'models_status' && (
           <div className="space-y-4" id="rel-content-models-status">
-            <div className="p-4 bg-slate-900/70 border border-slate-700 rounded-lg space-y-2 font-mono text-xs">
-              <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-200">
+              Telemetria SRE Real &amp; Auditoria de Fiabilidade (Tauri IPC + SQLite)
+            </h3>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 font-mono">
+              <div className="p-4 bg-slate-900/70 border border-slate-800 rounded-lg">
+                <div className="text-xs text-slate-400">Taxa Sucesso ActionBus</div>
+                <div
+                  className={`text-sm font-bold mt-1 ${
+                    summary.actionSuccessRatePct === null
+                      ? 'text-slate-300'
+                      : summary.actionSuccessRatePct >= 90
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  {summary.actionSuccessRateLabel}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  ok={summary.succeededActionsCount} failed={summary.failedActionsCount}
+                </div>
+              </div>
+
+              <div className="p-4 bg-slate-900/70 border border-slate-800 rounded-lg">
+                <div className="text-xs text-slate-400">Memória Workers (RSS)</div>
+                <div className="text-sm font-bold text-cyan-300 mt-1">
+                  {summary.totalWorkerRssMb !== null
+                    ? `${summary.totalWorkerRssMb.toFixed(1)} MB`
+                    : 'UNAVAILABLE'}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  restarts={runtimeWorkerHealth !== null ? summary.totalWorkerRestarts : 'UNAVAILABLE'}
+                </div>
+              </div>
+
+              <div className="p-4 bg-slate-900/70 border border-slate-800 rounded-lg">
+                <div className="text-xs text-slate-400">Latência IPC (system_ping)</div>
+                <div className="text-sm font-bold text-white mt-1">{summary.pingLatencyLabel}</div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  {runtimePing ? `runtime=${runtimePing.runtime}` : 'UNAVAILABLE'}
+                </div>
+              </div>
+
+              <div className="p-4 bg-slate-900/70 border border-slate-800 rounded-lg">
+                <div className="text-xs text-slate-400">Sentinel / Eventos SQLite</div>
+                <div className="text-sm font-bold text-slate-100 mt-1 truncate">
+                  {summary.sentinelPostureLabel}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  ledger={summary.eventLogsAvailable ? `${summary.recentEventLogs.length} eventos` : 'UNAVAILABLE'}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-900/70 border border-slate-800 rounded-lg space-y-2.5 font-mono text-xs">
+              <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-2 font-bold text-slate-200">
-                  <ShieldAlert className="w-4 h-4 text-amber-400" />
-                  Previsão Estatística, Anomalias &amp; Calibração Preditiva
+                  <Database className="w-4 h-4 text-indigo-400" />
+                  Eventos Recentes de Auditoria (`event_sourcing_log`)
                 </span>
-                <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 border border-amber-500/40 font-bold text-[10px]">
-                  NOT_IMPLEMENTED
+                <span className="px-2 py-0.5 rounded bg-slate-950 text-slate-300 border border-slate-700 font-bold text-[10px]">
+                  {summary.eventLogsAvailable ? `${summary.recentEventLogs.length} OBSERVADOS` : 'UNAVAILABLE'}
                 </span>
               </div>
-              <p className="text-slate-400">
-                Não existe motor backend de calibração Brier/SLO ligado ao runtime Tauri desktop. Nenhuma
-                métrica preditiva ou decisão `APPROVED` sintética é apresentada fora de telemetria real.
-              </p>
+
+              {!summary.eventLogsAvailable ? (
+                <p className="text-slate-400">
+                  UNAVAILABLE — Nenhum registo recebido de `sqlite_list_event_logs` (runtime desconectado ou fora do Tauri IPC).
+                </p>
+              ) : summary.recentEventLogs.length === 0 ? (
+                <p className="text-slate-400">
+                  Sem eventos registados na tabela `event_sourcing_log`.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                  {summary.recentEventLogs.slice(0, 10).map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="flex items-start justify-between gap-3 rounded bg-slate-950/70 border border-slate-800/90 px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold text-indigo-300">{ev.event_type}</span>
+                        {ev.details && (
+                          <p className="text-[11px] text-slate-400 mt-0.5 break-all line-clamp-2">
+                            {ev.details}
+                          </p>
+                        )}
+                      </div>
+                      <span className="shrink-0 text-[10px] text-slate-500">{ev.timestamp}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

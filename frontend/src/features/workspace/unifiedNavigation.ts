@@ -7,6 +7,7 @@ export type UnifiedDomain =
   | 'dashboard'
   | 'study'
   | 'project'
+  | 'computer'
   | 'obsidian'
   | 'workflow'
   | 'missions'
@@ -27,6 +28,7 @@ export type UnifiedTabType =
   | 'planner'
   | 'study'
   | 'lectures'
+  | 'computer'
   | 'sentinel'
   | 'workflows';
 
@@ -40,13 +42,6 @@ export interface RailDomainSpec {
 
 export const RAIL_DOMAINS: readonly RailDomainSpec[] = [
   {
-    id: 'dashboard',
-    label: 'Início',
-    shortLabel: 'Início',
-    title: 'Início, Orbe & Resumo Operacional',
-    defaultTab: 'dashboard',
-  },
-  {
     id: 'study',
     label: 'Estudos',
     shortLabel: 'Estudos',
@@ -57,14 +52,21 @@ export const RAIL_DOMAINS: readonly RailDomainSpec[] = [
     id: 'project',
     label: 'Código',
     shortLabel: 'Código',
-    title: 'Código, Editor Monaco, Arquitetura & Preview',
+    title: 'Código, Editor Monaco, Arquitetura & Live Preview',
     defaultTab: 'files',
   },
   {
+    id: 'computer',
+    label: 'Ecrã',
+    shortLabel: 'Ecrã',
+    title: 'Ecrã & Ações — Computer Agent Win32 / UIA ao vivo',
+    defaultTab: 'computer',
+  },
+  {
     id: 'obsidian',
-    label: 'Conhecimento',
-    shortLabel: 'Vault',
-    title: 'Conhecimento, Obsidian Vault & Grafo 10D',
+    label: 'Obsidian',
+    shortLabel: 'Obsidian',
+    title: 'Obsidian Knowledge Vault & Grafo 10D',
     defaultTab: 'knowledge',
   },
   {
@@ -73,13 +75,6 @@ export const RAIL_DOMAINS: readonly RailDomainSpec[] = [
     shortLabel: 'Workflows',
     title: 'Workflow Studio, Nós & Execuções',
     defaultTab: 'workflows',
-  },
-  {
-    id: 'missions',
-    label: 'Missões',
-    shortLabel: 'Missões',
-    title: 'Missões, Controlo de Execução, Plano DAG & Debates',
-    defaultTab: 'mission_control',
   },
   {
     id: 'sentinel',
@@ -171,6 +166,8 @@ export function resolveInitialWorkspaceTab(domain?: UnifiedDomain | null): Unifi
       return 'dashboard';
     case 'study':
       return 'study';
+    case 'computer':
+      return 'computer';
     case 'obsidian':
       return 'knowledge';
     case 'sentinel':
@@ -195,6 +192,8 @@ export function resolveDomainFromTab(tab: UnifiedTabType): UnifiedDomain {
     case 'study':
     case 'lectures':
       return 'study';
+    case 'computer':
+      return 'computer';
     case 'knowledge':
     case 'rules':
       return 'obsidian';
@@ -218,7 +217,9 @@ export function resolveDomainFromTab(tab: UnifiedTabType): UnifiedDomain {
 }
 
 export function getDomainLabel(domain: UnifiedDomain): string {
-  return RAIL_DOMAINS.find((item) => item.id === domain)?.label ?? 'Início';
+  if (domain === 'dashboard') return 'Orbe';
+  if (domain === 'missions') return 'Missões';
+  return RAIL_DOMAINS.find((item) => item.id === domain)?.label ?? 'Estudos';
 }
 
 export interface DomainContextSnapshot {
@@ -313,9 +314,27 @@ export function buildDomainContextSummary(snapshot: DomainContextSnapshot): Doma
           },
         ],
       };
+    case 'computer':
+      return {
+        domainLabel: 'Ecrã & Ações',
+        activeEntityLabel: 'Computer Agent (Win32 / UIA)',
+        contextHint: 'Perceção de janelas/controlos UIA e execução verificada com aprovação HITL',
+        quickPrompts: [
+          {
+            label: 'Observar ecrã',
+            prompt: 'Observa a janela ativa e lista os controlos interativos disponíveis.',
+            preferredAgent: 'alex',
+          },
+          {
+            label: 'Validar segurança (Quinn)',
+            prompt: 'Quinn, verifica se a ação de ecrã proposta cumpre todas as guardrails do PermissionGateway.',
+            preferredAgent: 'quinn',
+          },
+        ],
+      };
     case 'obsidian':
       return {
-        domainLabel: 'Conhecimento',
+        domainLabel: 'Obsidian',
         activeEntityLabel: snapshot.activeNote?.trim() || 'Cofre Obsidian',
         contextHint: snapshot.activeNote
           ? 'Nota Markdown selecionada no Vault'

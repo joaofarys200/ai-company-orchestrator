@@ -75,8 +75,13 @@ Nesta aula discutimos retrieval-augmented generation e o uso de PQC para seguran
     return vault
 
 
+def _isolated_engine(temp_vault: Path) -> ObsidianGraphEngine:
+    data_dir = temp_vault.parent / "obsidian_data"
+    return ObsidianGraphEngine(vault_root=temp_vault, data_dir=data_dir)
+
+
 def test_01_layered_concept_resolution_title_alias_and_synonym(temp_vault):
-    engine = ObsidianGraphEngine(vault_root=temp_vault)
+    engine = _isolated_engine(temp_vault)
     
     # 1. Exact canonical title
     res_title = engine.resolve_concept_link("Agent Systems", "Lecture - RAG and Agents")
@@ -96,7 +101,7 @@ def test_01_layered_concept_resolution_title_alias_and_synonym(temp_vault):
 
 
 def test_02_typed_relationships_inference(temp_vault):
-    engine = ObsidianGraphEngine(vault_root=temp_vault)
+    engine = _isolated_engine(temp_vault)
     
     # Context with prerequisite
     rel_type = engine._infer_relationship_type(
@@ -112,7 +117,7 @@ def test_02_typed_relationships_inference(temp_vault):
 
 
 def test_03_note_quality_assessment_10_dimensions(temp_vault):
-    engine = ObsidianGraphEngine(vault_root=temp_vault)
+    engine = _isolated_engine(temp_vault)
     
     # Audit well-formed note
     audit_ai = engine.audit_note_quality("01 - AI/Agent Systems.md")
@@ -131,7 +136,7 @@ def test_03_note_quality_assessment_10_dimensions(temp_vault):
 
 
 def test_04_queue_population_and_priority_sorting(temp_vault):
-    engine = ObsidianGraphEngine(vault_root=temp_vault)
+    engine = _isolated_engine(temp_vault)
     queue = engine.populate_improvement_queue()
     assert len(queue) >= 1
     # Note with lowest quality has highest priority score
@@ -139,7 +144,7 @@ def test_04_queue_population_and_priority_sorting(temp_vault):
 
 
 def test_05_safe_enrichment_creates_backup_and_allows_rollback(temp_vault):
-    engine = ObsidianGraphEngine(vault_root=temp_vault)
+    engine = _isolated_engine(temp_vault)
     target_rel = "10 - Lectures/Lecture - RAG and Agents.md"
     orig_content = (temp_vault / target_rel).read_text(encoding="utf-8")
 
@@ -162,7 +167,7 @@ def test_05_safe_enrichment_creates_backup_and_allows_rollback(temp_vault):
 
 
 def test_06_bridge_note_generation(temp_vault):
-    engine = ObsidianGraphEngine(vault_root=temp_vault)
+    engine = _isolated_engine(temp_vault)
     bridge_path = engine.generate_bridge_note(
         source_note_a="Agent Systems",
         source_note_b="Lecture - RAG and Agents",

@@ -35,6 +35,7 @@ Validates all 30+ mandatory test specifications:
 32. read-only allowed without approval
 """
 
+import importlib.util
 import sys
 import time
 from unittest.mock import MagicMock, patch
@@ -55,7 +56,7 @@ for mod in [
     "PIL.ImageGrab",
     "PIL.Image",
 ]:
-    if mod not in sys.modules:
+    if mod not in sys.modules and importlib.util.find_spec(mod.split(".")[0]) is None:
         sys.modules[mod] = MagicMock()
 
 import pytest
@@ -86,8 +87,9 @@ from agents.orchestrator.project_builder import ProjectBuildResult, build_projec
 
 
 @pytest.fixture(autouse=True)
-def clean_gateway_service():
-    """Garante isolamento de estado entre testes."""
+def clean_gateway_service(tmp_path, monkeypatch):
+    """Garante isolamento de estado e persistência entre testes."""
+    monkeypatch.setenv("JARVIS_PERMISSIONS_DIR", str(tmp_path / "permissions"))
     reset_permission_gateway_service()
     yield
     reset_permission_gateway_service()

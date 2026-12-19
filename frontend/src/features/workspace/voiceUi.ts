@@ -1,3 +1,35 @@
+export interface VoiceShortcutKeyEventLike {
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  repeat?: boolean;
+  code?: string;
+  key?: string;
+  target?: {
+    tagName?: string;
+    isContentEditable?: boolean;
+  } | null;
+}
+
+export function shouldTriggerOrbVoiceShortcut(event: VoiceShortcutKeyEventLike): boolean {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.repeat) {
+    return false;
+  }
+  const isSpace =
+    event.code === 'Space' ||
+    event.key === ' ' ||
+    event.key === 'Spacebar' ||
+    event.key === '\u00A0';
+  if (!isSpace) {
+    return false;
+  }
+  const tag = event.target?.tagName?.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) {
+    return false;
+  }
+  return true;
+}
+
 export interface VoiceVisualMeta {
   status: string;
   label: string;

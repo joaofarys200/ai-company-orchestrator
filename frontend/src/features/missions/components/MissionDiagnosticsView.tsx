@@ -67,6 +67,8 @@ export const MissionDiagnosticsView: React.FC<MissionDiagnosticsViewProps> = ({
     isConnected,
     runtimeWorkerHealth,
     runtimePing,
+    runtimePingLatencyMs,
+    runtimeEventLogs,
     runtimeDiagnosticsUpdatedAt,
     runtimeDiagnosticsError,
     refreshRuntimeDiagnostics,
@@ -90,6 +92,9 @@ export const MissionDiagnosticsView: React.FC<MissionDiagnosticsViewProps> = ({
     connectionStatus: syncState.connectionStatus,
     workerHealth: runtimeWorkerHealth,
     runtimePing,
+    pingLatencyMs: runtimePingLatencyMs,
+    eventLogs: runtimeEventLogs,
+    sentinelStatus,
     diagnosticsUpdatedAt: runtimeDiagnosticsUpdatedAt,
     diagnosticsError: runtimeDiagnosticsError,
     actionOperations,
@@ -200,9 +205,12 @@ export const MissionDiagnosticsView: React.FC<MissionDiagnosticsViewProps> = ({
               </p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
-              <span className="text-[10px] text-gray-500 uppercase font-medium">Último Healthcheck</span>
+              <span className="text-[10px] text-gray-500 uppercase font-medium">RSS Total / IPC Ping</span>
               <p className="mt-1 text-xs font-mono font-bold text-gray-200 truncate">
-                {diagSummary.lastCheckLabel}
+                {diagSummary.totalWorkerRssMb !== null
+                  ? `${diagSummary.totalWorkerRssMb.toFixed(1)} MB`
+                  : 'UNAVAILABLE'}{' '}
+                · {diagSummary.pingLatencyLabel}
               </p>
             </div>
           </div>
@@ -211,7 +219,7 @@ export const MissionDiagnosticsView: React.FC<MissionDiagnosticsViewProps> = ({
         </div>
       )}
 
-      {/* 3. TAB: RELIABILITY (OBSERVED SYNC & HONEST UNAVAILABILITY) */}
+      {/* 3. TAB: RELIABILITY (OBSERVED SYNC & REAL SRE TELEMETRY) */}
       {activeCategory === 'reliability' && (
         <div className="space-y-4">
           {/* Executive Reliability Summary (Strictly Observed) */}
@@ -249,8 +257,18 @@ export const MissionDiagnosticsView: React.FC<MissionDiagnosticsViewProps> = ({
               <p className="mt-1 text-sm font-bold text-amber-300">{pendingRequests.length}</p>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.02] p-3 text-center">
-              <span className="text-[10px] text-gray-500 uppercase font-medium">Motor Preditivo</span>
-              <p className="mt-1 text-sm font-bold text-amber-300">NOT_IMPLEMENTED</p>
+              <span className="text-[10px] text-gray-500 uppercase font-medium">Taxa Sucesso ActionBus</span>
+              <p
+                className={`mt-1 text-sm font-bold ${
+                  diagSummary.actionSuccessRatePct === null
+                    ? 'text-slate-300'
+                    : diagSummary.actionSuccessRatePct >= 90
+                    ? 'text-emerald-400'
+                    : 'text-amber-300'
+                }`}
+              >
+                {diagSummary.actionSuccessRateLabel}
+              </p>
             </div>
           </div>
 

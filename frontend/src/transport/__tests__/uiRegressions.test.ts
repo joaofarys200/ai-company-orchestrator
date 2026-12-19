@@ -214,14 +214,15 @@ describe('Pre-Merge UI & Security Regression Guards', () => {
     assert.ok(videoViewSrc.includes('data-testid="study-video-retry-button"'));
   });
 
-  it('Unified shell navigation resolves every domain without workflow tab flash and separates Missions from Code', () => {
+  it('Unified shell navigation resolves every domain without workflow tab flash and includes Computer Agent in the 6 Apple workspaces', () => {
     assert.deepEqual(
       RAIL_DOMAINS.map((d) => d.id),
-      ['dashboard', 'study', 'project', 'obsidian', 'workflow', 'missions', 'sentinel']
+      ['study', 'project', 'computer', 'obsidian', 'workflow', 'sentinel']
     );
     assert.equal(resolveInitialWorkspaceTab('dashboard'), 'dashboard');
     assert.equal(resolveInitialWorkspaceTab('study'), 'study');
     assert.equal(resolveInitialWorkspaceTab('project'), 'files');
+    assert.equal(resolveInitialWorkspaceTab('computer'), 'computer');
     assert.equal(resolveInitialWorkspaceTab('obsidian'), 'knowledge');
     assert.equal(resolveInitialWorkspaceTab('workflow'), 'workflows');
     assert.equal(resolveInitialWorkspaceTab('missions'), 'mission_control');
@@ -230,6 +231,7 @@ describe('Pre-Merge UI & Security Regression Guards', () => {
     assert.equal(resolveDomainFromTab('debates'), 'missions');
     assert.equal(resolveDomainFromTab('mission_control'), 'missions');
     assert.equal(resolveDomainFromTab('coding'), 'project');
+    assert.equal(resolveDomainFromTab('computer'), 'computer');
     assert.equal(resolveDomainFromTab('workflows'), 'workflow');
   });
 
@@ -592,5 +594,153 @@ describe('Pre-Merge UI & Security Regression Guards', () => {
     const meta = getVoiceVisualMeta('connecting');
     assert.strictEqual(meta.label, 'A ligar ao Gemini Live...');
     assert.strictEqual(meta.orbLabel, 'A LIGAR AO GEMINI LIVE...');
+  });
+
+  it('Apple UI evolution enforces 1-click Orb dock navigation, direct return to standby, native PDF preservation, and separate Obsidian vault', async () => {
+    const { workspaceNavStore } = await import('../../features/workspace/workspaceNavStore.ts');
+
+    // Simulate 1-click navigation from Standby Orb directly into each of the 6 workspaces
+    const expectedTabs: Array<[Parameters<typeof workspaceNavStore.syncFromBoardDomain>[0], string]> = [
+      ['workflow', 'workflows'],
+      ['study', 'study'],
+      ['project', 'files'],
+      ['computer', 'computer'],
+      ['obsidian', 'knowledge'],
+      ['sentinel', 'sentinel'],
+    ];
+
+    for (const [domain, expectedTab] of expectedTabs) {
+      workspaceNavStore.setActiveTab('dashboard');
+      workspaceNavStore.syncFromBoardDomain(domain);
+      assert.equal(
+        workspaceNavStore.getSnapshot().activeTab,
+        expectedTab,
+        `1-click syncFromBoardDomain(${domain}) must land directly on ${expectedTab} (never dashboard)`
+      );
+    }
+
+    const viewerSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/WorkspaceViewer.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      !viewerSrc.includes('useRef<string | undefined>(activeBoard?.domain)'),
+      'WorkspaceViewer must NOT pre-seed lastSyncedBoardDomainRef with activeBoard?.domain (causes 1-click dock mount trap in dashboard)'
+    );
+    assert.ok(
+      viewerSrc.includes('workspaceNavStore.syncFromBoardDomain(nextDomain)'),
+      'WorkspaceViewer must sync activeBoard domain via workspaceNavStore.syncFromBoardDomain'
+    );
+    assert.ok(
+      viewerSrc.includes('<ComputerAgentView />'),
+      'WorkspaceViewer must mount live ComputerAgentView for computer tab'
+    );
+    assert.ok(
+      viewerSrc.includes('<ObsidianVaultView'),
+      'WorkspaceViewer must keep Obsidian Vault in its own dedicated view'
+    );
+
+    const studyContainerSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/study/StudyContainer.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      studyContainerSrc.includes('<StudyReaderView'),
+      'StudyContainer must preserve native StudyReaderView PDF reader'
+    );
+    assert.ok(
+      !studyContainerSrc.includes('<ObsidianVaultView'),
+      'StudyContainer must NOT mix ObsidianVaultView over the PDF reader'
+    );
+
+    const hologramSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/HologramCore.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      hologramSrc.includes('data-testid="orb-quick-chat-bar"'),
+      'HologramCore standby screen must expose the Spotlight quick chat/voice bar'
+    );
+    assert.ok(
+      !hologramSrc.includes("id: 'missions'"),
+      'HologramCore standby dock must not include legacy Missions item'
+    );
+  });
+
+  it('ComputerAgentView enforces 1:1 Set-of-Mark aspect-ratio stage and anti-mirror quick-focus pills, while HologramCore provides PTT pill and Alt+Space shortcut guard', async () => {
+    const { shouldTriggerOrbVoiceShortcut } = await import('../../features/workspace/voiceUi.ts');
+
+    // Alt+Space triggers outside editable fields
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        code: 'Space',
+        key: ' ',
+        target: { tagName: 'BODY', isContentEditable: false },
+      }),
+      true
+    );
+    // Alt+Space does NOT hijack typing inside input, textarea, select, or contentEditable
+    for (const tagName of ['INPUT', 'TEXTAREA', 'SELECT']) {
+      assert.equal(
+        shouldTriggerOrbVoiceShortcut({
+          altKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'Space',
+          key: ' ',
+          target: { tagName, isContentEditable: false },
+        }),
+        false
+      );
+    }
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        code: 'Space',
+        key: ' ',
+        target: { tagName: 'DIV', isContentEditable: true },
+      }),
+      false
+    );
+    // Ignores Space without Alt, AltGr (Ctrl+Alt+Space), and key repeat
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({ altKey: false, ctrlKey: false, metaKey: false, code: 'Space', key: ' ' }),
+      false
+    );
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({ altKey: true, ctrlKey: true, metaKey: false, code: 'Space', key: ' ' }),
+      false
+    );
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({ altKey: true, ctrlKey: false, metaKey: false, repeat: true, code: 'Space', key: ' ' }),
+      false
+    );
+
+    const computerSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/computer/ComputerAgentView.tsx'),
+      'utf8'
+    );
+    assert.ok(computerSrc.includes('data-testid="computer-som-stage"'));
+    assert.ok(computerSrc.includes('aspectRatio: `${screenWidth} / ${screenHeight}`'));
+    assert.ok(computerSrc.includes('className="block h-full w-full"'));
+    assert.ok(!computerSrc.includes('className="h-full w-full object-contain"'));
+    assert.ok(computerSrc.includes('data-testid="computer-anti-mirror-strip"'));
+    assert.ok(computerSrc.includes('observed?.visible_windows'));
+    assert.ok(computerSrc.includes('sendDirective(`foca ${cleaned}`'));
+
+    const hologramSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/HologramCore.tsx'),
+      'utf8'
+    );
+    assert.ok(hologramSrc.includes('data-testid="orb-voice-mode-toggle"'));
+    assert.ok(hologramSrc.includes('data-testid="orb-voice-mode-handsfree"'));
+    assert.ok(hologramSrc.includes('data-testid="orb-voice-mode-ptt"'));
+    assert.ok(hologramSrc.includes('shouldTriggerOrbVoiceShortcut'));
+    assert.ok(hologramSrc.includes('setVoiceMode'));
   });
 });

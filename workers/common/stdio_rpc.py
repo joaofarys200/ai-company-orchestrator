@@ -488,7 +488,7 @@ class WorkerRpcServer:
             "capabilities": self.capabilities,
         }
 
-    async def send_reverse_request(
+    async def _send_reverse_request_on_owner_loop(
         self,
         method: str,
         params: dict[str, Any],
@@ -505,6 +505,40 @@ class WorkerRpcServer:
             return await asyncio.wait_for(fut, timeout=timeout_s)
         finally:
             self._reverse_futures.pop(reverse_id, None)
+
+    async def send_reverse_request(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout_ms: int = 60_000,
+    ) -> dict[str, Any]:
+        owner_loop = self._loop
+        if owner_loop is None or owner_loop.is_closed():
+            raise ConnectionError("Worker RPC event loop indisponível para Reverse-RPC.")
+        caller_loop = asyncio.get_running_loop()
+        if caller_loop is owner_loop:
+            return await self._send_reverse_request_on_owner_loop(
+                method,
+                params,
+                timeout_ms=timeout_ms,
+            )
+
+        # Bridge safely when invoked from a worker background thread's event loop (e.g. GeminiLiveService).
+        cfut = asyncio.run_coroutine_threadsafe(
+            self._send_reverse_request_on_owner_loop(
+                method,
+                params,
+                timeout_ms=timeout_ms,
+            ),
+            owner_loop,
+        )
+        try:
+            return await asyncio.wrap_future(cfut, loop=caller_loop)
+        except BaseException:
+            if not cfut.done():
+                cfut.cancel()
+            raise
 
     async def serve(self) -> None:
         global _ACTIVE_RPC_SERVER

@@ -448,8 +448,9 @@ def test_phase7_webview2_tauri_ipc_ui_and_voice_sync_e2e() -> None:
 
             # 1. Native Tauri IPC mode is selected with ZERO WebSocket connections
             assert page.evaluate("window.__WS_ATTEMPTS__") == []
-            page.locator('button[title="Tauri IPC Conectado"]').click()
-            page.locator("text=LIGAÇÃO ESTÁVEL: TAURI IPC").wait_for(state="visible", timeout=5000)
+            ambient_bar = page.locator('[data-testid="orb-ambient-bar"]')
+            ambient_bar.wait_for(state="visible", timeout=5000)
+            ambient_bar.locator("text=Tauri IPC ativo").wait_for(state="visible", timeout=5000)
 
             # 2. Gemini Live states update cleanly without Whisper/local TTS orb copy
             page.evaluate(
@@ -471,11 +472,11 @@ def test_phase7_webview2_tauri_ipc_ui_and_voice_sync_e2e() -> None:
             )
 
             # 3. Unified Shell navigation works seamlessly under TauriTransportAdapter
-            page.get_by_role("button", name="Estudos").first.click()
+            page.locator('[data-testid="dock-domain-study"]').click()
             page.locator('[data-testid="unified-workspace-shell"]').wait_for(state="visible", timeout=5000)
             page.locator('[data-testid="rail-domain-obsidian"]').click()
             page.locator('[data-testid="obsidian-vault-view"]').wait_for(state="visible", timeout=5000)
-            page.locator('[data-testid="workspace-close-standby"]').click()
+            page.locator('[data-testid="rail-return-orb"]').click()
             page.locator('[data-testid="unified-workspace-shell"]').wait_for(state="detached", timeout=5000)
 
             dispatched = page.evaluate("window.__TAURI_DISPATCHES__")

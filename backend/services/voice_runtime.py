@@ -17,10 +17,14 @@ from backend.services.local_app_service import (
     normalize_voice_command_text,
 )
 from backend.websocket.gateway import ConnectionManager
+# Stateless deny-only pre-check (never grants authorization and never bypasses authoritative Rust PermissionGateway).
 from security.permission_gateway.policy_engine import PermissionPolicyEngine
 from security.safety_classifier import SafetyClassifier, SafetyStatus
 from workers.common.action_bus import ActionBusClient, ActionResult, ActionState
-from workers.common.permission_client import PermissionBridgeClient
+from workers.common.permission_client import (
+    PermissionBridgeClient,
+    PermissionBridgeDeniedError,
+)
 
 
 VOICE_CONFIRMATION_WORDS = {
@@ -270,13 +274,22 @@ class VoiceDirectiveService:
                     action=action,
                     params=params,
                 )
+            except PermissionBridgeDeniedError as exc:
+                return (
+                    False,
+                    "PERMISSION_BLOCKED_BY_POLICY",
+                    f"Operação recusada pelo PermissionGateway Rust: {exc}",
+                )
             except Exception as exc:
                 return (
                     False,
                     "PERMISSION_GATEWAY_UNAVAILABLE",
                     f"PermissionGateway Rust indisponível (fail-closed): {exc}",
                 )
-            if rust_eval.get("is_blocked_by_policy"):
+            if (
+                bool(rust_eval.get("is_blocked_by_policy"))
+                or str(rust_eval.get("initial_status") or "").strip().upper() == "BLOCKED_BY_POLICY"
+            ):
                 return (
                     False,
                     "PERMISSION_BLOCKED_BY_POLICY",
@@ -570,7 +583,14 @@ class VoiceDirectiveService:
                             risk_level="READ_ONLY",
                             params={"prompt": prompt},
                         )
-                        effective_perm_id = str(ro_rec.get("request_id") or "").strip() or None
+                    except PermissionBridgeDeniedError as exc:
+                        await self.callbacks.broadcast_state("idle")
+                        return ActionResult.rejected(
+                            "ai.orchestrate",
+                            f"Consulta recusada pelo PermissionGateway Rust: {exc}",
+                            code="PERMISSION_BLOCKED_BY_POLICY",
+                            caller_role="voice",
+                        )
                     except Exception as exc:
                         await self.callbacks.broadcast_state("idle")
                         return ActionResult.unavailable(
@@ -579,6 +599,27 @@ class VoiceDirectiveService:
                             code="PERMISSION_GATEWAY_UNAVAILABLE",
                             caller_role="voice",
                         )
+                    ro_status = str(ro_rec.get("status") or "").strip().upper()
+                    if ro_status in {"BLOCKED_BY_POLICY", "DENIED"}:
+                        await self.callbacks.broadcast_state("idle")
+                        return ActionResult.rejected(
+                            "ai.orchestrate",
+                            str(ro_rec.get("policy_reason") or "Consulta bloqueada pelo PermissionGateway Rust."),
+                            code="PERMISSION_BLOCKED_BY_POLICY",
+                            caller_role="voice",
+                        )
+                    if ro_status and ro_status not in {"AVAILABLE", "APPROVED", "EXECUTION_READY"}:
+                        await self.callbacks.broadcast_state("idle")
+                        return ActionResult.rejected(
+                            "ai.orchestrate",
+                            (
+                                f"PermissionGateway Rust exigiu aprovação humana explícita "
+                                f"(estado={ro_status}, request_id={ro_rec.get('request_id')})."
+                            ),
+                            code="PERMISSION_REQUIRED",
+                            caller_role="voice",
+                        )
+                    effective_perm_id = str(ro_rec.get("request_id") or "").strip() or None
             if not effective_perm_id:
                 await self.callbacks.broadcast_state("idle")
                 return ActionResult.rejected(
@@ -768,8 +809,12 @@ class VoiceDirectiveService:
                 )
             return await self.start_orchestration_result(prompt, read_only_verified=True)
 
-        # Modo legado sem ActionBus só para unidade isolada quando confirmação está desligada ou auto-app local explicitado
-        if not self.confirmation_enabled() and not ActionBusClient.is_available():
+        # Modo legado sem ActionBus/PermissionBridge só para unidade isolada quando confirmação está desligada ou auto-app local explicitado
+        if (
+            not self.confirmation_enabled()
+            and not ActionBusClient.is_available()
+            and not PermissionBridgeClient.is_available()
+        ):
             if local_app:
                 ok, details, action_res = await self._dispatch_local_app(prompt, local_app)
                 await self.callbacks.broadcast_state("idle")
@@ -787,7 +832,11 @@ class VoiceDirectiveService:
                 return action_res
             return await self.start_orchestration_result(prompt)
 
-        if env_bool("VOICE_AUTO_EXECUTE_LOCAL_APPS", False) and not ActionBusClient.is_available():
+        if (
+            env_bool("VOICE_AUTO_EXECUTE_LOCAL_APPS", False)
+            and not ActionBusClient.is_available()
+            and not PermissionBridgeClient.is_available()
+        ):
             if local_app:
                 ok, details, action_res = await self._dispatch_local_app(prompt, local_app)
                 await self.callbacks.broadcast_state("idle")
@@ -1082,7 +1131,15 @@ class VoiceDirectiveService:
                 caller_role="voice",
             )
 
-        if PermissionBridgeClient.is_available() and bound_req_id:
+        if PermissionBridgeClient.is_available():
+            if not bound_req_id:
+                await self.callbacks.broadcast_state("idle")
+                return ActionResult.rejected(
+                    "voice.confirm_directive",
+                    "Diretiva pendente sem permission_request_id vinculado ao PermissionGateway Rust.",
+                    code="PERMISSION_REQUIRED",
+                    caller_role="voice",
+                )
             try:
                 await PermissionBridgeClient.approve_request(
                     bound_req_id,

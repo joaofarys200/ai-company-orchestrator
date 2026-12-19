@@ -12,6 +12,7 @@ import {
   useOptionalTransport,
   type JarvisTransport,
   type ResponseDecision,
+  type SqliteEventLogEntry,
   type TauriPingResult,
   type WorkerHealthSnapshot,
 } from '../transport';
@@ -19,6 +20,7 @@ import {
   normalizeServerMessage,
   type ActionStatusData,
   type ComputerEnvironmentContextData,
+  type ComputerScreenDirectiveContext,
   type OrchestrationRunData,
   type PermissionRequestData,
   type ServerMessage,
@@ -90,6 +92,7 @@ import type {
   StudyModesBridge,
 } from '../features/study/types';
 import {
+  buildComputerSpatialBoard,
   buildDashboardSpatialBoard,
   buildMissionsSpatialBoard,
   buildStudySpatialBoard,
@@ -100,6 +103,7 @@ import {
   type SpatialBoardData,
   type SpatialBoardDomain,
 } from '../features/board/boardBuilders';
+import { workspaceNavStore } from '../features/workspace/workspaceNavStore';
 import type {
   ChatAttachment,
   ChatSession,
@@ -226,7 +230,11 @@ interface WebSocketContextType {
   setChatPanelOpen: (open: boolean) => void;
   devPanelOpen: boolean;
   setDevPanelOpen: (open: boolean) => void;
-  sendDirective: (text: string, attachments?: ChatAttachment[]) => boolean;
+  sendDirective: (
+    text: string,
+    attachments?: ChatAttachment[],
+    screenContext?: ComputerScreenDirectiveContext
+  ) => boolean;
   selectTemplate: (templateName: string) => void;
   toggleVoice: (active: boolean, options?: { mode?: VoiceCaptureMode; language?: VoiceLanguage }) => void;
   setVoiceMode: (mode: VoiceCaptureMode) => void;
@@ -483,8 +491,6 @@ interface WebSocketContextType {
   cancelStudyOperation: (operationId: string, documentId?: string) => void;
   activeDomain: SpatialBoardDomain;
   setActiveDomain: (domain: SpatialBoardDomain) => void;
-  spatialOverviewOpen: boolean;
-  setSpatialOverviewOpen: (open: boolean) => void;
   activeBoard: SpatialBoardData | null;
   focusedCardId: string | null;
   openSpatialBoard: (domain?: SpatialBoardDomain, query?: string) => void;
@@ -500,6 +506,8 @@ interface WebSocketContextType {
   computerContext: ComputerEnvironmentContextData | null;
   runtimeWorkerHealth: WorkerHealthSnapshot[] | null;
   runtimePing: TauriPingResult | null;
+  runtimePingLatencyMs: number | null;
+  runtimeEventLogs: SqliteEventLogEntry[] | null;
   runtimeDiagnosticsUpdatedAt: number | null;
   runtimeDiagnosticsError: string | null;
   isRefreshingRuntimeDiagnostics: boolean;
@@ -534,6 +542,8 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const operationSyncState = useOperationSyncStore();
   const [runtimeWorkerHealth, setRuntimeWorkerHealth] = useState<WorkerHealthSnapshot[] | null>(null);
   const [runtimePing, setRuntimePing] = useState<TauriPingResult | null>(null);
+  const [runtimePingLatencyMs, setRuntimePingLatencyMs] = useState<number | null>(null);
+  const [runtimeEventLogs, setRuntimeEventLogs] = useState<SqliteEventLogEntry[] | null>(null);
   const [runtimeDiagnosticsUpdatedAt, setRuntimeDiagnosticsUpdatedAt] = useState<number | null>(null);
   const [runtimeDiagnosticsError, setRuntimeDiagnosticsError] = useState<string | null>(null);
   const [isRefreshingRuntimeDiagnostics, setIsRefreshingRuntimeDiagnostics] = useState(false);
@@ -683,7 +693,6 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const activeStudyContextRef = useRef<StudyUiContextPayload>({});
   const [activeDomain, setActiveDomainState] = useState<SpatialBoardDomain>('study');
   const activeDomainRef = useRef<SpatialBoardDomain>('study');
-  const [spatialOverviewOpen, setSpatialOverviewOpen] = useState<boolean>(false);
   const [activeBoard, setActiveBoard] = useState<SpatialBoardData | null>(null);
   const [focusedCardId, setFocusedCardId] = useState<string | null>(null);
 
@@ -2192,7 +2201,11 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const handleSpatialBoardIntentRef = useRef<(rawText: string) => void>(() => {});
 
   // Action senders
-  const sendDirective = (text: string, attachments?: ChatAttachment[]): boolean => {
+  const sendDirective = (
+    text: string,
+    attachments?: ChatAttachment[],
+    screenContext?: ComputerScreenDirectiveContext
+  ): boolean => {
     const cleanText = text.trim();
     if (!cleanText && (!attachments || attachments.length === 0)) return false;
     if (!isReady()) {
@@ -2210,11 +2223,21 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             chat_session_id: activeSessionId,
           };
 
+    const effectiveScreenContext: ComputerScreenDirectiveContext | undefined =
+      screenContext ??
+      (activeDomainRef.current === 'computer'
+        ? {
+            active_domain: 'screen',
+            active_window_title: operationSyncStore.getSnapshot().computerContext?.observed_state?.active_window_title ?? null,
+          }
+        : undefined);
+
     const sent = sendClientMessage({
       type: 'directive',
       text: cleanText,
       attachments: attachments && attachments.length > 0 ? attachments : undefined,
       study_context: scopedStudyContext,
+      screen_context: effectiveScreenContext,
     });
     if (!sent) {
       addSystemMessage('[Envio falhado] Transporte recusou o envio da diretiva.');
@@ -4122,9 +4145,15 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setFocusedCardId(null);
       activeDomainRef.current = domain;
       setActiveDomainState(domain);
+      workspaceNavStore.syncFromBoardDomain(domain);
 
       if (domain === 'dashboard') {
         setActiveBoard(buildDashboardSpatialBoard());
+        return;
+      }
+
+      if (domain === 'computer') {
+        setActiveBoard(buildComputerSpatialBoard());
         return;
       }
 
@@ -4668,12 +4697,37 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setIsRefreshingRuntimeDiagnostics(true);
     setRuntimeDiagnosticsError(null);
     try {
-      const [pingResult, workerRows] = await Promise.all([
-        transport.system.pingNative ? transport.system.pingNative() : Promise.resolve(null),
+      const pingPromise = transport.system.pingNative
+        ? (async () => {
+            const startedAt =
+              typeof performance !== 'undefined' && typeof performance.now === 'function'
+                ? performance.now()
+                : Date.now();
+            const res = await transport.system.pingNative!();
+            const finishedAt =
+              typeof performance !== 'undefined' && typeof performance.now === 'function'
+                ? performance.now()
+                : Date.now();
+            if (!res) {
+              return { ping: null as TauriPingResult | null, latencyMs: null as number | null };
+            }
+            const measured =
+              typeof res.latency_ms === 'number' && Number.isFinite(res.latency_ms)
+                ? res.latency_ms
+                : Math.max(0, Math.round((finishedAt - startedAt) * 10) / 10);
+            return { ping: { ...res, latency_ms: measured }, latencyMs: measured };
+          })()
+        : Promise.resolve({ ping: null as TauriPingResult | null, latencyMs: null as number | null });
+
+      const [pingOutcome, workerRows, eventLogs] = await Promise.all([
+        pingPromise,
         transport.system.getWorkerHealth ? transport.system.getWorkerHealth() : Promise.resolve(null),
+        transport.system.listEventLogs ? transport.system.listEventLogs(25) : Promise.resolve(null),
       ]);
-      setRuntimePing(pingResult);
+      setRuntimePing(pingOutcome.ping);
+      setRuntimePingLatencyMs(pingOutcome.latencyMs);
       setRuntimeWorkerHealth(workerRows);
+      setRuntimeEventLogs(eventLogs);
       setRuntimeDiagnosticsUpdatedAt(Date.now());
       if (transport.system.isReady()) {
         transport.send({ type: 'action_get_operations' });
@@ -4944,8 +4998,6 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cancelStudyOperation,
         activeDomain,
         setActiveDomain,
-        spatialOverviewOpen,
-        setSpatialOverviewOpen,
         activeBoard,
         focusedCardId,
         openSpatialBoard,
@@ -4961,6 +5013,8 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         computerContext: operationSyncState.computerContext,
         runtimeWorkerHealth,
         runtimePing,
+        runtimePingLatencyMs,
+        runtimeEventLogs,
         runtimeDiagnosticsUpdatedAt,
         runtimeDiagnosticsError,
         isRefreshingRuntimeDiagnostics,

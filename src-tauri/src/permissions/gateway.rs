@@ -1247,11 +1247,26 @@ impl PermissionGateway {
         server_caller: &str,
         params: &Value,
     ) -> Result<Value, RpcRemoteError> {
-        let action = params
+        let action_opt = params
             .get("action")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let tool_name = params
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(action_opt)
             .unwrap_or("unknown");
+        let action_label = action_opt.unwrap_or(tool_name);
         let resource = params.get("resource").and_then(Value::as_str).unwrap_or("");
+        let reason = params
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Worker Reverse RPC authorization request");
         let security_level = params
             .get("security_level")
             .or_else(|| params.get("risk_level"))
@@ -1260,10 +1275,26 @@ impl PermissionGateway {
         let project_id = params
             .get("project_id")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
         let mission_id = params
             .get("mission_id")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let operation_id = params
+            .get("operation_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let confirmation_id = params
+            .get("confirmation_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
         let timeout_ms = params
             .get("timeout_ms")
@@ -1271,25 +1302,47 @@ impl PermissionGateway {
             .unwrap_or(DEFAULT_PERMISSION_TTL.as_millis() as u64)
             .min(DEFAULT_PERMISSION_TTL.as_millis() as u64);
 
+        let mut affected_resources: Vec<String> = params
+            .get("affected_resources")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if affected_resources.is_empty() && !resource.is_empty() {
+            affected_resources.push(resource.to_string());
+        }
+
+        let requested_op = if resource.is_empty() {
+            action_label.to_string()
+        } else {
+            format!("{action_label} {resource}")
+        };
+        let bound_action = action_opt
+            .filter(|a| *a != "unknown")
+            .map(ToOwned::to_owned);
+        let action_params = params.get("params").filter(|_| bound_action.is_some());
+
         let (record, rx_opt) = self
             .create_scoped_request(
-                action,
-                format!("{action} {resource}"),
-                "Worker Reverse RPC authorization request",
+                tool_name,
+                requested_op,
+                reason,
                 security_level,
-                if resource.is_empty() {
-                    vec![]
-                } else {
-                    vec![resource.to_string()]
-                },
+                affected_resources,
                 mission_id,
                 project_id,
                 Some(server_caller.to_string()),
                 Some(server_caller.to_string()),
-                None,
-                None,
-                None,
-                None,
+                bound_action,
+                operation_id,
+                confirmation_id,
+                action_params,
                 Some(Duration::from_millis(timeout_ms)),
             )
             .await
@@ -1925,5 +1978,65 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(eval_smuggle["is_blocked_by_policy"], true);
+    }
+
+    #[tokio::test]
+    async fn reverse_rpc_request_approval_propagates_reason_bound_action_and_unblocks_on_ui_approve() {
+        let gw = PermissionGateway::new(Duration::from_secs(30));
+        let seen_records = Arc::new(std::sync::Mutex::new(Vec::<PermissionRequestRecord>::new()));
+        let seen_clone = Arc::clone(&seen_records);
+        gw.set_notifier(Arc::new(move |rec| {
+            seen_clone.lock().unwrap().push(rec.clone());
+        }))
+        .await;
+
+        let handler = gw.as_reverse_rpc_handler();
+        let req_task = tokio::spawn({
+            let handler = Arc::clone(&handler);
+            async move {
+                handler(ReverseRequest {
+                    id: "rev-wait-1".into(),
+                    method: "permission.request_approval".into(),
+                    params: json!({
+                        "action": "computer.interact",
+                        "tool_name": "computer.interact",
+                        "resource": "Discord",
+                        "reason": "Passo 1/5 (focus_window em 'Discord'): Trazer Discord para primeiro plano.",
+                        "risk_level": "HIGH_RISK_MUTATION",
+                        "affected_resources": ["computer", "focus_window", "Discord"],
+                        "operation_id": "op-comp-step-1",
+                        "params": {"operation": "focus_window", "window_title": "Discord"},
+                        "timeout_ms": 5000
+                    }),
+                    caller_role: "ai".into(),
+                })
+                .await
+            }
+        });
+
+        let mut created_rec: Option<PermissionRequestRecord> = None;
+        for _ in 0..40 {
+            if let Some(rec) = seen_records.lock().unwrap().first().cloned() {
+                created_rec = Some(rec);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let rec = created_rec.expect("notifier should receive created permission record");
+        assert_eq!(rec.tool_name, "computer.interact");
+        assert_eq!(rec.bound_action.as_deref(), Some("computer.interact"));
+        assert!(rec.reason.contains("Trazer Discord para primeiro plano"));
+        assert_eq!(rec.operation_id.as_deref(), Some("op-comp-step-1"));
+
+        gw.approve_request(&rec.request_id, "human_operator", "allow_once", None, None)
+            .await
+            .expect("UI approve must succeed");
+
+        let decision = req_task
+            .await
+            .expect("join wait task")
+            .expect("request_approval should resolve");
+        assert_eq!(decision["decision"], "approved");
+        assert_eq!(decision["request_id"], rec.request_id);
     }
 }

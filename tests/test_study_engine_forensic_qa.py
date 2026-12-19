@@ -809,10 +809,12 @@ def test_25_frontend_distinguishes_llm_grounded_from_extractive_local():
     summary_code = summary_view_path.read_text(encoding="utf-8")
     notes_code = notes_view_path.read_text(encoding="utf-8")
 
-    assert "IA Fundamentada •" in summary_code
-    assert "qwen3.5:9b" in summary_code
+    assert "case 'LLM_GROUNDED'" in summary_code
+    assert "IA Fundamentada" in summary_code
+    assert "generationTelemetry.model" in summary_code
     assert "Extração Local sem Modelo" in summary_code
-    assert "Síntese Parcial •" in summary_code
+    assert "case 'PARTIAL'" in summary_code
+    assert "Síntese Parcial + Extração" in summary_code
     assert "argumentative_limitation" in summary_code
     assert "unavailable_generative_features" in summary_code
     assert "onCancelGeneration" in summary_code

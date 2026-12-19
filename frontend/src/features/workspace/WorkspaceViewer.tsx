@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import {
   Activity,
   AlertCircle,
+  BookOpen,
   Brain,
   Check,
   ChevronDown,
@@ -14,12 +15,11 @@ import {
   FolderOpen,
   Database,
   GitPullRequest,
-  GraduationCap,
   History,
   KanbanSquare,
   Loader2,
   MessageSquare,
-  Network,
+  Monitor,
   PanelBottomClose,
   PanelBottomOpen,
   Play,
@@ -37,7 +37,6 @@ import {
   WandSparkles,
   PanelRightClose,
   PanelRightOpen,
-  Globe,
   Workflow,
   type LucideIcon,
 } from 'lucide-react';
@@ -47,7 +46,8 @@ import { MissionControlCenter, MissionListView } from '../missions';
 import { StudyContainer } from '../study';
 import { SentinelDashboard } from '../sentinel/SentinelDashboard';
 import { WorkflowStudioView } from '../workflows';
-import { OllamaOnboardingPanel, OllamaStatusBadge, useOllamaOnboarding } from '../ollama';
+import { ComputerAgentView } from '../computer';
+import { OllamaOnboardingPanel, useOllamaOnboarding } from '../ollama';
 import { Modal } from '../../components/Modal';
 import { ResizableHandle, usePersistedPaneSize } from '../../components/ui';
 import { UnifiedDashboardView } from '../dashboard/UnifiedDashboardView';
@@ -296,15 +296,13 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     startImprovementBatch,
     getQueueStatus,
     sentinelStatus,
-    isSentinelAuditing,
-    runSentinelAudit,
   } = useAppSession();
 
   const { activeTab } = useWorkspaceNavStore();
   const setActiveTab = useCallback((tab: TabType) => {
     workspaceNavStore.setActiveTab(tab);
   }, []);
-  const lastSyncedBoardDomainRef = useRef<string | undefined>(activeBoard?.domain);
+  const lastSyncedBoardDomainRef = useRef<string | undefined>(undefined);
   const [selectedAgentId, setSelectedAgentId] = useState<CanonicalAgentId | null>(null);
   const [assistantExpanded, setAssistantExpanded] = useState<boolean>(false);
   const [ollamaModalOpen, setOllamaModalOpen] = useState<boolean>(false);
@@ -314,6 +312,8 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
   const [ideDockTab, setIdeDockTab] = useState<'console' | 'preview' | 'problems'>('console');
   const [ideDockHeight, setIdeDockHeight] = usePersistedPaneSize('jarvis.ide.dock.height', 230, 140, 440);
   const [showProjectsLanding, setShowProjectsLanding] = useState<boolean>(false);
+  const [createFileSignal, setCreateFileSignal] = useState<number>(0);
+  const [rightCodingPanelOpen, setRightCodingPanelOpen] = useState<boolean>(true);
   const [selectedFile, setSelectedFile] = useState('');
   const [selectedLine, setSelectedLine] = useState<number | undefined>(undefined);
   const [previewKey, setPreviewKey] = useState(0);
@@ -380,7 +380,7 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     const nextDomain = activeBoard?.domain as UnifiedDomain | undefined;
     if (!nextDomain || nextDomain === lastSyncedBoardDomainRef.current) return;
     lastSyncedBoardDomainRef.current = nextDomain;
-    workspaceNavStore.switchDomain(nextDomain);
+    workspaceNavStore.syncFromBoardDomain(nextDomain);
     if (nextDomain === 'obsidian') {
       void refreshObsidianVaultStatus();
       if (obsidianVaultStatus.state === 'connected') {
@@ -692,11 +692,11 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
 
   const domainTitle = getDomainLabel(activeDomain);
 
-  const projectModeTabs: Array<{ id: TabType; label: string; icon: LucideIcon }> = [
-    { id: 'files', label: 'Código', icon: FileCode },
-    { id: 'coding', label: 'Alteração IA', icon: GitPullRequest },
-    { id: 'architecture', label: 'Arquitetura', icon: Network },
-    { id: 'kanban', label: 'Kanban', icon: KanbanSquare },
+  const projectSegmentedTabs: Array<{ id: TabType; label: string }> = [
+    { id: 'files', label: 'Editor' },
+    { id: 'preview', label: 'Live Preview' },
+    { id: 'architecture', label: 'Arquitetura AST' },
+    { id: 'kanban', label: 'Kanban' },
   ];
 
   const missionModeTabs: Array<{ id: TabType; label: string; icon: LucideIcon }> = [
@@ -705,114 +705,198 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     { id: 'debates', label: 'Debates', icon: MessageSquare },
   ];
 
-  const renderHeader = () => {
-    return (
-      <header className="workspace-header border-b border-slate-800/80 bg-[#0b111a] shrink-0">
-        <div className="flex h-11 items-center justify-between gap-2 px-4">
-          {/* Left: Breadcrumbs + Active Domain Context Controls */}
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex items-center gap-1.5 text-xs">
-              <span className="font-semibold tracking-wider text-slate-500">JARVIS OS</span>
-              <span className="text-slate-600">/</span>
-              <span className="font-semibold text-sky-300">{domainTitle}</span>
-            </div>
+  const validationSummary = useMemo(() => {
+    const results = codingSession?.validation_results ?? [];
+    if (results.length === 0) return null;
+    const passed = results.filter((r) => r.exit_code === 0).length;
+    return { passed, total: results.length, allOk: passed === results.length };
+  }, [codingSession?.validation_results]);
 
-            {activeDomain === 'project' && (
-              <div className="relative flex shrink-0 items-center gap-1.5 border-l border-slate-800 pl-3">
+  const handleProposeCodingObjective = useCallback(() => {
+    const obj = codingObjective.trim();
+    if (!obj) return;
+    setCodingObjectiveHistory((prev) => {
+      const next = [obj, ...prev.filter((p) => p !== obj)].slice(0, 30);
+      try {
+        localStorage.setItem('jarvis_coding_objectives_history', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    createCodingSession(obj);
+  }, [codingObjective, createCodingSession]);
+
+  const renderHeader = () => {
+    // Spaces with their own dedicated single 52px Apple glass-bar omit the outer header completely
+    if (
+      activeDomain === 'study' ||
+      activeDomain === 'workflow' ||
+      activeDomain === 'computer' ||
+      activeDomain === 'sentinel' ||
+      activeDomain === 'obsidian'
+    ) {
+      return null;
+    }
+
+    if (activeDomain === 'project') {
+      const inProjectEditor = Boolean(projectContext && !showProjectsLanding);
+      return (
+        <header className="workspace-header h-[52px] shrink-0 glass-bar border-b hairline px-5 flex items-center justify-between gap-4">
+          {/* Left: Project Selector + New File/Project + Real Save Status */}
+          <div className="relative flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setProjectPickerOpen((current) => {
+                  const next = !current;
+                  if (next) listProjects();
+                  return next;
+                });
+              }}
+              aria-expanded={projectPickerOpen}
+              className="inline-flex h-8 max-w-[260px] items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.045] px-3 text-[12.5px] font-medium text-[#f5f5f7] hover:bg-white/[0.08] transition cursor-pointer"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                  projectContext ? 'bg-[#30d158]' : 'bg-[#8e8e93]'
+                }`}
+              />
+              <span className="truncate">
+                {projectContext?.project_name || 'Selecionar projeto'}
+              </span>
+              {projectContext && (
+                <span className="hidden xl:inline text-[11px] text-[#8e8e93] shrink-0">
+                  · {filenames.length} ficheiros
+                </span>
+              )}
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 text-[#8e8e93] transition-transform ${
+                  projectPickerOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {projectPickerOpen && (
+              <>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowProjectsLanding((prev) => !prev);
-                    setActiveTab('files');
-                    setProjectPickerOpen(false);
-                  }}
-                  className={`inline-flex h-7.5 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition cursor-pointer ${
-                    showProjectsLanding || !projectContext
-                      ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
-                      : 'border-slate-800 bg-[#0f1722] text-slate-400 hover:text-slate-100'
-                  }`}
-                  title="Ver todos os projetos"
-                >
-                  <span>Projetos</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setProjectPickerOpen((current) => {
-                      const next = !current;
-                      if (next) listProjects();
-                      return next;
-                    });
-                  }}
-                  className={`flex h-7.5 w-44 items-center gap-2 rounded-md border px-2.5 text-left text-xs font-semibold transition-colors sm:w-52 cursor-pointer ${
-                    projectPickerOpen
-                      ? 'border-sky-400/35 bg-sky-500/15 text-slate-100'
-                      : 'border-slate-800 bg-[#080c12] text-slate-200 hover:border-slate-700'
-                  }`}
-                  aria-expanded={projectPickerOpen}
-                >
-                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                  <span className="min-w-0 flex-1 truncate">{projectContext?.project_name || 'Selecionar projeto'}</span>
-                  <ChevronDown className={`h-3 w-3 shrink-0 text-slate-500 transition-transform ${projectPickerOpen ? 'rotate-180' : ''}`} />
-                </button>
-
-                {projectPickerOpen && (
-                  <>
-                    <button
-                      type="button"
-                      aria-label="Fechar seletor de projetos"
-                      onClick={() => setProjectPickerOpen(false)}
-                      className="fixed inset-0 z-20 cursor-default"
-                    />
-                    <div className="absolute left-3 top-9 z-30 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-md border border-white/10 bg-[#0a0d14] shadow-2xl">
-                      <div className="border-b border-white/8 p-2 space-y-2">
-                        <div className="flex gap-1.5">
-                          <button
-                            onClick={() => {
-                              setCreateProjectModalOpen(true);
-                              setProjectPickerOpen(false);
-                            }}
-                            className="flex flex-1 items-center justify-center gap-2 rounded-md border border-cyan-300/30 bg-cyan-300/10 py-1.5 text-xs font-semibold text-cyan-100 transition-colors hover:bg-cyan-300/20"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            <span>Criar novo projeto</span>
-                          </button>
-                          <button
-                            onClick={() => listProjects()}
-                            className="flex h-8 w-8 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-gray-400 hover:text-white transition-colors"
-                            title="Recarregar lista de projetos"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                        <div className="relative">
-                          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-600" />
-                          <input
-                            autoFocus
-                            value={projectSearch}
-                            onChange={(event) => setProjectSearch(event.target.value)}
-                            placeholder="Pesquisar projetos..."
-                            className="h-8.5 w-full rounded-md border border-white/8 bg-black/25 pl-9 pr-3 text-xs text-gray-200 outline-none focus:border-cyan-300/30"
-                          />
-                        </div>
+                  aria-label="Fechar seletor de projetos"
+                  onClick={() => setProjectPickerOpen(false)}
+                  className="fixed inset-0 z-20 cursor-default"
+                />
+                <div className="absolute left-0 top-10 z-30 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-white/[0.11] bg-[#111318] shadow-2xl">
+                  <div className="border-b hairline p-2.5 space-y-2">
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreateProjectModalOpen(true);
+                          setProjectPickerOpen(false);
+                        }}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#e2a878] hover:bg-[#ebb78d] py-1.5 text-xs font-semibold text-[#0c0d10] transition cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Criar novo projeto</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowProjectsLanding(true);
+                          setActiveTab('files');
+                          setProjectPickerOpen(false);
+                        }}
+                        className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 text-[11px] text-[#d1d1d6] hover:bg-white/[0.08] cursor-pointer"
+                        title="Ver todos os projetos"
+                      >
+                        Todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => listProjects()}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.04] text-[#8e8e93] hover:text-white transition cursor-pointer"
+                        title="Recarregar lista de projetos"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#636366]" />
+                      <input
+                        autoFocus
+                        value={projectSearch}
+                        onChange={(event) => setProjectSearch(event.target.value)}
+                        placeholder="Pesquisar projetos..."
+                        className="h-8 w-full rounded-lg border border-white/[0.08] bg-black/35 pl-8 pr-3 text-xs text-[#f5f5f7] outline-none focus:border-[#e2a878]/45"
+                      />
+                    </div>
+                  </div>
+                  <div className="max-h-80 overflow-y-auto p-1.5 space-y-0.5">
+                    {regularProjects.map((project) => (
+                      <div
+                        key={project.project_id}
+                        className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                          project.project_id === projectContext?.project_id
+                            ? 'bg-[#e2a878]/14 text-[#fae1ca]'
+                            : 'text-[#aeaeb2] hover:bg-white/[0.05] hover:text-[#f5f5f7]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleProjectSelect(project.project_id)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#8e8e93]" />
+                          <span className="truncate">{project.project_name}</span>
+                          {project.project_id === projectContext?.project_id && (
+                            <Check className="ml-1 h-3.5 w-3.5 text-[#e2a878] shrink-0" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setProjectToDelete({ id: project.project_id, name: project.project_name });
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-1 text-[#8e8e93] hover:text-[#ffb3ae] hover:bg-[#ff453a]/15 rounded transition shrink-0 cursor-pointer"
+                          title={`Eliminar projeto ${project.project_name}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                      <div className="max-h-80 overflow-y-auto p-1.5 space-y-0.5">
-                        {regularProjects.map((project) => (
+                    ))}
+
+                    {regularProjects.length === 0 && !showTechnicalProjects && (
+                      <p className="px-3 py-4 text-center text-xs text-[#636366]">Nenhum projeto encontrado.</p>
+                    )}
+
+                    {technicalProjects.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowTechnicalProjects((current) => !current)}
+                          className="mt-1 flex w-full items-center gap-2 border-t hairline px-3 py-2 text-left text-[11px] font-medium text-[#636366] hover:text-[#aeaeb2] cursor-pointer"
+                        >
+                          <ChevronRight className={`h-3.5 w-3.5 transition-transform ${showTechnicalProjects ? 'rotate-90' : ''}`} />
+                          <span>{showTechnicalProjects ? 'Ocultar' : 'Mostrar'} {technicalProjects.length} projetos técnicos</span>
+                        </button>
+                        {showTechnicalProjects && technicalProjects.map((project) => (
                           <div
                             key={project.project_id}
-                            className={`group flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                            className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                               project.project_id === projectContext?.project_id
-                                ? 'bg-cyan-300/10 text-cyan-100'
-                                : 'text-gray-400 hover:bg-white/[0.05]'
+                                ? 'bg-[#e2a878]/14 text-[#fae1ca]'
+                                : 'text-[#8e8e93] hover:bg-white/[0.05] hover:text-[#e5e5ea]'
                             }`}
                           >
                             <button
                               type="button"
                               onClick={() => handleProjectSelect(project.project_id)}
-                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                             >
-                              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-gray-500" />
+                              <FolderOpen className="h-3.5 w-3.5 shrink-0" />
                               <span className="truncate">{project.project_name}</span>
-                              {project.project_id === projectContext?.project_id && <Check className="ml-1 h-3.5 w-3.5 text-cyan-300 shrink-0" />}
+                              {project.project_id === projectContext?.project_id && (
+                                <Check className="ml-1 h-3.5 w-3.5 text-[#e2a878] shrink-0" />
+                              )}
                             </button>
                             <button
                               type="button"
@@ -820,235 +904,220 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                                 event.stopPropagation();
                                 setProjectToDelete({ id: project.project_id, name: project.project_name });
                               }}
-                              className="opacity-0 group-hover:opacity-100 p-1 text-gray-500 hover:text-rose-400 hover:bg-rose-500/10 rounded transition-all shrink-0"
-                              title={`Eliminar projeto ${project.project_name}`}
+                              className="opacity-0 group-hover:opacity-100 p-1 text-[#8e8e93] hover:text-[#ffb3ae] hover:bg-[#ff453a]/15 rounded transition shrink-0 cursor-pointer"
+                              title={`Eliminar projeto técnico ${project.project_name}`}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         ))}
-
-                        {regularProjects.length === 0 && !showTechnicalProjects && (
-                          <p className="px-3 py-4 text-center text-xs text-gray-600">Nenhum projeto encontrado.</p>
-                        )}
-
-                        {technicalProjects.length > 0 && (
-                          <>
-                            <button
-                              onClick={() => setShowTechnicalProjects((current) => !current)}
-                              className="mt-1 flex w-full items-center gap-2 border-t border-white/8 px-3 py-2.5 text-left text-[11px] font-medium text-gray-500 hover:text-gray-300"
-                            >
-                              <ChevronRight className={`h-3.5 w-3.5 transition-transform ${showTechnicalProjects ? 'rotate-90' : ''}`} />
-                              <span>{showTechnicalProjects ? 'Ocultar' : 'Mostrar'} {technicalProjects.length} projetos técnicos</span>
-                            </button>
-                            {showTechnicalProjects && technicalProjects.map((project) => (
-                              <div
-                                key={project.project_id}
-                                className={`group flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
-                                  project.project_id === projectContext?.project_id
-                                    ? 'bg-cyan-300/10 text-cyan-100'
-                                    : 'text-gray-500 hover:bg-white/[0.05] hover:text-gray-300'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => handleProjectSelect(project.project_id)}
-                                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                >
-                                  <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                                  <span className="truncate">{project.project_name}</span>
-                                  {project.project_id === projectContext?.project_id && <Check className="ml-1 h-3.5 w-3.5 text-cyan-300 shrink-0" />}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    setProjectToDelete({ id: project.project_id, name: project.project_name });
-                                  }}
-                                  className="opacity-0 group-hover:opacity-100 p-1 text-gray-500 hover:text-rose-400 hover:bg-rose-500/10 rounded transition-all shrink-0"
-                                  title={`Eliminar projeto técnico ${project.project_name}`}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            ))}
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                <button
-                  onClick={() => setCreateProjectModalOpen(true)}
-                  className="hidden sm:inline-flex h-7.5 items-center gap-1 rounded-md border border-cyan-400/25 bg-cyan-500/10 px-2.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>Novo</span>
-                </button>
-
-                {projectContext?.project_id && (
-                  isProjectRunning ? (
-                    <button
-                      onClick={() => stopProject()}
-                      className="inline-flex h-7.5 items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/15 px-2.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
-                    >
-                      <Square className="h-3 w-3" />
-                      <span>Parar</span>
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => {
-                        runProject(projectContext.project_id);
-                        setActiveTab('files');
-                        setIdeDockTab('preview');
-                        setIdeDockOpen(true);
-                      }}
-                      className="inline-flex h-7.5 items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
-                    >
-                      <Play className="h-3 w-3" />
-                      <span>Executar</span>
-                    </button>
-                  )
-                )}
-              </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </>
             )}
 
-            {activeDomain === 'obsidian' && obsidianVaultStatus.state === 'connected' && (
-              <span className="hidden sm:inline-flex items-center gap-1.5 rounded border border-cyan-500/25 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-200">
-                <span>{obsidianVaultStatus.vault_name || 'Vault'}</span>
-                <span>•</span>
-                <span>{notes.length} notas</span>
-                {vaultDiagnostics && (
+            {inProjectEditor ? (
+              <button
+                type="button"
+                onClick={() => {
+                  activateTab('files');
+                  setCreateFileSignal((n) => n + 1);
+                }}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 text-[11.5px] font-medium text-[#d1d1d6] hover:bg-white/[0.08] hover:text-white transition cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Ficheiro</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setCreateProjectModalOpen(true)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#e2a878] hover:bg-[#ebb78d] px-3 text-[11.5px] font-semibold text-[#0c0d10] transition cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Novo Projeto</span>
+              </button>
+            )}
+
+            {inProjectEditor && (
+              <span className="hidden 2xl:inline-flex items-center gap-1.5 text-[11px] text-[#8e8e93] whitespace-nowrap">
+                {isSavingProjectFile ? (
                   <>
-                    <span>•</span>
-                    <span>Qualidade média: {vaultDiagnostics.quality_average.toFixed(1)}%</span>
+                    <Loader2 className="h-3 w-3 animate-spin text-[#e2a878]" />
+                    <span>A guardar...</span>
+                  </>
+                ) : projectFileSaveState?.error ? (
+                  <span className="text-[#ffb3ae]">Erro ao guardar</span>
+                ) : (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#30d158]" />
+                    <span>Guardado</span>
                   </>
                 )}
               </span>
             )}
-
-            {activeDomain === 'sentinel' && (
-              <div className="flex items-center gap-2 border-l border-white/10 pl-3">
-                <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                  Postura: {sentinelStatus?.posture || 'GOOD'}
-                </span>
-                <button
-                  onClick={runSentinelAudit}
-                  disabled={isSentinelAuditing}
-                  className="inline-flex h-7 items-center gap-1 rounded border border-cyan-400/25 bg-cyan-500/10 px-2.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 cursor-pointer disabled:opacity-50"
-                >
-                  {isSentinelAuditing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                  <span>Auditar Sistema</span>
-                </button>
-              </div>
-            )}
           </div>
 
-          {/* Right: Ollama Status, Sandbox Badge, Unified JARVIS Assistant Toggle */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            {sandboxStatus && !sandboxStatus.is_docker && (
+          {/* Center: Apple Segmented Tabs (Editor | Live Preview | Arquitetura AST | Kanban) */}
+          {inProjectEditor ? (
+            <nav className="segmented" aria-label="Modos do workspace de Código">
+              {projectSegmentedTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => activateTab(tab.id)}
+                  className={`seg-item ${activeTab === tab.id ? 'active' : ''}`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+          ) : (
+            <span className="text-[12.5px] font-medium text-[#8e8e93]">Projetos & Código</span>
+          )}
+
+          {/* Right: Real Validation/AST Pill + Run/Stop + Assisted Change Toggle + Assistant */}
+          <div className="flex items-center gap-2 shrink-0">
+            {inProjectEditor && validationSummary && (
               <span
-                className="hidden xl:inline-flex items-center gap-1 rounded border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[11px] font-medium text-amber-200"
+                className={`hidden xl:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                  validationSummary.allOk
+                    ? 'border-[#30d158]/30 bg-[#30d158]/12 text-[#6ee7b7]'
+                    : 'border-[#ff453a]/30 bg-[#ff453a]/12 text-[#ffb3ae]'
+                }`}
+              >
+                <span>
+                  {validationSummary.passed}/{validationSummary.total} validações
+                </span>
+              </span>
+            )}
+            {inProjectEditor && !validationSummary && totalAstSymbols > 0 && (
+              <button
+                type="button"
+                onClick={() => activateTab('architecture')}
+                className="hidden xl:inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 text-[11px] font-mono text-[#aeaeb2] hover:text-white cursor-pointer"
+                title="Símbolos indexados no grafo AST"
+              >
+                <span>AST · {totalAstSymbols}</span>
+              </button>
+            )}
+
+            {inProjectEditor && sandboxStatus && !sandboxStatus.is_docker && (
+              <span
+                className="hidden 2xl:inline-flex items-center gap-1 rounded-full border border-[#ff9f0a]/30 bg-[#ff9f0a]/10 px-2 py-0.5 text-[10.5px] font-medium text-[#ffd599]"
                 title="Preview em servidor local de fallback"
               >
-                <Shield className="h-3 w-3 text-amber-400" />
+                <Shield className="h-3 w-3 text-[#ff9f0a]" />
                 <span>Local</span>
               </span>
             )}
 
-            {ollamaOnboarding.supported && (
-              <OllamaStatusBadge
-                diagnostic={ollamaOnboarding.diagnostic}
-                pullStatus={ollamaOnboarding.pullStatus}
-                loading={ollamaOnboarding.loading}
-                onClick={() => setOllamaModalOpen(true)}
-              />
+            {inProjectEditor && projectContext?.project_id && (
+              isProjectRunning ? (
+                <button
+                  type="button"
+                  onClick={() => stopProject()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#ff453a]/35 bg-[#ff453a]/15 px-3 text-[12px] font-semibold text-[#ffb3ae] hover:bg-[#ff453a]/25 transition cursor-pointer whitespace-nowrap"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>Parar</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    runProject(projectContext.project_id);
+                    setActiveTab('files');
+                    setIdeDockTab('preview');
+                    setIdeDockOpen(true);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#e2a878] hover:bg-[#ebb78d] px-3.5 text-[12px] font-semibold text-[#0c0d10] transition cursor-pointer whitespace-nowrap"
+                >
+                  <Play className="h-3 w-3 fill-current" />
+                  <span>Executar</span>
+                </button>
+              )
+            )}
+
+            {inProjectEditor && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeTab === 'files') {
+                    setRightCodingPanelOpen((v) => !v);
+                  } else {
+                    activateTab('coding');
+                  }
+                }}
+                className={`hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-medium transition cursor-pointer whitespace-nowrap ${
+                  (activeTab === 'files' && rightCodingPanelOpen) || activeTab === 'coding'
+                    ? 'border-[#e2a878]/35 bg-[#e2a878]/14 text-[#fae1ca]'
+                    : 'border-white/[0.08] bg-white/[0.04] text-[#d1d1d6] hover:bg-white/[0.08]'
+                }`}
+                title="Alternar painel Alteração Assistida"
+              >
+                <GitPullRequest className="h-3.5 w-3.5" />
+                <span>Alteração IA</span>
+              </button>
             )}
 
             <button
               type="button"
               data-testid="toggle-context-assistant"
               onClick={() => setChatPanelOpen(!chatPanelOpen)}
-              className={`inline-flex h-7.5 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition cursor-pointer ${
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-medium transition cursor-pointer whitespace-nowrap ${
                 chatPanelOpen
-                  ? 'border-sky-400/40 bg-sky-500/15 text-sky-100'
-                  : 'border-slate-700/80 bg-[#0f1722] text-slate-200 hover:border-slate-600 hover:text-white'
+                  ? 'border-[#e2a878]/40 bg-[#e2a878]/15 text-[#fae1ca]'
+                  : 'border-white/[0.08] bg-white/[0.04] text-[#d1d1d6] hover:bg-white/[0.08] hover:text-white'
               }`}
               title="Alternar Assistente & Consola JARVIS (Ctrl+J)"
             >
-              {chatPanelOpen ? <PanelRightClose className="h-3.5 w-3.5 text-sky-400" /> : <PanelRightOpen className="h-3.5 w-3.5 text-sky-400" />}
-              <span className="hidden md:inline">Assistente JARVIS</span>
+              {chatPanelOpen ? <PanelRightClose className="h-3.5 w-3.5 text-[#e2a878]" /> : <PanelRightOpen className="h-3.5 w-3.5 text-[#e2a878]" />}
+              <span className="hidden lg:inline">Assistente</span>
             </button>
           </div>
+        </header>
+      );
+    }
+
+    // Fallback single glass header for legacy missions / dashboard views
+    return (
+      <header className="workspace-header h-[52px] shrink-0 glass-bar border-b hairline px-5 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#f5f5f7]">
+          <span>{domainTitle}</span>
         </div>
 
-        {/* Contextual Sub-navigation Row for Projects & Missions */}
-        {(activeDomain === 'project' && !showProjectsLanding && projectContext) && (
-          <nav className="workspace-secondary-nav flex h-9.5 items-center gap-1 overflow-x-auto border-t border-slate-800/70 bg-[#080c12] px-4">
-            {projectModeTabs.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => activateTab(tab.id)}
-                  className={`workspace-secondary-tab flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition cursor-pointer ${
-                    active
-                      ? 'bg-[#0f1722] text-slate-100 border border-slate-700/80 font-semibold'
-                      : 'text-slate-300 hover:bg-slate-900/70 hover:text-white border border-transparent'
-                  }`}
-                >
-                  <Icon className={`h-3.5 w-3.5 ${active ? 'text-sky-400' : 'text-slate-400'}`} />
-                  <span>{tab.label}</span>
-                  {tab.id === 'files' && projectFiles && Object.keys(projectFiles).length > 0 && (
-                    <span className="ml-0.5 rounded bg-slate-800 px-1.5 text-[11px] font-mono text-slate-200">
-                      {Object.keys(projectFiles).length}
-                    </span>
-                  )}
-                  {tab.id === 'architecture' && totalAstSymbols > 0 && (
-                    <span className="ml-0.5 rounded bg-sky-500/15 px-1.5 text-[11px] font-mono text-sky-200">
-                      {totalAstSymbols}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+        {activeDomain === 'missions' && (
+          <nav className="segmented" aria-label="Secções de Missões">
+            {missionModeTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => activateTab(tab.id)}
+                className={`seg-item ${activeTab === tab.id ? 'active' : ''}`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </nav>
         )}
 
-        {activeDomain === 'missions' && (
-          <nav className="workspace-secondary-nav flex h-9.5 items-center gap-1 overflow-x-auto border-t border-slate-800/70 bg-[#080c12] px-4">
-            {missionModeTabs.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => activateTab(tab.id)}
-                  className={`workspace-secondary-tab flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition cursor-pointer ${
-                    active
-                      ? 'bg-[#0f1722] text-slate-100 border border-slate-700/80 font-semibold'
-                      : 'text-slate-300 hover:bg-slate-900/70 hover:text-white border border-transparent'
-                  }`}
-                >
-                  <Icon className={`h-3.5 w-3.5 ${active ? 'text-sky-400' : 'text-slate-400'}`} />
-                  <span>{tab.label}</span>
-                  {tab.id === 'mission_control' && missions.length > 0 && (
-                    <span className="ml-0.5 rounded bg-slate-800 px-1.5 text-[11px] font-mono text-slate-200">
-                      {missions.length}
-                    </span>
-                  )}
-                  {tab.id === 'debates' && debateMessages.length > 0 && (
-                    <span className="ml-0.5 rounded bg-sky-500/15 px-1.5 text-[11px] font-mono text-sky-200">
-                      {debateMessages.length}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        )}
+        <button
+          type="button"
+          data-testid="toggle-context-assistant"
+          onClick={() => setChatPanelOpen(!chatPanelOpen)}
+          className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-medium transition cursor-pointer ${
+            chatPanelOpen
+              ? 'border-[#e2a878]/40 bg-[#e2a878]/15 text-[#fae1ca]'
+              : 'border-white/[0.08] bg-white/[0.04] text-[#d1d1d6] hover:bg-white/[0.08] hover:text-white'
+          }`}
+          title="Alternar Assistente & Consola JARVIS (Ctrl+J)"
+        >
+          {chatPanelOpen ? <PanelRightClose className="h-3.5 w-3.5 text-[#e2a878]" /> : <PanelRightOpen className="h-3.5 w-3.5 text-[#e2a878]" />}
+          <span className="hidden md:inline">Assistente</span>
+        </button>
       </header>
     );
   };
@@ -1057,68 +1126,94 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     activeDomain === 'dashboard' ||
     activeDomain === 'study' ||
     activeDomain === 'workflow' ||
+    activeDomain === 'computer' ||
+    activeDomain === 'sentinel' ||
     activeTab === 'knowledge' ||
-    activeTab === 'rules';
+    activeTab === 'rules' ||
+    activeTab === 'files' ||
+    activeTab === 'architecture' ||
+    activeTab === 'preview';
   const showOuterAssistant = chatPanelOpen;
 
   const domainIconMap: Record<Exclude<UnifiedDomain, 'dashboard'>, LucideIcon> = {
-    study: GraduationCap,
+    study: BookOpen,
     project: Code2,
+    computer: Monitor,
     obsidian: Database,
     workflow: Workflow,
     missions: Activity,
     sentinel: Shield,
   };
 
+  const ollamaReady = Boolean(ollamaOnboarding.diagnostic?.service_running);
+
   return (
-    <div data-testid="unified-workspace-shell" className="workspace-shell flex h-full w-full overflow-hidden bg-[#080c12] text-slate-200">
-      {/* Left Compact Vertical Navigation Rail */}
-      <aside className="flex w-14 shrink-0 flex-col items-center justify-between border-r border-slate-800/80 bg-[#0b111a] py-3">
-        <div className="flex flex-col items-center gap-2">
+    <div data-testid="unified-workspace-shell" className="workspace-shell flex h-full w-full overflow-hidden bg-[#090a0d] text-[#f5f5f7]">
+      {/* Left 72px Apple Navigation Rail with Micro-Labels */}
+      <aside className="flex w-[72px] shrink-0 flex-col items-center justify-between border-r hairline glass-bar py-3 select-none">
+        <div className="flex flex-col items-center gap-2 w-full">
           <SidebarOrbIndicator
-            active={activeDomain === 'dashboard'}
+            active={false}
             systemStatus={systemStatus}
             voiceStatus={voiceStatus}
-            onClick={() => handleSwitchUnifiedDomain('dashboard')}
-          />
-
-          {RAIL_DOMAINS.filter((item) => item.id !== 'dashboard').map((item) => {
-            const Icon = domainIconMap[item.id as Exclude<UnifiedDomain, 'dashboard'>];
-            const active = activeDomain === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`rail-domain-${item.id}`}
-                onClick={() => handleSwitchUnifiedDomain(item.id)}
-                title={item.title}
-                className={`group relative flex h-10 w-10 items-center justify-center rounded-xl border transition cursor-pointer ${
-                  active
-                    ? 'border-sky-400/35 bg-sky-500/15 text-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.12)]'
-                    : 'border-transparent text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
-                }`}
-              >
-                {active && <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-sky-400" />}
-                <Icon className="h-4.5 w-4.5" />
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-col items-center gap-2 text-[10px] font-mono text-slate-400 select-none">
-          <button
-            type="button"
-            data-testid="workspace-close-standby"
             onClick={() => {
               closeSpatialBoard();
               onClose?.();
             }}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/80 bg-[#0f1722] text-slate-300 hover:border-sky-400/40 hover:text-sky-300 cursor-pointer"
-            title="Modo Standby (Ecrã Inicial do Orbe)"
+          />
+
+          <div className="w-8 h-px bg-white/[0.07] my-1" />
+
+          <div className="flex flex-col items-center gap-1 w-full px-1.5">
+            {RAIL_DOMAINS.filter((item) => item.id !== 'dashboard').map((item) => {
+              const Icon = domainIconMap[item.id as Exclude<UnifiedDomain, 'dashboard'>];
+              const active = activeDomain === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`rail-domain-${item.id}`}
+                  onClick={() => handleSwitchUnifiedDomain(item.id)}
+                  title={item.title}
+                  className={`rail-item w-14 py-2 rounded-xl flex flex-col items-center gap-1 cursor-pointer ${
+                    active ? 'active' : ''
+                  }`}
+                >
+                  <Icon className="h-[17px] w-[17px]" strokeWidth={1.7} />
+                  <span className="text-[10px] font-medium leading-none truncate max-w-[54px]">
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Quiet Bottom Status Dot (opens Ollama / Runtime modal) */}
+        <div className="flex flex-col items-center gap-2">
+          <button
+            type="button"
+            data-testid="workspace-status-dot"
+            onClick={() => setOllamaModalOpen(true)}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.09] transition cursor-pointer"
+            title={
+              isConnected
+                ? ollamaReady
+                  ? 'JARVIS Online · Ollama Ativo (clica para diagnósticos)'
+                  : 'JARVIS Online (clica para configurar IA Local)'
+                : `Sem ligação (${systemStatus})`
+            }
           >
-            <Globe className="h-3.5 w-3.5" />
+            <span
+              className={`h-2 w-2 rounded-full ${
+                !isConnected
+                  ? 'bg-[#ff9f0a]'
+                  : ollamaReady
+                    ? 'bg-[#30d158]'
+                    : 'bg-[#e2a878]'
+              }`}
+            />
           </button>
-          <span>J-OS</span>
         </div>
       </aside>
 
@@ -1128,21 +1223,7 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className={`min-w-0 flex-1 flex flex-col overflow-hidden ${fullBleedCanvas ? 'p-0' : 'p-3'}`}>
-            {!isConnected && (
-              <div
-                data-testid="workspace-offline-banner"
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-950/35 px-4 py-1.5 text-xs text-amber-200"
-              >
-                <div className="flex items-center gap-2">
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                  <span>
-                    Sem ligação ao runtime JARVIS ({systemStatus}). As operações remotas aguardam reconexão e o estado apresentado reflete o último snapshot recebido.
-                  </span>
-                </div>
-              </div>
-            )}
             <div className="min-h-0 flex-1 overflow-hidden">
-            <AnimatePresence mode="wait">
           {activeTab === 'dashboard' && (
             <ViewFrame key="dashboard" className="h-full">
               <UnifiedDashboardView
@@ -1356,206 +1437,358 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                   onRefreshProjects={listProjects}
                 />
               ) : (
-                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                  <div className="min-h-0 flex-1 overflow-hidden">
-                    <React.Suspense fallback={<EmptyState icon={Code2} title="A abrir o editor..." />}>
-                      <CodeEditor
-                        key={projectContext.project_id}
-                        projectId={projectContext.project_id}
-                        projectName={projectContext.project_name}
-                        rootPath={projectContext.root_path}
-                        files={projectFiles}
-                        selectedFile={selectedFile}
-                        onSelectFile={handleFileSelect}
-                        onSaveFile={saveProjectFile}
-                        onCreateFile={createProjectFile}
-                        onRenameFile={renameProjectFile}
-                        onDeleteFile={deleteProjectFile}
-                        onOpenChanges={() => activateTab('coding')}
-                        onOpenPreview={() => {
-                          setIdeDockOpen(true);
-                          setIdeDockTab('preview');
-                        }}
-                        onOpenArchitecture={() => activateTab('architecture')}
-                        isSaving={isSavingProjectFile}
-                        saveState={projectFileSaveState}
-                        insights={renderCodeInsights()}
-                        entrypoints={projectContext.entrypoints || []}
-                        astState={astState}
-                        initialLine={selectedLine}
-                        architectureSnapshot={architectureSnapshot}
-                        projectContext={projectContext}
-                        onReindex={reindexProject}
-                        isIndexing={isIndexingProject}
-                      />
-                    </React.Suspense>
-                  </div>
-
-                  {/* Bottom IDE Dock Toggle Bar */}
-                  <div className="flex h-8 shrink-0 items-center justify-between border-t border-slate-800/90 bg-[#0b111a] px-3 text-[11px]">
-                    <div className="flex items-center gap-1">
-                      {(
-                        [
-                          { id: 'console', label: 'Consola & Execução', icon: Terminal },
-                          { id: 'preview', label: 'Preview Ao Vivo', icon: Play },
-                          { id: 'problems', label: 'Problemas & Validação', icon: AlertCircle },
-                        ] as const
-                      ).map((dt) => {
-                        const DIcon = dt.icon;
-                        const activeDock = ideDockOpen && ideDockTab === dt.id;
-                        return (
-                          <button
-                            key={dt.id}
-                            type="button"
-                            data-testid={`ide-dock-tab-${dt.id}`}
-                            onClick={() => {
-                              if (activeDock) {
-                                setIdeDockOpen(false);
-                              } else {
-                                setIdeDockTab(dt.id);
-                                setIdeDockOpen(true);
-                              }
-                            }}
-                            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition cursor-pointer ${
-                              activeDock
-                                ? 'bg-sky-500/15 text-sky-200 border border-sky-400/30'
-                                : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200 border border-transparent'
-                            }`}
-                          >
-                            <DIcon className="h-3 w-3" />
-                            <span>{dt.label}</span>
-                            {dt.id === 'problems' && (codingSession?.errors?.length || 0) > 0 && (
-                              <span className="rounded bg-rose-500/20 px-1 font-mono text-[10px] text-rose-300">
-                                {codingSession?.errors.length}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
+                <div className="flex min-h-0 flex-1 overflow-hidden">
+                  <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                    <div className="min-h-0 flex-1 overflow-hidden">
+                      <React.Suspense fallback={<EmptyState icon={Code2} title="A abrir o editor..." />}>
+                        <CodeEditor
+                          key={projectContext.project_id}
+                          projectId={projectContext.project_id}
+                          projectName={projectContext.project_name}
+                          rootPath={projectContext.root_path}
+                          files={projectFiles}
+                          selectedFile={selectedFile}
+                          onSelectFile={handleFileSelect}
+                          onSaveFile={saveProjectFile}
+                          onCreateFile={createProjectFile}
+                          onRenameFile={renameProjectFile}
+                          onDeleteFile={deleteProjectFile}
+                          onOpenChanges={() => setRightCodingPanelOpen(true)}
+                          onOpenPreview={() => {
+                            setIdeDockOpen(true);
+                            setIdeDockTab('preview');
+                          }}
+                          onOpenArchitecture={() => activateTab('architecture')}
+                          isSaving={isSavingProjectFile}
+                          saveState={projectFileSaveState}
+                          insights={renderCodeInsights()}
+                          entrypoints={projectContext.entrypoints || []}
+                          astState={astState}
+                          initialLine={selectedLine}
+                          architectureSnapshot={architectureSnapshot}
+                          projectContext={projectContext}
+                          onReindex={reindexProject}
+                          isIndexing={isIndexingProject}
+                          hideIntelligenceHud={true}
+                          createFileSignal={createFileSignal}
+                        />
+                      </React.Suspense>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {isProjectRunning && (
-                        <span className="inline-flex items-center gap-1.5 text-[10px] text-emerald-300">
-                          <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                          Em execução
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setIdeDockOpen((v) => !v)}
-                        className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200 cursor-pointer"
-                        title={ideDockOpen ? 'Recolher painel inferior' : 'Expandir painel inferior'}
-                      >
-                        {ideDockOpen ? <PanelBottomClose className="h-3.5 w-3.5" /> : <PanelBottomOpen className="h-3.5 w-3.5" />}
-                      </button>
+                    {/* Bottom IDE Dock Toggle Bar */}
+                    <div className="flex h-8 shrink-0 items-center justify-between border-t hairline bg-[#111318] px-3 text-[11px]">
+                      <div className="flex items-center gap-1">
+                        {(
+                          [
+                            { id: 'console', label: 'Consola & Execução', icon: Terminal },
+                            { id: 'preview', label: 'Preview Ao Vivo', icon: Play },
+                            { id: 'problems', label: 'Problemas & Validação', icon: AlertCircle },
+                          ] as const
+                        ).map((dt) => {
+                          const DIcon = dt.icon;
+                          const activeDock = ideDockOpen && ideDockTab === dt.id;
+                          return (
+                            <button
+                              key={dt.id}
+                              type="button"
+                              data-testid={`ide-dock-tab-${dt.id}`}
+                              onClick={() => {
+                                if (activeDock) {
+                                  setIdeDockOpen(false);
+                                } else {
+                                  setIdeDockTab(dt.id);
+                                  setIdeDockOpen(true);
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-medium transition cursor-pointer ${
+                                activeDock
+                                  ? 'bg-[#e2a878]/15 text-[#fae1ca] border border-[#e2a878]/35'
+                                  : 'text-[#8e8e93] hover:bg-white/[0.05] hover:text-[#e5e5ea] border border-transparent'
+                              }`}
+                            >
+                              <DIcon className="h-3 w-3" />
+                              <span>{dt.label}</span>
+                              {dt.id === 'problems' && (codingSession?.errors?.length || 0) > 0 && (
+                                <span className="rounded bg-[#ff453a]/20 px-1 font-mono text-[10px] text-[#ffb3ae]">
+                                  {codingSession?.errors.length}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {isProjectRunning && (
+                          <span className="inline-flex items-center gap-1.5 text-[10.5px] text-[#30d158]">
+                            <span className="h-2 w-2 rounded-full bg-[#30d158] animate-pulse" />
+                            Em execução
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setIdeDockOpen((v) => !v)}
+                          className="rounded p-1 text-[#8e8e93] hover:bg-white/[0.07] hover:text-white cursor-pointer"
+                          title={ideDockOpen ? 'Recolher painel inferior' : 'Expandir painel inferior'}
+                        >
+                          {ideDockOpen ? <PanelBottomClose className="h-3.5 w-3.5" /> : <PanelBottomOpen className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  {/* Resizable Bottom IDE Dock Panel */}
-                  {ideDockOpen && (
-                    <>
-                      <ResizableHandle
-                        direction="vertical"
-                        reverse
-                        value={ideDockHeight}
-                        min={140}
-                        max={440}
-                        onChange={setIdeDockHeight}
-                        ariaLabel="Redimensionar consola do IDE"
-                      />
-                      <div
-                        data-testid="ide-bottom-dock"
-                        style={{ height: ideDockHeight }}
-                        className="flex shrink-0 flex-col overflow-hidden border-t border-slate-800 bg-[#080c12]"
-                      >
-                        {ideDockTab === 'console' && (
-                          <div className="flex min-h-0 flex-1 flex-col">
-                            {projectContext.suggested_commands?.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800/80 bg-[#0b111a] px-3 py-1.5 text-[11px]">
-                                <span className="text-slate-400 font-medium mr-1">Validações:</span>
-                                {projectContext.suggested_commands.map((cmd) => (
-                                  <button
-                                    key={`${cmd.kind}-${cmd.command}`}
-                                    type="button"
-                                    onClick={() => {
-                                      try {
-                                        navigator.clipboard?.writeText(cmd.command);
-                                      } catch {}
-                                      sendDirective(`Executa validação no projeto '${projectContext.project_id}': ${cmd.command}`);
-                                    }}
-                                    className="rounded border border-slate-700/80 bg-[#0f1722] px-2 py-0.5 font-mono text-[10px] text-sky-300 hover:border-sky-400/40 hover:bg-sky-500/10 cursor-pointer"
-                                    title={`${cmd.source} — Clica para enviar ao Jarvis e copiar`}
-                                  >
-                                    $ {cmd.command}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                            <pre className="min-h-0 flex-1 overflow-auto bg-[#06090e] p-3 font-mono text-xs leading-relaxed text-emerald-300 select-text">
-                              <code>{projectOutput || '[Consola IDE] Sem output de execução.'}</code>
-                            </pre>
-                          </div>
-                        )}
+                    {/* Resizable Bottom IDE Dock Panel */}
+                    {ideDockOpen && (
+                      <>
+                        <ResizableHandle
+                          direction="vertical"
+                          reverse
+                          value={ideDockHeight}
+                          min={140}
+                          max={440}
+                          onChange={setIdeDockHeight}
+                          ariaLabel="Redimensionar consola do IDE"
+                        />
+                        <div
+                          data-testid="ide-bottom-dock"
+                          style={{ height: ideDockHeight }}
+                          className="flex shrink-0 flex-col overflow-hidden border-t hairline bg-[#0c0d11]"
+                        >
+                          {ideDockTab === 'console' && (
+                            <div className="flex min-h-0 flex-1 flex-col">
+                              {projectContext.suggested_commands?.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 border-b hairline bg-[#111318] px-3 py-1.5 text-[11px]">
+                                  <span className="text-[#8e8e93] font-medium mr-1">Validações:</span>
+                                  {projectContext.suggested_commands.map((cmd) => (
+                                    <button
+                                      key={`${cmd.kind}-${cmd.command}`}
+                                      type="button"
+                                      onClick={() => {
+                                        try {
+                                          navigator.clipboard?.writeText(cmd.command);
+                                        } catch {}
+                                        sendDirective(`Executa validação no projeto '${projectContext.project_id}': ${cmd.command}`);
+                                      }}
+                                      className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-[#e2a878] hover:border-[#e2a878]/40 hover:bg-[#e2a878]/12 cursor-pointer"
+                                      title={`${cmd.source} — Clica para enviar ao Jarvis e copiar`}
+                                    >
+                                      $ {cmd.command}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                              <pre className="min-h-0 flex-1 overflow-auto bg-[#08090c] p-3 font-mono text-xs leading-relaxed text-[#6ee7b7] select-text">
+                                <code>{projectOutput || '[Consola IDE] Sem output de execução.'}</code>
+                              </pre>
+                            </div>
+                          )}
 
-                        {ideDockTab === 'preview' && (
-                          <div className="relative min-h-0 flex-1 bg-white">
-                            {previewUrl && previewUrl !== 'about:blank' ? (
-                              <iframe key={previewKey} src={previewUrl} sandbox={resolvePreviewIframeSandbox(previewUrl)} className="h-full w-full border-none" title="IDE Dock Preview" />
-                            ) : (
-                              <div className="flex h-full flex-col items-center justify-center gap-2 bg-[#080c12] p-4 text-center text-slate-400">
-                                <Rocket className="h-7 w-7 text-sky-400/70" />
-                                <p className="text-xs text-slate-300">
-                                  {isProjectRunning ? 'A aguardar servidor na porta local...' : 'Nenhum servidor de preview ativo.'}
-                                </p>
-                                {!isProjectRunning && (
-                                  <button
-                                    type="button"
-                                    onClick={() => runProject(projectContext.project_id)}
-                                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
-                                  >
-                                    <Play className="h-3 w-3" />
-                                    <span>Iniciar Preview</span>
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )}
+                          {ideDockTab === 'preview' && (
+                            <div className="relative min-h-0 flex-1 bg-white">
+                              {previewUrl && previewUrl !== 'about:blank' ? (
+                                <iframe key={previewKey} src={previewUrl} sandbox={resolvePreviewIframeSandbox(previewUrl)} className="h-full w-full border-none" title="IDE Dock Preview" />
+                              ) : (
+                                <div className="flex h-full flex-col items-center justify-center gap-2 bg-[#090a0d] p-4 text-center text-[#8e8e93]">
+                                  <Rocket className="h-7 w-7 text-[#e2a878]/70" />
+                                  <p className="text-xs text-[#d1d1d6]">
+                                    {isProjectRunning ? 'A aguardar servidor na porta local...' : 'Nenhum servidor de preview ativo.'}
+                                  </p>
+                                  {!isProjectRunning && (
+                                    <button
+                                      type="button"
+                                      onClick={() => runProject(projectContext.project_id)}
+                                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#e2a878] hover:bg-[#ebb78d] px-3 py-1.5 text-xs font-semibold text-[#0c0d10] cursor-pointer"
+                                    >
+                                      <Play className="h-3 w-3 fill-current" />
+                                      <span>Iniciar Preview</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
 
-                        {ideDockTab === 'problems' && (
-                          <div className="min-h-0 flex-1 overflow-y-auto p-3 text-xs space-y-2">
-                            {(!codingSession?.errors?.length && !codingSession?.validation_results?.length && !projectFileSaveState?.error) ? (
-                              <p className="text-slate-500">Sem erros de compilação, gravação ou validação detetados neste momento.</p>
-                            ) : (
-                              <>
-                                {projectFileSaveState?.error && (
-                                  <div className="rounded-md border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-rose-200">
-                                    Erro ao guardar {projectFileSaveState.filename}: {projectFileSaveState.error}
-                                  </div>
-                                )}
-                                {codingSession?.errors?.map((err) => (
-                                  <div key={err} className="rounded-md border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-rose-200">
-                                    {err}
-                                  </div>
-                                ))}
-                                {codingSession?.validation_results?.map((vr) => (
-                                  <div key={vr.command} className="rounded-md border border-slate-800 bg-[#0b111a] px-3 py-2">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <code className="font-mono text-slate-200">{vr.command}</code>
-                                      <span className={vr.exit_code === 0 ? 'text-emerald-300' : 'text-rose-300'}>
-                                        exit {vr.exit_code}
-                                      </span>
+                          {ideDockTab === 'problems' && (
+                            <div className="min-h-0 flex-1 overflow-y-auto p-3 text-xs space-y-2">
+                              {(!codingSession?.errors?.length && !codingSession?.validation_results?.length && !projectFileSaveState?.error) ? (
+                                <p className="text-[#8e8e93]">Sem erros de compilação, gravação ou validação detetados neste momento.</p>
+                              ) : (
+                                <>
+                                  {projectFileSaveState?.error && (
+                                    <div className="rounded-xl border border-[#ff453a]/30 bg-[#ff453a]/10 px-3 py-2 text-[#ffb3ae]">
+                                      Erro ao guardar {projectFileSaveState.filename}: {projectFileSaveState.error}
                                     </div>
-                                    {vr.stderr && <pre className="mt-1 max-h-24 overflow-auto text-[11px] text-rose-300/90">{vr.stderr}</pre>}
-                                  </div>
-                                ))}
-                              </>
-                            )}
+                                  )}
+                                  {codingSession?.errors?.map((err) => (
+                                    <div key={err} className="rounded-xl border border-[#ff453a]/30 bg-[#ff453a]/10 px-3 py-2 text-[#ffb3ae]">
+                                      {err}
+                                    </div>
+                                  ))}
+                                  {codingSession?.validation_results?.map((vr) => (
+                                    <div key={vr.command} className="rounded-xl border border-white/[0.08] bg-[#111318] px-3 py-2">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <code className="font-mono text-[#e5e5ea]">{vr.command}</code>
+                                        <span className={vr.exit_code === 0 ? 'text-[#6ee7b7]' : 'text-[#ffb3ae]'}>
+                                          exit {vr.exit_code}
+                                        </span>
+                                      </div>
+                                      {vr.stderr && <pre className="mt-1 max-h-24 overflow-auto text-[11px] text-[#ffb3ae]/90">{vr.stderr}</pre>}
+                                    </div>
+                                  ))}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Right Apple Assisted Change Panel (mirrors apple_05_codigo.png) */}
+                  {rightCodingPanelOpen && !showOuterAssistant && (
+                    <aside className="hidden lg:flex w-[324px] shrink-0 flex-col border-l hairline glass-surface overflow-hidden">
+                      <div className="flex items-center justify-between gap-2 border-b hairline px-4 py-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[12.5px] font-semibold text-[#f5f5f7] truncate">Alteração Assistida</span>
+                          {codingStatus && (
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${codingStatus.tone}`}>
+                              {codingStatus.label}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => activateTab('coding')}
+                          className="text-[11px] text-[#8e8e93] hover:text-[#e2a878] transition cursor-pointer shrink-0"
+                          title="Abrir vista completa de alterações e diffs"
+                        >
+                          Expandir
+                        </button>
+                      </div>
+
+                      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+                        <div className="text-[11px] text-[#8e8e93]">
+                          Descreve uma alteração cirúrgica — o JARVIS planeia no grafo AST, gera o diff e valida antes de aplicar.
+                        </div>
+
+                        <textarea
+                          value={codingObjective}
+                          onChange={(event) => setCodingObjective(event.target.value)}
+                          placeholder="Ex: Adicionar validação de entrada ao formulário principal..."
+                          rows={4}
+                          className="w-full resize-none rounded-xl border border-white/[0.08] bg-white/[0.04] p-3 text-[12px] leading-relaxed text-[#f5f5f7] placeholder:text-[#636366] outline-none focus:border-[#e2a878]/45"
+                        />
+
+                        <button
+                          type="button"
+                          onClick={handleProposeCodingObjective}
+                          disabled={!projectContext || !codingObjective.trim() || isCodingSessionBusy}
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#e2a878] hover:bg-[#ebb78d] py-2 text-[12px] font-semibold text-[#0c0d10] transition disabled:opacity-45 cursor-pointer"
+                        >
+                          {isCodingSessionBusy ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <span>A planear alteração...</span>
+                            </>
+                          ) : (
+                            <>
+                              <WandSparkles className="h-3.5 w-3.5" />
+                              <span>Propor Alteração</span>
+                            </>
+                          )}
+                        </button>
+
+                        {codingSession ? (
+                          <div className="space-y-3 pt-2 border-t hairline">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#636366]">
+                                Diffs Propostos ({codingSession.proposed_changes.length})
+                              </div>
+                              {codingSession.patch_metrics && (
+                                <div className="flex items-center gap-1.5 text-[10.5px] font-mono">
+                                  {typeof codingSession.patch_metrics.lines_added === 'number' && (
+                                    <span className="text-[#6ee7b7]">+{codingSession.patch_metrics.lines_added}</span>
+                                  )}
+                                  {typeof codingSession.patch_metrics.lines_removed === 'number' && (
+                                    <span className="text-[#ffb3ae]">-{codingSession.patch_metrics.lines_removed}</span>
+                                  )}
+                                  {typeof codingSession.patch_metrics.context_tokens_estimated === 'number' &&
+                                    codingSession.patch_metrics.context_tokens_estimated > 0 && (
+                                      <span className="text-[#8e8e93]" title="Tokens de contexto AST enviados ao modelo local">
+                                        · ~{codingSession.patch_metrics.context_tokens_estimated} tok
+                                      </span>
+                                    )}
+                                  {typeof codingSession.patch_metrics.validation_total === 'number' &&
+                                    codingSession.patch_metrics.validation_total > 0 && (
+                                      <span className="text-[#93c5fd]" title="Validações executadas">
+                                        · {codingSession.patch_metrics.validation_passed ?? 0}/{codingSession.patch_metrics.validation_total}
+                                      </span>
+                                    )}
+                                </div>
+                              )}
+                            </div>
+                            {codingSession.proposed_changes.slice(0, 4).map((change) => (
+                              <div
+                                key={`${change.file}-${change.symbol ?? change.operation}`}
+                                className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                                  <span className="font-mono font-medium text-[#f5f5f7] truncate">{change.file}</span>
+                                  {change.symbol && (
+                                    <span className="text-[10px] font-mono text-[#e2a878] shrink-0">{change.symbol}</span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-[#8e8e93] leading-relaxed">{change.reason}</p>
+                                {change.unified_diff && (
+                                  <pre className="max-h-28 overflow-auto rounded-lg bg-[#08090c] p-2 font-mono text-[10px] text-[#d1d1d6] border border-white/[0.06]">
+                                    {change.unified_diff}
+                                  </pre>
+                                )}
+                              </div>
+                            ))}
+
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={applyCodingSession}
+                                disabled={codingSession.status !== 'PROPOSED' || isCodingSessionBusy}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#30d158]/20 hover:bg-[#30d158]/30 border border-[#30d158]/35 py-2 text-[12px] font-semibold text-[#6ee7b7] disabled:opacity-45 cursor-pointer"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                <span>Aplicar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRollbackOpen(true)}
+                                disabled={!Object.keys(codingSession.checkpoint).length || ['ROLLED_BACK', 'ERROR_ROLLED_BACK'].includes(codingSession.status) || isCodingSessionBusy}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.05] hover:bg-[#ff453a]/15 border border-white/[0.08] py-2 text-[12px] text-[#d1d1d6] disabled:opacity-45 cursor-pointer"
+                              >
+                                <Undo2 className="h-3.5 w-3.5" />
+                                <span>Reverter</span>
+                              </button>
+                            </div>
                           </div>
+                        ) : (
+                          codingObjectiveHistory.length > 0 && (
+                            <div className="space-y-1.5 pt-2 border-t hairline">
+                              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#636366]">
+                                Pedidos Recentes
+                              </div>
+                              {codingObjectiveHistory.slice(0, 3).map((item, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => setCodingObjective(item)}
+                                  className="w-full text-left rounded-xl border border-white/[0.07] bg-white/[0.025] hover:bg-white/[0.06] px-3 py-2 text-[11px] text-[#aeaeb2] hover:text-[#f5f5f7] truncate transition cursor-pointer"
+                                  title={item}
+                                >
+                                  {item}
+                                </button>
+                              ))}
+                            </div>
+                          )
                         )}
                       </div>
-                    </>
+                    </aside>
                   )}
                 </div>
               )}
@@ -2221,7 +2454,15 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                 onAddReadingNote={addStudyReadingNote}
                 onAddHighlight={addStudyHighlight}
                 onStudyContextChange={updateActiveStudyContext}
+                globalAssistantOpen={chatPanelOpen}
+                onToggleGlobalAssistant={() => setChatPanelOpen(!chatPanelOpen)}
               />
+            </ViewFrame>
+          )}
+
+          {activeTab === 'computer' && (
+            <ViewFrame key="computer" className="h-full">
+              <ComputerAgentView />
             </ViewFrame>
           )}
 
@@ -2236,8 +2477,20 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
               <WorkflowStudioView />
             </ViewFrame>
           )}
-            </AnimatePresence>
             </div>
+            {!isConnected && (
+              <div
+                data-testid="workspace-offline-banner"
+                className="flex shrink-0 items-center justify-between gap-2 border-t hairline bg-[#131110] px-4 py-1.5 text-[11px] text-[#ffd599]"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#ff9f0a]" />
+                  <span className="truncate">
+                    Sem ligação ao runtime JARVIS ({systemStatus}). As operações remotas aguardam reconexão.
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           {showOuterAssistant && (

@@ -198,7 +198,7 @@ describe('Platform detection & virtual origin safety', () => {
           hostname: 'tauri.localhost',
         },
       };
-      assert.equal(resolveDefaultHttpBaseUrl(), 'http://127.0.0.1:8000');
+      assert.equal(resolveDefaultHttpBaseUrl(), '');
       assert.equal(resolveDefaultHttpBaseUrl('http://127.0.0.1:51234/'), 'http://127.0.0.1:51234');
       assert.equal(isTauriRuntime(), true);
     } finally {
@@ -213,6 +213,12 @@ describe('Platform detection & virtual origin safety', () => {
     try {
       delete g.__TAURI_INTERNALS__;
       assert.equal(isTauriRuntime(), false);
+      // Production auto mode never silently falls back to dead legacy :8000 WebSocket
+      const defaultProductionTransport = createDefaultTransport();
+      assert.ok(defaultProductionTransport instanceof TauriTransportAdapter);
+      defaultProductionTransport.dispose();
+
+      // Explicit test harness (createWebSocket/wsUrl) still selects WebSocketTransportAdapter
       const wsTransport = createDefaultTransport({
         createWebSocket: (url) => new MockWebSocket(url),
       });

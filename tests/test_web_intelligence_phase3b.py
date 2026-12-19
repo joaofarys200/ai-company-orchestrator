@@ -641,6 +641,30 @@ def test_phase3b1_audit_fixes_study_routing_classification_noise_filter_and_synt
     assert "fastapi" not in derived_with_rag.lower()
     assert derived_with_rag.lower().startswith("tauri")
 
+    # Generic Obsidian+Web prompt with response-formatting suffix must yield clean RAG topic query
+    generic_rag = type(
+        "GenericRag",
+        (),
+        {
+            "relevant": True,
+            "hits": [type("H", (), {"note_title": "Tauri Architecture", "tags": []})()],
+        },
+    )()
+    derived_generic = derive_web_query(
+        "Que novidades existem sobre uma tecnologia que já tenho documentada no Obsidian? Responde em 3 linhas curtas.",
+        rag_result=generic_rag,
+    )
+    assert derived_generic == "Tauri Architecture"
+    assert "uma tecnologia" not in derived_generic.lower()
+    assert "responde" not in derived_generic.lower()
+    assert "?" not in derived_generic
+
+    # Explicit topic with formatting instruction keeps version numbers intact and strips style suffix
+    derived_formatted = derive_web_query(
+        "Últimas novidades sobre Tauri 2.0? Responde em 3 linhas curtas."
+    )
+    assert derived_formatted == "Tauri 2.0"
+
     # Real Study query with document_id MUST still route to STUDY_OPERATION
     study_resolved = resolver.resolve_request(
         "Compara os conceitos principais deste documento",

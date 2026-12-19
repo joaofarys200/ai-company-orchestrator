@@ -49,7 +49,20 @@ def make_text_project(tmp_path: Path, original: bytes, project_id: str = "atomic
     root = tmp_path / "workspace" / "projects" / project_id
     root.mkdir(parents=True)
     (root / "app.js").write_bytes(original)
-    (root / "index.html").write_bytes(b'<script src="app.js"></script>\n')
+    (root / "styles.css").write_bytes(b"body { margin: 0; }\n")
+    (root / "index.html").write_bytes(
+        b'<!DOCTYPE html>\n'
+        b'<html lang="en">\n'
+        b'<head>\n'
+        b'  <meta charset="UTF-8">\n'
+        b'  <title>Atomic Text</title>\n'
+        b'  <link rel="stylesheet" href="styles.css">\n'
+        b'</head>\n'
+        b'<body>\n'
+        b'  <script src="app.js"></script>\n'
+        b'</body>\n'
+        b'</html>\n'
+    )
     projects = ProjectContextService(workspace_root=str(tmp_path))
     projects.index_project(project_id)
     return CodingSessionService(projects), projects, root

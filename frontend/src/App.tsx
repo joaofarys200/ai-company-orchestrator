@@ -63,43 +63,39 @@ function App() {
   }, [devPanelOpen, activeBoard, openSpatialBoard, setActiveDomain, setDevPanelOpen]);
 
   return (
-    <div className="h-screen w-screen bg-[#080c12] text-slate-200 flex flex-col relative font-sans overflow-hidden">
+    <div className="h-screen w-screen bg-[#08090c] text-[#f5f5f7] flex flex-col relative font-sans overflow-hidden">
       <main className="flex-1 min-h-0 flex relative overflow-hidden">
-        <AnimatePresence mode="wait">
-          {workspaceOpen ? (
-            <motion.div
-              key="unified-workspace"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16 }}
-              className="h-full w-full overflow-hidden"
-            >
-              <WorkspaceViewer
-                onClose={() => {
-                  closeSpatialBoard();
-                  if (studyNavigationTarget) {
-                    setDismissedNavNonce(studyNavigationTarget.nonce);
-                  }
-                }}
-              />
-            </motion.div>
-          ) : (
-            <motion.div
-              key="standby-orb"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16 }}
-              className="flex flex-1 items-center justify-center overflow-hidden"
-            >
-              <HologramCore
-                docked={false}
-                onToggleBoard={() => openSpatialBoard('study')}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {workspaceOpen ? (
+          <motion.div
+            key="unified-workspace"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.14, ease: 'easeOut' }}
+            className="h-full w-full overflow-hidden"
+          >
+            <WorkspaceViewer
+              onClose={() => {
+                closeSpatialBoard();
+                if (studyNavigationTarget) {
+                  setDismissedNavNonce(studyNavigationTarget.nonce);
+                }
+              }}
+            />
+          </motion.div>
+        ) : (
+          <motion.div
+            key="standby-orb"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.14, ease: 'easeOut' }}
+            className="flex h-full w-full flex-1 items-stretch justify-center overflow-hidden"
+          >
+            <HologramCore
+              docked={false}
+              onToggleBoard={() => openSpatialBoard('study')}
+            />
+          </motion.div>
+        )}
       </main>
 
       {/* Standby Mode Right-Docked Unified JARVIS Assistant Drawer */}

@@ -172,8 +172,14 @@ class MissionModelHarnessBridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(telemetry["executor"], "CODING")
 
     async def test_validation_failure_is_persisted_after_each_model_call(self):
+        attempts = 0
+
         async def invalid_provider(_request, _route, _progress):
-            return ProviderResult(raw_text='{"changes":[]}')
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return ProviderResult(raw_text='{"changes":[]}')
+            return ProviderResult(raw_text='{"changes":[],"risks":["still_empty"]}')
 
         harness = ModelHarness(ProviderRegistry([
             CallableModelProvider(

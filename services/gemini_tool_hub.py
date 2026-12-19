@@ -21,6 +21,66 @@ logger = logging.getLogger("jarvis.gemini_tool_hub")
 CANONICAL_HUB_STATUSES = frozenset({"OK", "RUNNING", "WAITING_APPROVAL", "DENIED", "ERROR"})
 VALID_DOMAINS = frozenset({"system", "ai", "missions", "study", "workflows", "computer", "orchestration"})
 
+# Focused local 9B tool budgets (4-6 tools per active mode) to prevent prompt saturation on qwen3.5:9b.
+LOCAL_DOMAIN_TOOL_BUDGETS: dict[str, tuple[str, ...]] = {
+    "code": (
+        "ai_orchestrate_task",
+        "missions_list",
+        "missions_get",
+        "missions_create_execute",
+        "orchestration_plan",
+        "orchestration_status",
+    ),
+    "screen": (
+        "computer_perceive",
+        "computer_run_task",
+        "computer_interact",
+        "system_open_local_app",
+        "orchestration_status",
+    ),
+    "study": (
+        "study_list_documents",
+        "study_get_document_status",
+        "study_get_learning_progress",
+        "study_explain_topic",
+        "study_generate_flashcards",
+        "study_generate_cornell_notes",
+    ),
+    "workflow": (
+        "workflows_list",
+        "workflows_get",
+        "workflow_create",
+        "workflow_execute",
+        "workflow_run_status",
+        "workflow_approvals_pending",
+    ),
+}
+
+_MODE_ALIASES: dict[str, str] = {
+    "code": "code",
+    "coding": "code",
+    "project": "code",
+    "projects": "code",
+    "missions": "code",
+    "screen": "screen",
+    "computer": "screen",
+    "ecra": "screen",
+    "ecrã": "screen",
+    "desktop": "screen",
+    "study": "study",
+    "estudos": "study",
+    "estudo": "study",
+    "workflow": "workflow",
+    "workflows": "workflow",
+}
+
+
+def normalize_tool_budget_mode(mode: str | None) -> str | None:
+    clean = str(mode or "").strip().lower()
+    if not clean:
+        return None
+    return _MODE_ALIASES.get(clean)
+
 FORBIDDEN_PRIVILEGE_FIELDS = frozenset(
     {
         "caller_role",
@@ -78,6 +138,7 @@ _HUB_TOOL_TO_ACTION_MAP: dict[str, tuple[str, dict[str, Any]]] = {
     "workflow_run_status": ("workflow.query", {"operation": "run_status"}),
     "workflow_approvals_pending": ("workflow.query", {"operation": "approvals"}),
     "computer_perceive": ("computer.perceive", {}),
+    "computer_run_task": ("computer.run_task", {}),
     "computer_interact": ("computer.interact", {}),
     "orchestration_plan": ("orchestration.plan", {}),
     "orchestration_status": ("orchestration.query", {}),
@@ -863,6 +924,48 @@ def _build_default_tool_specs() -> tuple[ToolSpec, ...]:
             },
         ),
         ToolSpec(
+            name="computer_run_task",
+            domain="computer",
+            action="computer.run_task",
+            description=(
+                "Executa uma tarefa multi-passo governada no ecrã/computador (ex: 'muta o X no Discord', "
+                "'foca o Discord e silencia o canal'). Observa o ecrã, planeia cada passo com o Computer Agent "
+                "e solicita aprovação humana explícita no PermissionGateway antes de cada interação mutável."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "goal": {
+                        "type": "string",
+                        "description": "Objetivo concreto multi-passo a executar no ecrã/computador.",
+                        "minLength": 1,
+                        "maxLength": 2048,
+                    },
+                    "max_steps": {
+                        "type": "integer",
+                        "description": "Número máximo de passos governados (1 a 6, omissão 5).",
+                        "minimum": 1,
+                        "maximum": 6,
+                    },
+                },
+                "required": ["goal"],
+            },
+            # Planning dispatch is READ_ONLY to avoid redundant double popups; every mutating desktop
+            # step inside AIWorker `_action_computer_run_task` independently requests single-use HITL
+            # approval from Rust `PermissionGateway` (`request_approval` + `computer.interact`).
+            risk_level="READ_ONLY",
+            requires_human_approval=False,
+            async_capable=True,
+            build_action_params=lambda a: {
+                k: v
+                for k, v in {
+                    "goal": a["goal"].strip(),
+                    "max_steps": a.get("max_steps"),
+                }.items()
+                if v is not None
+            },
+        ),
+        ToolSpec(
             name="computer_interact",
             domain="computer",
             action="computer.interact",
@@ -894,9 +997,15 @@ def _build_default_tool_specs() -> tuple[ToolSpec, ...]:
                         "enum": ["auto", "browser_dom", "windows_uia", "desktop_win32", "application_api"],
                         "description": "Camada de interação preferida.",
                     },
+                    "target_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 40,
+                        "description": "Índice Set-of-Mark [1..N] do alvo interativo observado.",
+                    },
                     "params": {
                         "type": "object",
-                        "description": "Parâmetros alvo (selector, automation_id, url, text, x, y, keys).",
+                        "description": "Parâmetros alvo (target_id, selector, automation_id, url, text, x, y, keys).",
                     },
                     "preconditions": {
                         "type": "object",
@@ -917,6 +1026,7 @@ def _build_default_tool_specs() -> tuple[ToolSpec, ...]:
                 for k, v in {
                     "operation": a["operation"].strip().lower(),
                     "method": a.get("method"),
+                    "target_id": a.get("target_id"),
                     "params": a.get("params") or {},
                     "preconditions": a.get("preconditions"),
                     "postconditions": a.get("postconditions"),
@@ -1196,11 +1306,91 @@ class GeminiToolHub:
         *,
         include_mutations: bool = False,
         allowed_names: set[str] | frozenset[str] | None = None,
+        mode: str | None = None,
     ) -> list[dict[str, Any]]:
+        effective_allowed = allowed_names
+        if mode is not None:
+            budget_names = self.tool_names_for_mode(mode, include_mutations=include_mutations)
+            effective_allowed = (
+                budget_names & set(effective_allowed)
+                if effective_allowed
+                else budget_names
+            )
         return self.get_gemini_function_declarations(
             read_only_only=not include_mutations,
-            allowed_names=allowed_names,
+            allowed_names=effective_allowed,
         )
+
+    def get_tools_for_mode(
+        self,
+        mode: str,
+        *,
+        include_mutations: bool = True,
+        max_tools: int = 6,
+    ) -> list[ToolSpec]:
+        """Return the focused 4-6 tool subset for a specific active domain (`code`, `screen`, `study`, `workflow`)."""
+        canonical = normalize_tool_budget_mode(mode)
+        if canonical is None:
+            raise ValueError(
+                f"Modo de Tool Budget desconhecido: '{mode}'. Use um de: {', '.join(sorted(LOCAL_DOMAIN_TOOL_BUDGETS))}."
+            )
+        names = LOCAL_DOMAIN_TOOL_BUDGETS[canonical]
+        cap = max(1, min(int(max_tools), 6))
+        selected: list[ToolSpec] = []
+        for name in names:
+            spec = self._tools.get(name)
+            if spec is None:
+                continue
+            if not include_mutations and not spec.is_read_only:
+                continue
+            selected.append(spec)
+            if len(selected) >= cap:
+                break
+        return selected
+
+    def tool_names_for_mode(
+        self,
+        mode: str,
+        *,
+        include_mutations: bool = True,
+        max_tools: int = 6,
+    ) -> frozenset[str]:
+        return frozenset(
+            spec.name
+            for spec in self.get_tools_for_mode(
+                mode,
+                include_mutations=include_mutations,
+                max_tools=max_tools,
+            )
+        )
+
+    def get_ollama_tool_schemas(
+        self,
+        *,
+        mode: str | None = None,
+        include_mutations: bool = True,
+        max_tools: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Format focused domain tools as OpenAI/Ollama `/api/chat` `tools` schemas for qwen3.5:9b."""
+        if mode is not None:
+            specs = self.get_tools_for_mode(
+                mode,
+                include_mutations=include_mutations,
+                max_tools=max_tools,
+            )
+        else:
+            specs = self.list_tools(read_only_only=not include_mutations)[: max(1, int(max_tools))]
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.input_schema,
+                },
+            }
+            for spec in specs
+        ]
 
     def validate_arguments(
         self,
@@ -1338,7 +1528,9 @@ class GeminiToolHub:
         permission_request_id: str | None = None,
         rpc_server: Any | None = None,
         trace: dict[str, Any] | None = None,
-        timeout_ms: int = 60_000,
+        timeout_ms: int | None = None,
+        wait_for_approval: bool = False,
+        approval_timeout_ms: int = 120_000,
     ) -> ToolExecutionResult:
         spec = self.get_tool(tool_name)
         if spec is None:
@@ -1376,20 +1568,29 @@ class GeminiToolHub:
         # Fail-closed PermissionGateway check BEFORE dispatching protected/mutating tools.
         perm_req_id = (str(permission_request_id).strip() or None) if permission_request_id else None
         if not spec.is_read_only:
-            pre_gate = await self._enforce_permission_pre_gate(
+            pre_gate, approved_perm_id = await self._enforce_permission_pre_gate(
                 spec=spec,
                 action_params=action_params,
                 permission_request_id=perm_req_id,
                 rpc_server=server,
+                wait_for_approval=wait_for_approval,
+                approval_timeout_ms=approval_timeout_ms,
             )
             if pre_gate is not None:
                 return pre_gate
+            if approved_perm_id:
+                perm_req_id = approved_perm_id
 
+        effective_timeout_ms = (
+            (120_000 if spec.action == "computer.run_task" else 60_000)
+            if timeout_ms is None
+            else timeout_ms
+        )
         action_result = await self._action_bus.dispatch_action(
             spec.action,
             action_params,
             async_mode=async_mode,
-            timeout_ms=timeout_ms,
+            timeout_ms=effective_timeout_ms,
             request_id=req_id,
             trace=trace,
             permission_request_id=perm_req_id,
@@ -1409,43 +1610,118 @@ class GeminiToolHub:
         action_params: dict[str, Any],
         permission_request_id: str | None,
         rpc_server: Any | None,
-    ) -> ToolExecutionResult | None:
+        wait_for_approval: bool = False,
+        approval_timeout_ms: int = 120_000,
+    ) -> tuple[ToolExecutionResult | None, str | None]:
         # Never bypass PermissionGateway: without an approved grant id, request/evaluate first.
         if permission_request_id is None:
+            resource_label = str(
+                action_params.get("workflow_id")
+                or action_params.get("name")
+                or action_params.get("target")
+                or action_params.get("document_id")
+                or action_params.get("mission_id")
+                or spec.action
+            )
+            project_id_val = (
+                str(action_params["project_id"])
+                if isinstance(action_params.get("project_id"), str)
+                and action_params["project_id"].strip()
+                else None
+            )
+            reason_text = f"Ação '{spec.name}' solicitada no fluxo conversacional."
+
+            if wait_for_approval and callable(getattr(self._permissions, "request_approval", None)):
+                from workers.common.permission_client import PermissionBridgeDeniedError
+
+                try:
+                    decision = await self._permissions.request_approval(
+                        action=spec.action,
+                        resource=resource_label,
+                        reason=reason_text,
+                        risk_level=spec.risk_level,
+                        tool_name=spec.action,
+                        affected_resources=[spec.domain, spec.action],
+                        project_id=project_id_val,
+                        params=action_params,
+                        timeout_ms=approval_timeout_ms,
+                        rpc_server=rpc_server,
+                    )
+                except PermissionBridgeDeniedError as exc:
+                    return (
+                        ToolExecutionResult(
+                            status="DENIED",
+                            tool_name=spec.name,
+                            domain=spec.domain,
+                            action=spec.action,
+                            state="REJECTED",
+                            error_code="PERMISSION_BLOCKED_BY_POLICY",
+                            message=str(exc) or f"Ação '{spec.name}' bloqueada pela política de segurança.",
+                        ),
+                        None,
+                    )
+                except BaseException as exc:
+                    logger.warning("permission_gateway_pre_gate_wait_error tool=%s err=%s", spec.name, exc)
+                    return (
+                        ToolExecutionResult(
+                            status="ERROR",
+                            tool_name=spec.name,
+                            domain=spec.domain,
+                            action=spec.action,
+                            state="UNAVAILABLE",
+                            error_code="PERMISSION_GATEWAY_UNAVAILABLE",
+                            message="PermissionGateway indisponível: ação protegida bloqueada por segurança.",
+                        ),
+                        None,
+                    )
+
+                dec_value = str((decision or {}).get("decision") or "").strip().lower()
+                dec_req_id = str((decision or {}).get("request_id") or "").strip() or None
+                if dec_value == "approved" and dec_req_id:
+                    return None, dec_req_id
+                return (
+                    ToolExecutionResult(
+                        status="DENIED",
+                        tool_name=spec.name,
+                        domain=spec.domain,
+                        action=spec.action,
+                        state="REJECTED",
+                        permission_request_id=dec_req_id,
+                        error_code="PERMISSION_DENIED",
+                        message=str(
+                            (decision or {}).get("reason")
+                            or f"Ação '{spec.name}' recusada ou expirada no PermissionGateway."
+                        ),
+                        data={"permission_decision": decision},
+                    ),
+                    None,
+                )
+
             try:
                 created = await self._permissions.create_request(
                     action=spec.action,
-                    resource=str(
-                        action_params.get("workflow_id")
-                        or action_params.get("name")
-                        or action_params.get("target")
-                        or action_params.get("document_id")
-                        or action_params.get("mission_id")
-                        or spec.action
-                    ),
-                    reason=f"Ação '{spec.name}' solicitada no fluxo conversacional.",
+                    resource=resource_label,
+                    reason=reason_text,
                     risk_level=spec.risk_level,
                     tool_name=spec.action,
                     affected_resources=[spec.domain, spec.action],
-                    project_id=(
-                        str(action_params["project_id"])
-                        if isinstance(action_params.get("project_id"), str)
-                        and action_params["project_id"].strip()
-                        else None
-                    ),
+                    project_id=project_id_val,
                     params=action_params,
                     rpc_server=rpc_server,
                 )
             except BaseException as exc:
                 logger.warning("permission_gateway_pre_gate_error tool=%s err=%s", spec.name, exc)
-                return ToolExecutionResult(
-                    status="ERROR",
-                    tool_name=spec.name,
-                    domain=spec.domain,
-                    action=spec.action,
-                    state="UNAVAILABLE",
-                    error_code="PERMISSION_GATEWAY_UNAVAILABLE",
-                    message="PermissionGateway indisponível: ação protegida bloqueada por segurança.",
+                return (
+                    ToolExecutionResult(
+                        status="ERROR",
+                        tool_name=spec.name,
+                        domain=spec.domain,
+                        action=spec.action,
+                        state="UNAVAILABLE",
+                        error_code="PERMISSION_GATEWAY_UNAVAILABLE",
+                        message="PermissionGateway indisponível: ação protegida bloqueada por segurança.",
+                    ),
+                    None,
                 )
 
             if not isinstance(created, dict) or not created.get("request_id"):
@@ -1455,49 +1731,59 @@ class GeminiToolHub:
                     if isinstance(created, dict)
                     else "PermissionGateway indisponível."
                 )
-                return ToolExecutionResult(
-                    status="ERROR",
-                    tool_name=spec.name,
-                    domain=spec.domain,
-                    action=spec.action,
-                    state="UNAVAILABLE",
-                    error_code="PERMISSION_GATEWAY_UNAVAILABLE",
-                    message=err_msg,
+                return (
+                    ToolExecutionResult(
+                        status="ERROR",
+                        tool_name=spec.name,
+                        domain=spec.domain,
+                        action=spec.action,
+                        state="UNAVAILABLE",
+                        error_code="PERMISSION_GATEWAY_UNAVAILABLE",
+                        message=err_msg,
+                    ),
+                    None,
                 )
 
             req_status = str(created.get("status") or "").upper()
             req_perm_id = str(created.get("request_id"))
             if req_status in {"BLOCKED_BY_POLICY", "DENIED", "EXPIRED"}:
-                return ToolExecutionResult(
-                    status="DENIED",
-                    tool_name=spec.name,
-                    domain=spec.domain,
-                    action=spec.action,
-                    state="REJECTED",
-                    permission_request_id=req_perm_id,
-                    error_code="PERMISSION_BLOCKED_BY_POLICY",
-                    message=str(
-                        created.get("policy_reason")
-                        or f"Ação '{spec.name}' bloqueada pela política de segurança."
+                return (
+                    ToolExecutionResult(
+                        status="DENIED",
+                        tool_name=spec.name,
+                        domain=spec.domain,
+                        action=spec.action,
+                        state="REJECTED",
+                        permission_request_id=req_perm_id,
+                        error_code="PERMISSION_BLOCKED_BY_POLICY",
+                        message=str(
+                            created.get("policy_reason")
+                            or f"Ação '{spec.name}' bloqueada pela política de segurança."
+                        ),
                     ),
+                    None,
                 )
 
             # Unless already APPROVED explicitly by user/operator, always require human approval.
             if req_status != "APPROVED":
-                return ToolExecutionResult(
-                    status="WAITING_APPROVAL",
-                    tool_name=spec.name,
-                    domain=spec.domain,
-                    action=spec.action,
-                    state="WAITING_APPROVAL",
-                    permission_request_id=req_perm_id,
-                    message=str(
-                        created.get("policy_reason")
-                        or f"Ação '{spec.name}' requer aprovação explícita antes da execução."
+                return (
+                    ToolExecutionResult(
+                        status="WAITING_APPROVAL",
+                        tool_name=spec.name,
+                        domain=spec.domain,
+                        action=spec.action,
+                        state="WAITING_APPROVAL",
+                        permission_request_id=req_perm_id,
+                        message=str(
+                            created.get("policy_reason")
+                            or f"Ação '{spec.name}' requer aprovação explícita antes da execução."
+                        ),
+                        data={"permission_request": created},
                     ),
-                    data={"permission_request": created},
+                    None,
                 )
-        return None
+            return None, req_perm_id
+        return None, permission_request_id
 
     def translate_action_result(
         self,

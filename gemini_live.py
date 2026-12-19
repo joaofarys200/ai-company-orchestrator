@@ -217,15 +217,33 @@ class GeminiLiveService:
         self._device_name = "Microfone Padrão"
         self.capture_backend = "sounddevice"
 
-        # Barge-in & echo mitigation parameters
+        # Barge-in, echo mitigation & idle ambient noise gate parameters
         self.vad_sensitivity = self._env_int("VOICE_VAD_SENSITIVITY", 2, 0, 3)
         self.vad = webrtcvad.Vad(self.vad_sensitivity) if webrtcvad is not None else None
         self.enable_interruption = self._env_bool("VOICE_INTERRUPTION", True)
         self.echo_suppression = self._env_bool("VOICE_ECHO_SUPPRESSION", True)
-        self.echo_cooldown_ms = self._env_int("VOICE_ECHO_COOLDOWN_MS", 350, 0, 3000)
+        self.echo_cooldown_ms = self._env_int("VOICE_ECHO_COOLDOWN_MS", 450, 0, 3000)
         self.interrupt_min_speech_ms = self._env_int("VOICE_INTERRUPT_MIN_SPEECH_MS", 360, 0, 5000)
         self.interrupt_cooldown_ms = self._env_int("VOICE_INTERRUPT_COOLDOWN_MS", 900, 0, 10000)
         self.interrupt_rms_threshold = self._env_float("VOICE_INTERRUPT_RMS_THRESHOLD", 900.0, 0.0, 32768.0)
+
+        noise_gate_env = os.getenv("VOICE_NOISE_GATE_ENABLED")
+        self._noise_gate_env_override: bool | None = (
+            None
+            if noise_gate_env is None or noise_gate_env.strip() == ""
+            else self._env_bool("VOICE_NOISE_GATE_ENABLED", True)
+        )
+        self.noise_gate_enabled = (
+            self._noise_gate_env_override
+            if self._noise_gate_env_override is not None
+            else (self.mode == "hands_free")
+        )
+        self.noise_gate_rms_threshold = self._env_float(
+            "VOICE_NOISE_GATE_RMS_THRESHOLD", 220.0, 0.0, 32768.0
+        )
+        self.speech_hangover_ms = self._env_float(
+            "VOICE_SPEECH_HANGOVER_MS", 450.0, 0.0, 5000.0
+        )
         self.vad_backend_label = (
             "webrtcvad+gemini_server_vad" if self.vad is not None else "energy_zcr+gemini_server_vad"
         )
@@ -233,6 +251,8 @@ class GeminiLiveService:
         self.interrupt_speech_ms = 0.0
         self.interrupt_last_at = 0.0
         self._preroll_frames = deque(maxlen=max(4, int(240 / max(10, self.interval_size))))
+        self._idle_preroll_frames = deque(maxlen=max(3, int(160 / max(10, self.interval_size))))
+        self._idle_hangover_remaining_ms = 0.0
 
         # Speaker output ring buffer & edge-triggered playback state
         self.speaker_buffer = bytearray()
@@ -525,16 +545,18 @@ class GeminiLiveService:
         if drained_now:
             self._schedule_sync_playback_state()
 
-    def _classify_mic_speech(self, audio_frame: np.ndarray, raw_bytes: bytes) -> tuple[bool, float]:
-        rms = _compute_rms(audio_frame)
+    def _detect_vad_speech(self, audio_frame: np.ndarray, raw_bytes: bytes) -> bool:
         try:
             if self.vad is not None and len(raw_bytes) in (320, 640, 960):
-                vad_hit = bool(self.vad.is_speech(raw_bytes, self.input_sample_rate))
-            else:
-                zcr = _compute_zcr(audio_frame)
-                vad_hit = 0.02 <= zcr <= 0.45
+                return bool(self.vad.is_speech(raw_bytes, self.input_sample_rate))
+            zcr = _compute_zcr(audio_frame)
+            return 0.02 <= zcr <= 0.45
         except Exception:
-            vad_hit = True
+            return True
+
+    def _classify_mic_speech(self, audio_frame: np.ndarray, raw_bytes: bytes) -> tuple[bool, float]:
+        rms = _compute_rms(audio_frame)
+        vad_hit = self._detect_vad_speech(audio_frame, raw_bytes)
         return (vad_hit and rms >= self.interrupt_rms_threshold), rms
 
     def mic_callback(self, indata: Any, frames: int, _time_info: Any, _status: Any) -> None:
@@ -548,7 +570,9 @@ class GeminiLiveService:
             audio_frame = indata
         raw_bytes = audio_frame.tobytes()
 
-        is_speech, rms = self._classify_mic_speech(audio_frame, raw_bytes)
+        rms = _compute_rms(audio_frame)
+        vad_hit = self._detect_vad_speech(audio_frame, raw_bytes)
+        is_speech = vad_hit and rms >= self.interrupt_rms_threshold
         frame_ms = (frames / self.input_sample_rate) * 1000.0 if self.input_sample_rate else float(self.interval_size)
         if is_speech:
             self.interrupt_speech_ms += frame_ms
@@ -565,6 +589,8 @@ class GeminiLiveService:
 
         frames_to_send: list[bytes] = []
         if in_echo_window:
+            self._idle_preroll_frames.clear()
+            self._idle_hangover_remaining_ms = 0.0
             self._preroll_frames.append(raw_bytes)
             interruption_ready = (
                 self.enable_interruption
@@ -580,6 +606,7 @@ class GeminiLiveService:
                 self.interrupt_speech_ms = 0.0
                 self.stop_speaking(emit=False, suppress_turn_audio=self._turn_in_progress)
                 self._schedule_barge_in_state()
+                self._idle_hangover_remaining_ms = self.speech_hangover_ms
                 frames_to_send.extend(self._preroll_frames)
                 self._preroll_frames.clear()
             elif not self.echo_suppression:
@@ -589,7 +616,25 @@ class GeminiLiveService:
             # suppress echoed tail frames to avoid Gemini server VAD self-interruption.
         else:
             self._preroll_frames.clear()
-            frames_to_send.append(raw_bytes)
+            if not self.noise_gate_enabled:
+                self._idle_preroll_frames.clear()
+                self._idle_hangover_remaining_ms = 0.0
+                frames_to_send.append(raw_bytes)
+            else:
+                is_idle_speech = vad_hit and rms >= self.noise_gate_rms_threshold
+                if is_idle_speech:
+                    if self._idle_hangover_remaining_ms <= 0.0 and self._idle_preroll_frames:
+                        frames_to_send.extend(self._idle_preroll_frames)
+                        self._idle_preroll_frames.clear()
+                    self._idle_hangover_remaining_ms = self.speech_hangover_ms
+                    frames_to_send.append(raw_bytes)
+                elif self._idle_hangover_remaining_ms > 0.0:
+                    frames_to_send.append(raw_bytes)
+                    self._idle_hangover_remaining_ms = max(
+                        0.0, self._idle_hangover_remaining_ms - frame_ms
+                    )
+                else:
+                    self._idle_preroll_frames.append(raw_bytes)
 
         for pcm_chunk in frames_to_send:
             base64_audio = base64.b64encode(pcm_chunk).decode("ascii")
@@ -841,7 +886,11 @@ class GeminiLiveService:
                 if self.is_voice_control_tool(name):
                     result_str = await self.execute_voice_control_tool(name, args)
                 elif self.tool_hub.get_tool(name) is not None:
-                    hub_res = await self.tool_hub.execute_tool(name, args or {})
+                    hub_res = await self.tool_hub.execute_tool(
+                        name,
+                        args or {},
+                        wait_for_approval=True,
+                    )
                     result_str = json.dumps(hub_res.to_dict(), ensure_ascii=False)
                 else:
                     import agents
@@ -1504,11 +1553,18 @@ class GeminiLiveService:
 
         visual_prompt = (
             "## CONTEXTO VISUAL, COMPUTER AGENT E ORQUESTRAÇÃO\n"
+            "O Agente de Computador (vista 'Ecrã') é uma capacidade nativa do próprio JARVIS OS — NUNCA uses `system_open_local_app` "
+            "para tentar 'abrir o agente do computador'; usa `computer_perceive` para observar o ecrã, `computer_run_task(goal=...)` "
+            "para objetivos multi-passo no ecrã (ex: 'muta o X no Discord', 'foca o Discord e silencia o canal', 'clica em Enviar no browser'), "
+            "e `computer_interact` apenas para uma ação atómica isolada quando já conheces o alvo exato.\n"
+            "`computer_run_task(goal=...)` observa o ecrã, planeia passo a passo com o Computer Agent e pede aprovação humana explícita no PermissionGateway "
+            "em cada passo mutável antes de tocar no ecrã, devolvendo os passos executados e o estado real.\n"
             "`list_active_windows` devolve apenas títulos de janelas reportados pelo SO. "
-            "`computer_perceive` observa em tempo real o ambiente (browser DOM, Windows UIA ou captura desktop quando disponível) "
+            "`computer_perceive` observa em tempo real o ambiente (browser DOM, Windows UIA com alvos numerados `[1..N]` ou captura desktop) "
             "separando estado observado, inferência com grau de incerteza e expectativas do plano. "
-            "Qualquer interação (`computer_interact`) ou execução multi-módulo (`orchestration_execute`) "
-            "exige autorização real do PermissionGateway e verificação pós-ação. "
+            "Qualquer interação (`computer_interact`), abertura de aplicação real (`system_open_local_app`, ex: Excel, Discord, Notepad) "
+            "ou execução multi-módulo (`orchestration_execute`) abre um pedido de autorização na interface (PermissionGateway) e aguarda aprovação humana "
+            "antes de executar e verificar a pós-ação. "
             "Se a captura ou superfície estiver indisponível (`UNAVAILABLE`), reporta essa limitação explicitamente sem inventar estado visual."
         )
 
@@ -1853,6 +1909,8 @@ class GeminiLiveService:
             self.stop()
             return self.get_status_payload(status="offline")
         self.mode = normalize_live_mode(raw)
+        if self._noise_gate_env_override is None:
+            self.noise_gate_enabled = self.mode == "hands_free"
         if emit:
             return self._emit_state(self.status if self.is_running else "offline", force=True)
         return self.get_status_payload()
@@ -1939,6 +1997,8 @@ class GeminiLiveService:
                     self.stop()
                     return False
                 self.mode = normalize_live_mode(mode)
+                if self._noise_gate_env_override is None:
+                    self.noise_gate_enabled = self.mode == "hands_free"
             if language is not None:
                 self.language = normalize_live_language(language)
 
@@ -1961,6 +2021,10 @@ class GeminiLiveService:
             self._user_transcript_parts.clear()
             self._assistant_transcript_parts.clear()
             self._fallback_text_parts.clear()
+            self._preroll_frames.clear()
+            self._idle_preroll_frames.clear()
+            self._idle_hangover_remaining_ms = 0.0
+            self.interrupt_speech_ms = 0.0
             self.is_running = True
             self.speaker_buffer.clear()
             self._playback_active = False
@@ -2043,6 +2107,10 @@ class GeminiLiveService:
         self.send_queue = None
         self._setup_complete = False
         self._turn_in_progress = False
+        self._preroll_frames.clear()
+        self._idle_preroll_frames.clear()
+        self._idle_hangover_remaining_ms = 0.0
+        self.interrupt_speech_ms = 0.0
         self._close_audio_streams()
         self.ws = None
         self.loop = None
