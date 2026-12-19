@@ -30,6 +30,9 @@ from services.computer_agent.agent import (
     COMPUTER_NEXT_ACTION_SCHEMA,
     ComputerActionExecutionResult,
     ComputerAgent,
+    detect_screen_prompt_injection,
+    sanitize_untrusted_screen_text,
+    validate_planned_action_against_goal,
 )
 
 __all__ = [
@@ -52,8 +55,11 @@ __all__ = [
     "classify_computer_action_risk",
     "compute_frame_hashes",
     "detect_dangerous_computer_input",
+    "detect_screen_prompt_injection",
     "encode_bounded_preview_data_url",
     "extract_uia_query_terms",
     "render_set_of_mark_image",
+    "sanitize_untrusted_screen_text",
     "validate_cdp_loopback_url",
+    "validate_planned_action_against_goal",
 ]

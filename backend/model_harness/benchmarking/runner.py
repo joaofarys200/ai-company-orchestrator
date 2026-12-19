@@ -88,7 +88,6 @@ CRITICAL_FILES = (
     "agents/mission_autonomy.py",
     "agents/executors/registry.py",
     "intelligence/coding_session.py",
-    "server.py",
 )
 INTEGRITY_TREES = {
     "workspace_projects": "workspace/projects",

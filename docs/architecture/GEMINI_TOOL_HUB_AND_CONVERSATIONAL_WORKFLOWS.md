@@ -35,7 +35,9 @@ Only verified, implemented domain operations are exposed:
 - **Study Engine:** `study_list_documents`, `study_get_document_status`, `study_get_learning_progress` (`READ_ONLY`); `study_explain_topic`, `study_generate_flashcards`, `study_generate_cornell_notes`, `study_handle_directive` -> `study.execute` (`LOW_RISK_MUTATION`)
 - **Workflows:** `workflows_list`, `workflows_get`, `workflow_run_status`, `workflow_approvals_pending` -> `workflow.query` (`READ_ONLY`); `workflow_create` -> `workflow.create` (`LOW_RISK_MUTATION`); `workflow_execute`, `workflow_cancel` -> `workflow.execute` / `action.cancel` (`HIGH_RISK_MUTATION` for execution)
 
-No placeholder Computer Agent, UI mouse/keyboard automation, or unimplemented browser automation tools exist in `GeminiToolHub`.
+- **Computer Agent & Multi-Module Orchestration (Phase 6):** `computer_perceive` -> `computer.perceive` (`READ_ONLY`); `computer_interact` / `computer_run_task` -> `computer.interact` / `computer.run_task` (`HIGH_RISK_MUTATION`, HITL required via Rust `PermissionGateway` + anti-prompt-injection guards); `orchestration_plan`, `orchestration_execute`, `orchestration_query` -> `orchestration.*`.
+
+No unverified placeholder tools exist in `GeminiToolHub`; every exposed capability routes deterministically through the Rust `ActionBus` and `PermissionGateway`.
 
 ## Conversational Workflows & Fail-Closed Security Guarantees
 
