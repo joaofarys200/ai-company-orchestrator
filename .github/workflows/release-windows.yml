@@ -70,12 +70,15 @@ jobs:
         run: python scripts/prepare_python_runtime.py
 
       - name: Import optional Authenticode certificate
-        if: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 != '' && secrets.WINDOWS_SIGN_CERT_PASSWORD != '' }}
         shell: pwsh
         env:
           WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
           WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
         run: |
+          if (-not $env:WINDOWS_SIGN_CERT_BASE64 -or -not $env:WINDOWS_SIGN_CERT_PASSWORD) {
+            Write-Host "Authenticode signing secrets not configured; proceeding with unsigned Windows build."
+            exit 0
+          }
           $certPath = Join-Path $env:RUNNER_TEMP "jarvis-codesign.pfx"
           [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_SIGN_CERT_BASE64))
           $securePwd = ConvertTo-SecureString -String $env:WINDOWS_SIGN_CERT_PASSWORD -Force -AsPlainText
