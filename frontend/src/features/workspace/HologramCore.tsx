@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAppSession } from '../../context/AppSessionContext';
 import { motion } from 'framer-motion';
 import { MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Monitor, Shield, Workflow, Square } from 'lucide-react';
 import { getVoiceVisualMeta, shouldTriggerOrbVoiceShortcut } from './voiceUi';
 import { useOllamaOnboarding } from '../ollama';
+import { isTauriRuntime } from '../../transport/JarvisTransport';
 
 interface HologramCoreProps {
   docked?: boolean;
@@ -93,8 +94,20 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
     return () => clearInterval(timer);
   }, []);
 
+  const lastVoiceShortcutAtRef = useRef(0);
+
   useEffect(() => {
     if (docked || embedded) return;
+    const triggerOrbVoice = () => {
+      const now = Date.now();
+      if (now - lastVoiceShortcutAtRef.current < 300) {
+        return;
+      }
+      lastVoiceShortcutAtRef.current = now;
+      const shouldActivate = voiceStatus === 'offline' || voiceStatus === 'error';
+      const activeMode = voiceMode === 'single' ? 'single' : 'hands_free';
+      toggleVoice(shouldActivate, { mode: activeMode });
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (
@@ -113,12 +126,40 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
         return;
       }
       event.preventDefault();
-      const shouldActivate = voiceStatus === 'offline' || voiceStatus === 'error';
-      const activeMode = voiceMode === 'single' ? 'single' : 'hands_free';
-      toggleVoice(shouldActivate, { mode: activeMode });
+      triggerOrbVoice();
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+
+    let disposed = false;
+    let unlistenGlobal: (() => void) | null = null;
+    if (isTauriRuntime()) {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) =>
+          listen<{ action?: string }>('jarvis:global_shortcut', (ev) => {
+            if (ev.payload?.action === 'quick_invoke') {
+              triggerOrbVoice();
+            }
+          })
+        )
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlistenGlobal = unlisten;
+          }
+        })
+        .catch(() => {
+          // Non-fatal in stubbed/browser environments
+        });
+    }
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('keydown', handleKeyDown);
+      if (unlistenGlobal) {
+        unlistenGlobal();
+      }
+    };
   }, [docked, embedded, toggleVoice, voiceMode, voiceStatus]);
 
   const voiceMeta = getVoiceVisualMeta(voiceStatus, voiceError);

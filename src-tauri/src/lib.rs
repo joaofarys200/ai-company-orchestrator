@@ -17,13 +17,96 @@ use tokio::sync::Mutex;
 
 pub const SHELL_NAME: &str = "tauri";
 pub const APP_DISPLAY_NAME: &str = "JARVIS OS";
+pub const JARVIS_GLOBAL_SHORTCUT_EVENT: &str = "jarvis:global_shortcut";
+
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[cfg(desktop)]
+fn setup_desktop_tray_and_shortcuts(app: &mut tauri::App) {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+    if let (Ok(open_item), Ok(quit_item)) = (
+        MenuItem::with_id(app, "tray_open", "Abrir JARVIS OS", true, None::<&str>),
+        MenuItem::with_id(app, "tray_quit", "Sair", true, None::<&str>),
+    ) {
+        if let Ok(menu) = Menu::with_items(app, &[&open_item, &quit_item]) {
+            let mut tray_builder = TrayIconBuilder::with_id("jarvis-tray")
+                .menu(&menu)
+                .tooltip(APP_DISPLAY_NAME)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                    "tray_open" => focus_main_window(app_handle),
+                    "tray_quit" => app_handle.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        focus_main_window(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            if let Err(err) = tray_builder.build(app) {
+                eprintln!("[jarvis-tauri] System tray init skipped: {err}");
+            }
+        }
+    }
+
+    let quick_invoke = Shortcut::new(Some(Modifiers::ALT), Code::Space);
+    if let Err(err) = app.handle().plugin(
+        tauri_plugin_global_shortcut::Builder::new()
+            .with_handler(move |app_handle, shortcut, event| {
+                if shortcut == &quick_invoke && event.state() == ShortcutState::Pressed {
+                    focus_main_window(app_handle);
+                    let _ = app_handle.emit(
+                        JARVIS_GLOBAL_SHORTCUT_EVENT,
+                        serde_json::json!({
+                            "action": "quick_invoke",
+                            "shortcut": "Alt+Space",
+                        }),
+                    );
+                }
+            })
+            .build(),
+    ) {
+        eprintln!("[jarvis-tauri] Global shortcut plugin init skipped: {err}");
+    } else if let Err(err) = app.global_shortcut().register(quick_invoke) {
+        eprintln!("[jarvis-tauri] Global shortcut Alt+Space unavailable (continuing): {err}");
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let headless_worker_verify = std::env::var_os("JARVIS_EXIT_AFTER_WORKER_VERIFY").is_some();
+    let mut builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    if !headless_worker_verify {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            focus_main_window(app);
+        }));
+    }
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(desktop)]
+            if !headless_worker_verify {
+                setup_desktop_tray_and_shortcuts(app);
+            }
             let tauri_resource_dir = app.path().resource_dir().ok();
             let tauri_local_data_dir = app.path().app_local_data_dir().ok();
             let app_paths = permissions::path_jail::resolve_app_paths(
