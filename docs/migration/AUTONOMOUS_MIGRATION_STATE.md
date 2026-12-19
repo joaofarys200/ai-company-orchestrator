@@ -1,6 +1,6 @@
 # JARVIS OS — Estado de Migração Autónoma & Roadmap Consolidado
 
-- **Última Atualização (UTC):** `2026-12-14`
+- **Última Atualização (UTC):** `2026-12-19`
 - **Repositório:** `joaofarys200/ai-company-orchestrator`
 - **Branch Canónica (`origin/main`):** `main` (`1dffd8568d3ac0a6315aaff9b52609e1afef5998`, Run #46 concluído com `success`)
 - **Branch de Evolução Ativa Local:** `feat/apple-ui-evolution` (baseada em `main`, contendo evolução Apple UI, visão multimodal `qwen3.5:9b`, Computer Agent governado por voz/chat, busca UIA direcionada, CDP loopback, ruído/eco Gemini Live, telemetria SRE real e eliminação da dualidade residual de permissões Python)
@@ -37,8 +37,8 @@ Documentos históricos de fase mantidos como referência complementar em [GEMINI
 
 - **Runtime Bundle (`src-tauri/py-runtime/manifest.json`):**
   - `bundle_filename`: `runtime-bundle.zip`
-  - `bundle_sha256`: `f231b47e99a10ca7bcfd2497b414be50a17b3b5da84b5889161ec4a5d87b4979`
-  - `bundle_size_bytes`: `189504313` (`playwright` e `pytest` excluídos de `ALLOWED_SITE_PACKAGE_PREFIXES`; `CdpBrowserBackend` suporta fallback leve loopback-only quando um browser local expõe CDP, e `ComputerAgent` falha fechado com `BROWSER_BACKEND_UNAVAILABLE` + fallback `["windows_uia", "desktop_win32"]` quando ambos estão ausentes)
+  - `bundle_sha256`: `7f62568cd7250ae3c5de02516010e3d19bc8c3e9860ca7d29b5f9a58ecd1abbb`
+  - `bundle_size_bytes`: `189506789` (`playwright` e `pytest` excluídos de `ALLOWED_SITE_PACKAGE_PREFIXES`; `CdpBrowserBackend` suporta fallback leve loopback-only quando um browser local expõe CDP, e `ComputerAgent` falha fechado com `BROWSER_BACKEND_UNAVAILABLE` + fallback `["windows_uia", "desktop_win32"]` quando ambos estão ausentes)
   - `python_version`: `3.14.7`
   - `app_files_count`: `805` | `python_files_count`: `3529` | `site_packages_count`: `127`
   - `app_root_modules`: `["THIRD_PARTY_LICENSES.md", "database.py", "gemini_live.py", "sandbox.py", "websocket_schema.py", "workspace_policy.py"]`
