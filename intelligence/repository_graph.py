@@ -402,23 +402,6 @@ class RepositoryGraph:
                     client_library="fetch",
                 ))
 
-        # 4. Chamadas de API do Frontend
-        fetch_pattern = re.compile(r"fetch\s*\(\s*['\"`](/api/[^'\"`]+)['\"`]\s*(?:,\s*\{[^}]*method\s*:\s*['\"]([A-Z]+)['\"])?")
-        axios_pattern = re.compile(r"axios\.(get|post|put|delete|patch)\s*\(\s*['\"`](/api/[^'\"`]+)['\"`]")
-
-        for idx, line in enumerate(lines, start=1):
-            f_match = fetch_pattern.search(line)
-            if f_match:
-                route = f_match.group(1)
-                method = (f_match.group(2) or "GET").upper()
-                self.api_calls.append(ApiClientCall(
-                    file_path=rel_path,
-                    line_number=idx,
-                    http_method=method,
-                    route_path=self._normalize_route(route),
-                    client_library="fetch",
-                ))
-
             a_match = axios_pattern.search(line)
             if a_match:
                 method = a_match.group(1).upper()

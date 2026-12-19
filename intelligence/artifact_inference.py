@@ -448,14 +448,15 @@ class ProjectIntakeArchitectureDetector:
         ]
 
         if meaningful_files:
-            return cls._detect_existing(existing_files)
+            return cls._detect_existing(existing_files, prompt=prompt)
         else:
             return cls._choose_default_architecture(prompt)
 
     @classmethod
-    def _detect_existing(cls, files: dict[str, str]) -> Tuple[ProjectArchitecture, ArchitectureDecision]:
+    def _detect_existing(cls, files: dict[str, str], prompt: str = "") -> Tuple[ProjectArchitecture, ArchitectureDecision]:
         file_set = set(f.replace("\\", "/").strip().lstrip("./") for f in files.keys())
         file_map = {f.lower(): f for f in file_set}
+        prompt_norm = normalize_text(prompt)
         evidence: list[str] = []
 
         # 1. Package.json analysis
@@ -699,8 +700,68 @@ class ProjectIntakeArchitectureDetector:
             )
             return arch, decision
 
-        # Check Vanilla Web
-        is_vanilla = "index.html" in file_set or any(f in file_set for f in ("styles.css", "style.css", "app.js", "main.js"))
+        # Check pure Node.js HTTP backend (without Express / frontend assets)
+        has_frontend_markup = any(
+            f.endswith((".html", ".css", ".scss", ".tsx", ".jsx", ".vue"))
+            for f in file_set
+        )
+        node_server_files = [
+            f for f in file_set
+            if f in ("src/server.ts", "src/server.js", "server.ts", "server.js")
+            or (
+                f.endswith((".js", ".ts"))
+                and any(
+                    tok in files.get(f, "").lower()
+                    for tok in ("http.createserver", "node:http", "require('http')", 'require("http")')
+                )
+            )
+        ]
+        if node_server_files and not has_frontend_markup:
+            evidence.append("Backend Node.js HTTP nativo identificado")
+            arch = ProjectArchitecture(
+                architecture_id="node_http",
+                stack="node_http",
+                framework="Node.js HTTP",
+                bundler="tsc" if has_tsconfig else "none",
+                runtime="node",
+                package_manager=package_manager,
+                frontend_entrypoints=[],
+                backend_entrypoints=node_server_files,
+                style_system="none",
+                source_root="src" if any(f.startswith("src/") for f in file_set) else ".",
+                app_root=".",
+                conventions={"typescript": has_tsconfig},
+                confidence=0.95,
+                evidence=evidence,
+                is_existing=True,
+            )
+            decision = ArchitectureDecision(
+                detected=True,
+                architecture="node_http",
+                confidence=0.95,
+                evidence=evidence,
+                source="existing_project",
+                framework="Node.js HTTP",
+                runtime="node",
+            )
+            return arch, decision
+
+        # Check Vanilla Web (require HTML/CSS or browser DOM / frontend prompt cues for standalone app.js/main.js)
+        has_html_or_css = "index.html" in file_set or any(f in file_set for f in ("styles.css", "style.css"))
+        has_browser_js = any(
+            f in file_set and (
+                any(
+                    tok in files.get(f, "").lower()
+                    for tok in ("document.", "window.", "localstorage", "addeventlistener", "queryselector")
+                )
+                or any(
+                    kw in prompt_norm
+                    for kw in ("html", "css", "web", "pagina", "site", "frontend", "browser", "interface", "ui", "landing", "dashboard")
+                )
+            )
+            for f in ("app.js", "main.js")
+        )
+        is_vanilla = has_html_or_css or has_browser_js
         if is_vanilla:
             fe = [f for f in ("index.html", "styles.css", "style.css", "app.js", "main.js") if f in file_set]
             evidence.append("Estrutura Vanilla Web identificada")
@@ -729,6 +790,38 @@ class ProjectIntakeArchitectureDetector:
                 source="existing_project",
                 framework="none",
                 runtime="browser",
+            )
+            return arch, decision
+
+        # Check standalone Node.js script (e.g. app.js/index.js without HTML/CSS/browser DOM)
+        js_ts_files = [f for f in file_set if f.endswith((".js", ".mjs", ".cjs", ".ts"))]
+        if js_ts_files and not has_frontend_markup and not py_files:
+            evidence.append("Script Node.js independente identificado")
+            arch = ProjectArchitecture(
+                architecture_id="node_script",
+                stack="node_script",
+                framework="Node.js",
+                bundler="tsc" if has_tsconfig else "none",
+                runtime="node",
+                package_manager=package_manager if "package.json" in file_set else "none",
+                frontend_entrypoints=[],
+                backend_entrypoints=[],
+                style_system="none",
+                source_root=".",
+                app_root=".",
+                conventions={"node_script": True},
+                confidence=0.90,
+                evidence=evidence,
+                is_existing=True,
+            )
+            decision = ArchitectureDecision(
+                detected=True,
+                architecture="node_script",
+                confidence=0.90,
+                evidence=evidence,
+                source="existing_project",
+                framework="Node.js",
+                runtime="node",
             )
             return arch, decision
 
@@ -772,8 +865,11 @@ class ProjectIntakeArchitectureDetector:
             bundler="unknown",
             runtime="unknown",
             package_manager="unknown",
-            frontend_entrypoints=[f for f in file_set if f.endswith((".html", ".js", ".ts"))][:2],
-            backend_entrypoints=[f for f in file_set if f.endswith(".py")][:1],
+            frontend_entrypoints=[f for f in file_set if f.endswith((".html", ".css", ".tsx", ".jsx", ".vue"))][:2],
+            backend_entrypoints=[
+                f for f in file_set
+                if f.endswith(".py") or os.path.basename(f).lower() in ("server.js", "server.ts", "api.js", "api.ts")
+            ][:1],
             style_system="unknown",
             source_root=".",
             app_root=".",
@@ -1522,6 +1618,25 @@ class ArtifactInferenceEngine:
                 relative_path=matched or ("src/server.ts" if "src" in arch.source_root else "server.js"),
                 component="backend",
                 description="Servidor Express Node.js",
+                default_content=self._generate_node_express_skeleton(project_name),
+            ))
+
+        elif arch.stack == "node_http":
+            cand_node = ["server.js", "server.ts", "src/server.js", "src/server.ts", "index.js"]
+            matched = self._match_existing(cand_node, existing_files)
+            arts.append(InferredArtifact(
+                artifact_id="backend-entrypoint",
+                responsibility="Node HTTP backend API entrypoint",
+                category="backend",
+                architecture="node_http",
+                source="existing_project" if matched else "inferred",
+                required=True,
+                existing=bool(matched),
+                candidate_paths=cand_node,
+                functional_contracts=["listen", "PORT"],
+                relative_path=matched or "server.js",
+                component="backend",
+                description="Servidor HTTP Node.js nativo",
                 default_content=self._generate_node_express_skeleton(project_name),
             ))
 

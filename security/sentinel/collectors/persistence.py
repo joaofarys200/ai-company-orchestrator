@@ -110,6 +110,7 @@ class PersistenceCollector(BaseCollector):
                 **hidden_subprocess_kwargs(
                     capture_output=True,
                     text=True,
+                    errors="replace",
                     timeout=10,
                     check=False,
                 ),

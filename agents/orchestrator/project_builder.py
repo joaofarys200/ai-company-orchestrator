@@ -44,9 +44,11 @@ from security.delivery_governance import (
     ProductDeliveryGate,
     RequirementStatus,
 )
-from security.permission_gateway.dependency_governance import get_dependency_governor
-from security.permission_gateway.gateway import get_permission_gateway_service
-from security.permission_gateway.models import PermissionRequestStatus
+from workers.common.permission_client import (
+    PermissionBridgeClient,
+    PermissionBridgeDeniedError,
+    PermissionBridgeUnavailableError,
+)
 from backend.model_harness import (
     ContextBuildRequest,
     ContextBuilder,
@@ -3800,6 +3802,15 @@ def start_static_preview(project_dir: str, serve_directory: str | None = None) -
         kwargs["start_new_session"] = True
     process = subprocess.Popen(command, **kwargs)
     _preview_processes.append(process)
+    deadline = time.monotonic() + 2.5
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return False, ""
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                break
+        except OSError:
+            time.sleep(0.04)
     return True, f"http://127.0.0.1:{port}/"
 
 
@@ -4294,6 +4305,7 @@ class OllamaPlanRequester:
             keep_alive=self.keep_alive,
             require_readiness=True,
             require_done=True,
+            allow_reduced_context_retry=False,
             output_character_limit=self.max_output_tokens * 12,
             event_callback=on_provider_event,
         )
@@ -7365,6 +7377,397 @@ def _planning_failure_result(
     )
 
 
+def _infer_project_dependencies(
+    objective: str,
+    proposed_tools: list[str],
+) -> tuple[list[str], list[str]]:
+    lower_obj = (objective or "").lower()
+    detected_tools = [str(t).strip() for t in (proposed_tools or []) if str(t).strip()]
+    inferred_criteria: list[str] = []
+
+    if re.search(r"\b(nmap|port scan|varredura de rede|network scan|portas abertas)\b", lower_obj):
+        if not any(t.lower() == "nmap" for t in detected_tools):
+            detected_tools.append("Nmap")
+        if not inferred_criteria:
+            inferred_criteria.extend(["discover active hosts", "discover open ports"])
+
+    if re.search(r"\b(ffmpeg|extrair audio|converter video|transcodific)\b", lower_obj):
+        if not any(t.lower() == "ffmpeg" for t in detected_tools):
+            detected_tools.append("FFmpeg")
+        if not inferred_criteria:
+            inferred_criteria.append("transcode media stream")
+
+    if re.search(r"\b(ocr|tesseract|reconhecer texto de imagem)\b", lower_obj):
+        if not any(t.lower() == "tesseract" for t in detected_tools):
+            detected_tools.append("Tesseract")
+        if not inferred_criteria:
+            inferred_criteria.append("extract text via OCR")
+
+    return detected_tools, inferred_criteria
+
+
+async def _authorize_project_dependencies(
+    *,
+    prompt: str,
+    plan: ProjectPlan,
+    recorder: Any,
+    project_id: str = "",
+    mission_id: str = "",
+    execution_id: str = "",
+    permission_request_id: str | None = None,
+) -> ProjectBuildResult | None:
+    """Enforces external dependency authorization via Rust PermissionGateway when active.
+
+    When `PermissionBridgeClient.is_available()` is True (production Tauri worker mode),
+    all policy checks, approval request creation, and grant verifications delegate strictly
+    to `PermissionBridgeClient` (fail-closed on Rust denial or unavailability, without
+    reading or mutating the isolated local Python gateway).
+    When `PermissionBridgeClient.is_available()` is False (standalone unit tests), uses
+    the strictly guarded local `DependencyGovernanceService` fallback.
+    """
+    eff_project_id = project_id or plan.project_name
+    proposed_deps = [str(d) for d in getattr(plan, "dependencies", [])]
+
+    if PermissionBridgeClient.is_available():
+        from security.permission_gateway.capability_checker import CapabilityChecker
+        from security.permission_gateway.dependency_governance import DependencyGovernanceService
+        from security.permission_gateway.models import CapabilityStatus, DependencyClassification
+
+        # Purely stateless classifier (never accesses `.gateway` or local Python store).
+        classifier = DependencyGovernanceService(gateway=None)
+        detected_tools, inferred_criteria = _infer_project_dependencies(prompt, proposed_deps)
+        if not detected_tools:
+            return None
+
+        supplied_req_id = str(permission_request_id or "").strip() or None
+
+        for tool in detected_tools:
+            dep = classifier.classify_dependency(
+                tool_name=tool,
+                required_for=prompt[:120],
+                acceptance_criteria=inferred_criteria,
+            )
+            cap_status, _cap_details = CapabilityChecker.check_capability(
+                dep.tool_name,
+                required_privileges=dep.required_privileges,
+            )
+
+            # 1. Authoritative Rust policy evaluation (fail-closed)
+            try:
+                rust_eval = await PermissionBridgeClient.evaluate_policy(
+                    tool_name=dep.tool_name,
+                    requested_operation=f"Execução de {dep.tool_name} para {dep.required_for}",
+                    risk_level=dep.risk_level,
+                )
+            except PermissionBridgeDeniedError as exc:
+                return ProjectBuildResult(
+                    project_name=plan.project_name,
+                    project_dir="",
+                    project_rel_dir="",
+                    files_created=[],
+                    commands_executed=[],
+                    commands_skipped=[],
+                    status="BLOCKED_BY_POLICY",
+                    error_category="PERMISSION_BLOCKED_BY_POLICY",
+                    suggested_fix=f"Dependência '{dep.tool_name}' bloqueada pelo PermissionGateway Rust: {exc}",
+                    completion_reason="PERMISSION_BLOCKED_BY_POLICY",
+                    permission_request_id=None,
+                )
+            except (PermissionBridgeUnavailableError, Exception) as exc:
+                return ProjectBuildResult(
+                    project_name=plan.project_name,
+                    project_dir="",
+                    project_rel_dir="",
+                    files_created=[],
+                    commands_executed=[],
+                    commands_skipped=[],
+                    status="PERMISSION_GATEWAY_UNAVAILABLE",
+                    error_category="PERMISSION_GATEWAY_UNAVAILABLE",
+                    suggested_fix=(
+                        f"PermissionGateway Rust indisponível (fail-closed) ao validar "
+                        f"dependência '{dep.tool_name}': {exc}"
+                    ),
+                    completion_reason="PERMISSION_GATEWAY_UNAVAILABLE",
+                    permission_request_id=None,
+                )
+
+            if (
+                bool(rust_eval.get("is_blocked_by_policy"))
+                or str(rust_eval.get("initial_status") or "").strip().upper() == "BLOCKED_BY_POLICY"
+            ):
+                reason = str(
+                    rust_eval.get("reason") or "Operação bloqueada pela política de segurança Rust."
+                )
+                return ProjectBuildResult(
+                    project_name=plan.project_name,
+                    project_dir="",
+                    project_rel_dir="",
+                    files_created=[],
+                    commands_executed=[],
+                    commands_skipped=[],
+                    status="BLOCKED_BY_POLICY",
+                    error_category="PERMISSION_BLOCKED_BY_POLICY",
+                    suggested_fix=f"Dependência '{dep.tool_name}' bloqueada pelo PermissionGateway Rust: {reason}",
+                    completion_reason="PERMISSION_BLOCKED_BY_POLICY",
+                    permission_request_id=None,
+                )
+
+            missing_required_without_fallback = (
+                cap_status != CapabilityStatus.AVAILABLE
+                and dep.classification == DependencyClassification.REQUIRED.value
+                and not dep.fallback_satisfies_acceptance_criteria
+            )
+            rust_requires_approval = (
+                dep.classification == DependencyClassification.REQUIRED.value
+                and (
+                    bool(rust_eval.get("requires_human_approval"))
+                    or bool(rust_eval.get("requires_explicit_grant"))
+                    or (
+                        bool(rust_eval.get("is_eligible_for_human_approval"))
+                        and not bool(rust_eval.get("is_auto_permitted"))
+                    )
+                )
+            )
+            if not (missing_required_without_fallback or rust_requires_approval):
+                continue
+
+            # 2. If caller supplied an existing permission_request_id, verify strictly in Rust (fail-closed)
+            if supplied_req_id:
+                try:
+                    status_rec = await PermissionBridgeClient.get_status(supplied_req_id)
+                except PermissionBridgeDeniedError as exc:
+                    return ProjectBuildResult(
+                        project_name=plan.project_name,
+                        project_dir="",
+                        project_rel_dir="",
+                        files_created=[],
+                        commands_executed=[],
+                        commands_skipped=[],
+                        status="PERMISSION_DENIED",
+                        error_category="PERMISSION_DENIED",
+                        suggested_fix=(
+                            f"Autorização '{supplied_req_id}' rejeitada pelo PermissionGateway Rust: {exc}"
+                        ),
+                        completion_reason="PERMISSION_DENIED",
+                        permission_request_id=supplied_req_id,
+                    )
+                except (PermissionBridgeUnavailableError, Exception) as exc:
+                    return ProjectBuildResult(
+                        project_name=plan.project_name,
+                        project_dir="",
+                        project_rel_dir="",
+                        files_created=[],
+                        commands_executed=[],
+                        commands_skipped=[],
+                        status="PERMISSION_GATEWAY_UNAVAILABLE",
+                        error_category="PERMISSION_GATEWAY_UNAVAILABLE",
+                        suggested_fix=(
+                            f"PermissionGateway Rust indisponível (fail-closed) ao verificar "
+                            f"autorização '{supplied_req_id}': {exc}"
+                        ),
+                        completion_reason="PERMISSION_GATEWAY_UNAVAILABLE",
+                        permission_request_id=supplied_req_id,
+                    )
+
+                rec_status = str(status_rec.get("status") or "").strip().upper()
+                rec_consumed = bool(status_rec.get("consumed", False))
+                rec_proj = str(status_rec.get("project_id") or "").strip()
+                rec_mission = str(status_rec.get("mission_id") or "").strip()
+                rec_tool = str(status_rec.get("tool_name") or "").strip()
+
+                if rec_consumed or rec_status not in {"APPROVED", "EXECUTION_READY", "AVAILABLE"}:
+                    fail_status = "BLOCKED_BY_POLICY" if rec_status == "BLOCKED_BY_POLICY" else "PERMISSION_DENIED"
+                    return ProjectBuildResult(
+                        project_name=plan.project_name,
+                        project_dir="",
+                        project_rel_dir="",
+                        files_created=[],
+                        commands_executed=[],
+                        commands_skipped=[],
+                        status=fail_status,
+                        error_category=fail_status,
+                        suggested_fix=(
+                            f"Autorização '{supplied_req_id}' para '{dep.tool_name}' não está aprovada "
+                            f"no PermissionGateway Rust (estado={rec_status or 'UNKNOWN'}, consumed={rec_consumed})."
+                        ),
+                        completion_reason=fail_status,
+                        permission_request_id=supplied_req_id,
+                    )
+                if (
+                    (rec_proj and eff_project_id and rec_proj != eff_project_id)
+                    or (rec_mission and mission_id and rec_mission != mission_id)
+                    or (rec_tool and rec_tool.lower() != dep.tool_name.lower())
+                ):
+                    return ProjectBuildResult(
+                        project_name=plan.project_name,
+                        project_dir="",
+                        project_rel_dir="",
+                        files_created=[],
+                        commands_executed=[],
+                        commands_skipped=[],
+                        status="PERMISSION_DENIED",
+                        error_category="PERMISSION_SCOPE_MISMATCH",
+                        suggested_fix=(
+                            f"Autorização '{supplied_req_id}' não corresponde ao escopo/ferramenta "
+                            f"'{dep.tool_name}' do projeto '{eff_project_id}'."
+                        ),
+                        completion_reason="PERMISSION_SCOPE_MISMATCH",
+                        permission_request_id=supplied_req_id,
+                    )
+                continue
+
+            # 3. Create authoritative HITL permission request in Rust PermissionGateway
+            blocked_reason = (
+                f"A ferramenta obrigatória '{dep.tool_name}' não está instalada. "
+                f"A alternativa '{dep.fallback}' não cumpre todos os requisitos "
+                f"(critérios não satisfeitos: {inferred_criteria})."
+                if missing_required_without_fallback
+                else f"A dependência obrigatória '{dep.tool_name}' exige autorização humana no PermissionGateway Rust."
+            )
+            try:
+                rust_req = await PermissionBridgeClient.create_request(
+                    action=dep.tool_name,
+                    tool_name=dep.tool_name,
+                    resource=f"{eff_project_id}:{dep.tool_name}",
+                    reason=dep.reason or blocked_reason,
+                    risk_level=dep.risk_level,
+                    affected_resources=[eff_project_id or "local_system", f"dependency:{dep.tool_name}"],
+                    project_id=eff_project_id or None,
+                    mission_id=mission_id or None,
+                    params=None,
+                )
+            except PermissionBridgeDeniedError as exc:
+                return ProjectBuildResult(
+                    project_name=plan.project_name,
+                    project_dir="",
+                    project_rel_dir="",
+                    files_created=[],
+                    commands_executed=[],
+                    commands_skipped=[],
+                    status="BLOCKED_BY_POLICY",
+                    error_category="PERMISSION_BLOCKED_BY_POLICY",
+                    suggested_fix=f"Dependência '{dep.tool_name}' recusada pelo PermissionGateway Rust: {exc}",
+                    completion_reason="PERMISSION_BLOCKED_BY_POLICY",
+                    permission_request_id=None,
+                )
+            except (PermissionBridgeUnavailableError, Exception) as exc:
+                return ProjectBuildResult(
+                    project_name=plan.project_name,
+                    project_dir="",
+                    project_rel_dir="",
+                    files_created=[],
+                    commands_executed=[],
+                    commands_skipped=[],
+                    status="PERMISSION_GATEWAY_UNAVAILABLE",
+                    error_category="PERMISSION_GATEWAY_UNAVAILABLE",
+                    suggested_fix=(
+                        f"PermissionGateway Rust indisponível (fail-closed) ao criar pedido para "
+                        f"'{dep.tool_name}': {exc}"
+                    ),
+                    completion_reason="PERMISSION_GATEWAY_UNAVAILABLE",
+                    permission_request_id=None,
+                )
+
+            req_id = str(rust_req.get("request_id") or "").strip() or None
+            req_status = str(rust_req.get("status") or "").strip().upper()
+            if req_status == "BLOCKED_BY_POLICY":
+                return ProjectBuildResult(
+                    project_name=plan.project_name,
+                    project_dir="",
+                    project_rel_dir="",
+                    files_created=[],
+                    commands_executed=[],
+                    commands_skipped=[],
+                    status="BLOCKED_BY_POLICY",
+                    error_category="PERMISSION_BLOCKED_BY_POLICY",
+                    suggested_fix=(
+                        f"Dependência '{dep.tool_name}' bloqueada pelo PermissionGateway Rust: "
+                        f"{rust_req.get('policy_reason') or blocked_reason}"
+                    ),
+                    completion_reason="PERMISSION_BLOCKED_BY_POLICY",
+                    permission_request_id=req_id,
+                )
+            if req_status in {"DENIED", "EXPIRED", "CANCELLED"}:
+                return ProjectBuildResult(
+                    project_name=plan.project_name,
+                    project_dir="",
+                    project_rel_dir="",
+                    files_created=[],
+                    commands_executed=[],
+                    commands_skipped=[],
+                    status="PERMISSION_DENIED",
+                    error_category="PERMISSION_DENIED",
+                    suggested_fix=f"Pedido de dependência '{dep.tool_name}' recusado ({req_status}).",
+                    completion_reason="PERMISSION_DENIED",
+                    permission_request_id=req_id,
+                )
+            if req_status in {"APPROVED", "EXECUTION_READY"}:
+                continue
+            if req_status == "AVAILABLE" and not missing_required_without_fallback:
+                continue
+
+            recorder.event(
+                "permission_requested",
+                phase="PLANNING",
+                metadata={
+                    "request_id": req_id,
+                    "authoritative_owner": "rust_permission_gateway",
+                },
+            )
+            return ProjectBuildResult(
+                project_name=plan.project_name,
+                project_dir="",
+                project_rel_dir="",
+                files_created=[],
+                commands_executed=[],
+                commands_skipped=[],
+                status="AWAITING_HUMAN_APPROVAL",
+                suggested_fix=(
+                    f"É necessária autorização humana no ecrã para prosseguir com a dependência externa. "
+                    f"{blocked_reason}"
+                ),
+                completion_reason="AWAITING_HUMAN_APPROVAL",
+                permission_request_id=req_id,
+            )
+
+        return None
+
+    # Strictly guarded standalone unit-test fallback when Reverse-RPC is not active.
+    from security.permission_gateway.dependency_governance import get_dependency_governor
+    from security.permission_gateway.models import PermissionRequestStatus
+
+    governor = get_dependency_governor()
+    dep_report = governor.analyze_dependencies(
+        prompt,
+        proposed_tools=proposed_deps,
+        project_id=eff_project_id,
+        mission_id=mission_id,
+        execution_id=execution_id,
+    )
+    if (
+        not dep_report.can_execute_immediately
+        and dep_report.status == PermissionRequestStatus.AWAITING_HUMAN_APPROVAL.value
+    ):
+        req_id = dep_report.approval_requests[0] if dep_report.approval_requests else None
+        recorder.event("permission_requested", phase="PLANNING", metadata={"request_id": req_id})
+        return ProjectBuildResult(
+            project_name=plan.project_name,
+            project_dir="",
+            project_rel_dir="",
+            files_created=[],
+            commands_executed=[],
+            commands_skipped=[],
+            status="AWAITING_HUMAN_APPROVAL",
+            suggested_fix=(
+                f"É necessária autorização humana no ecrã para prosseguir com a dependência externa. "
+                f"{dep_report.blocked_reason or ''}"
+            ),
+            completion_reason="AWAITING_HUMAN_APPROVAL",
+            permission_request_id=req_id,
+        )
+    return None
+
+
 async def _build_project_impl(
     prompt: str,
     plan_requester: PlanRequester | None = None,
@@ -7377,6 +7780,7 @@ async def _build_project_impl(
     project_id: str = "",
     mission_id: str = "",
     execution_id: str = "",
+    permission_request_id: str | None = None,
 ) -> ProjectBuildResult:
     creation_intent = detect_project_creation_intent(prompt)
     if not creation_intent.is_creation_request:
@@ -7434,30 +7838,17 @@ async def _build_project_impl(
             pass
 
         # Human-in-the-Loop Permission Gateway & Dependency Governance: Check external dependencies
-        governor = get_dependency_governor()
-        proposed_deps = [str(d) for d in getattr(plan, "dependencies", [])]
-        dep_report = governor.analyze_dependencies(
-            prompt,
-            proposed_tools=proposed_deps,
-            project_id=project_id or plan.project_name,
+        dep_gate_result = await _authorize_project_dependencies(
+            prompt=prompt,
+            plan=plan,
+            recorder=recorder,
+            project_id=project_id,
             mission_id=mission_id,
             execution_id=execution_id,
+            permission_request_id=permission_request_id,
         )
-        if not dep_report.can_execute_immediately and dep_report.status == PermissionRequestStatus.AWAITING_HUMAN_APPROVAL.value:
-            req_id = dep_report.approval_requests[0] if dep_report.approval_requests else None
-            recorder.event("permission_requested", phase="PLANNING", metadata={"request_id": req_id})
-            return ProjectBuildResult(
-                project_name=plan.project_name,
-                project_dir="",
-                project_rel_dir="",
-                files_created=[],
-                commands_executed=[],
-                commands_skipped=[],
-                status="AWAITING_HUMAN_APPROVAL",
-                suggested_fix=f"É necessária autorização humana no ecrã para prosseguir com a dependência externa. {dep_report.blocked_reason or ''}",
-                completion_reason="AWAITING_HUMAN_APPROVAL",
-                permission_request_id=req_id,
-            )
+        if dep_gate_result is not None:
+            return dep_gate_result
     except ProjectBuilderPlanningError as exc:
         journal.record_planning_failure(exc)
         if exc.category in {"PLAN_SEMANTIC_INVALID", "PLAN_CORRECTION_FAILED"}:
@@ -7688,6 +8079,7 @@ async def build_project(
     mission_id: str = "",
     execution_id: str = "",
     finalize_flight_recorder: bool = True,
+    permission_request_id: str | None = None,
 ) -> ProjectBuildResult:
     """Run the existing builder with optional persistent observability."""
     enabled = _project_builder_setting("PROJECT_BUILDER_FLIGHT_RECORDER_ENABLED", "1").lower() not in {
@@ -7721,6 +8113,7 @@ async def build_project(
             project_id=project_id,
             mission_id=mission_id,
             execution_id=execution_id,
+            permission_request_id=permission_request_id,
         )
         recorder.event(
             "build_completed",

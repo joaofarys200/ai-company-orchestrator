@@ -54,9 +54,10 @@ class FirewallBlockExecutor(BaseActionExecutor):
         cmd = ["netsh.exe", "advfirewall", "firewall", "show", "rule", f"name={rule_name}"]
         res = subprocess.run(
             cmd,
-            **hidden_subprocess_kwargs(capture_output=True, text=True, timeout=5, shell=False),
+            **hidden_subprocess_kwargs(capture_output=True, text=True, errors="replace", timeout=5, shell=False),
         )
-        return res.returncode == 0 and "No rules match" not in res.stdout and "Nenhuma regra correspondente" not in res.stdout
+        stdout = res.stdout or ""
+        return res.returncode == 0 and "No rules match" not in stdout and "Nenhuma regra correspondente" not in stdout
 
     def capture_pre_state(self, action: SecurityResponseAction) -> Dict[str, Any]:
         try:
@@ -106,10 +107,10 @@ class FirewallBlockExecutor(BaseActionExecutor):
 
         res = subprocess.run(
             cmd,
-            **hidden_subprocess_kwargs(capture_output=True, text=True, timeout=5, shell=False),
+            **hidden_subprocess_kwargs(capture_output=True, text=True, errors="replace", timeout=5, shell=False),
         )
         if res.returncode != 0:
-            raise RuntimeError(f"Falha ao criar regra de firewall: {res.stderr.strip() or res.stdout.strip()}")
+            raise RuntimeError(f"Falha ao criar regra de firewall: {(res.stderr or '').strip() or (res.stdout or '').strip()}")
 
         return {
             "rule_name": rule_name,
@@ -118,7 +119,7 @@ class FirewallBlockExecutor(BaseActionExecutor):
             "direction": "out",
             "action": "block",
             "executed_at": time.time(),
-            "stdout": res.stdout.strip(),
+            "stdout": (res.stdout or "").strip(),
         }
 
     def verify(self, action: SecurityResponseAction) -> Tuple[bool, Dict[str, Any]]:
@@ -149,13 +150,13 @@ class FirewallBlockExecutor(BaseActionExecutor):
         cmd = ["netsh.exe", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}"]
         res = subprocess.run(
             cmd,
-            **hidden_subprocess_kwargs(capture_output=True, text=True, timeout=5, shell=False),
+            **hidden_subprocess_kwargs(capture_output=True, text=True, errors="replace", timeout=5, shell=False),
         )
 
         if res.returncode != 0:
             return False, {
                 "rollback_applied": False,
-                "error": f"Falha ao remover regra de firewall '{rule_name}': {res.stderr.strip()}",
+                "error": f"Falha ao remover regra de firewall '{rule_name}': {(res.stderr or '').strip()}",
             }
 
         return True, {

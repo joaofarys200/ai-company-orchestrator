@@ -18,7 +18,22 @@ from unittest.mock import AsyncMock
 
 from agents.mission_state import MissionStateStore
 from backend.services.chat_mission_bridge import ChatMissionBridge
+from security.permission_gateway import (
+    reset_dependency_governor,
+    reset_permission_gateway_service,
+)
 from security.permission_gateway.project_dependency_manager import ProjectDependencyManager
+
+
+@pytest.fixture(autouse=True)
+def _isolate_permission_gateway_store(tmp_path, monkeypatch):
+    """Ensure Phase 24 scenarios never collide with unexpired requests in shared .jarvis/permissions/."""
+    monkeypatch.setenv("JARVIS_PERMISSIONS_DIR", str(tmp_path / "permissions"))
+    reset_permission_gateway_service()
+    reset_dependency_governor()
+    yield
+    reset_permission_gateway_service()
+    reset_dependency_governor()
 
 
 def test_scenario_a_missing_dependency_approval_granted(tmp_path):

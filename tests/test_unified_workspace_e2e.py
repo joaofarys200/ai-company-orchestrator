@@ -146,7 +146,22 @@ def test_unified_split_workspace_e2e(dist_server):
                     }
                 )
             )
-            ws.send(json.dumps({"type": "notes_list", "notes": ["Arquitetura.md", "Gestao.md"]}))
+            obsidian_vault_payload = {
+                "type": "obsidian_vault_status",
+                "status": {
+                    "state": "connected",
+                    "configured": True,
+                    "source": "configured",
+                    "vault_name": "TestVault",
+                    "display_location": "C:/Vault/TestVault",
+                    "notes_count": 2,
+                    "error_code": None,
+                    "error_message": None,
+                },
+                "notes": ["Arquitetura.md", "Gestao.md"],
+            }
+            ws.send(json.dumps(obsidian_vault_payload))
+            ws.send(json.dumps({"type": "notes_list", "notes": ["Arquitetura.md", "Gestao.md"], "vault_state": "connected"}))
 
             def on_msg(raw):
                 try:
@@ -155,7 +170,9 @@ def test_unified_split_workspace_e2e(dist_server):
                     return
                 mtype = data.get("type")
                 req_id = data.get("request_id")
-                if mtype == "list_study_documents":
+                if mtype == "obsidian_get_vault_status":
+                    ws.send(json.dumps(obsidian_vault_payload))
+                elif mtype == "list_study_documents":
                     ws.send(json.dumps({"type": "study_documents_list", "documents": [pdf_doc, video_doc], "request_id": req_id}))
                 elif mtype == "get_vault_diagnostics":
                     ws.send(
@@ -248,7 +265,8 @@ def test_unified_split_workspace_e2e(dist_server):
 
         # 6. Switch to Code & Projects + Contextual Assistant sidebar
         page.locator('[data-testid="rail-domain-project"]').click()
-        assert page.locator("text=JARVIS OS").is_visible()
+        page.locator('[data-testid="projects-landing-view"]').wait_for(state="visible", timeout=5000)
+        assert page.get_by_text("Dina").first.is_visible()
         page.locator('[data-testid="toggle-context-assistant"]').click()
         page.locator('[data-testid="contextual-jarvis-panel"]').wait_for(state="visible", timeout=5000)
 
@@ -261,8 +279,8 @@ def test_unified_split_workspace_e2e(dist_server):
         page.locator('[data-testid="rail-domain-sentinel"]').click()
         page.locator("text=Postura: GOOD").first.wait_for(state="visible", timeout=5000)
 
-        # 9. Close back to Standby
-        page.locator('[data-testid="workspace-close-standby"]').click()
+        # 9. Close back to Standby via 1-click Sidebar Orb
+        page.locator('[data-testid="rail-return-orb"]').click()
         shell.wait_for(state="detached", timeout=5000)
         assert page_errors == []
 

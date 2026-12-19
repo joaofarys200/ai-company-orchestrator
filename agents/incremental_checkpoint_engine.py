@@ -125,6 +125,14 @@ class CheckpointDelta:
     adaptation_history_delta: list[dict[str, Any]]
     swarm_state: dict[str, Any]
     federation_state: dict[str, Any]
+    # Schema v2 checkpoint metadata preserved for exact checksum reconstruction
+    checkpoint_id: str = ""
+    checkpoint_checksum: str = ""
+    last_successful_checkpoint: str = ""
+    current_stage: str = ""
+    approval_requests: list[dict[str, Any]] = field(default_factory=list)
+    dependency_results: dict[str, Any] = field(default_factory=dict)
+    error_details: Optional[dict[str, Any]] = None
 
     def calculate_hash(self) -> str:
         """Computes content hash from canonical payload."""
@@ -195,6 +203,13 @@ class CheckpointDelta:
             adaptation_history_delta=list(data.get("adaptation_history_delta", [])),
             swarm_state=copy.deepcopy(data.get("swarm_state", {})),
             federation_state=copy.deepcopy(data.get("federation_state", {})),
+            checkpoint_id=str(data.get("checkpoint_id", "")),
+            checkpoint_checksum=str(data.get("checkpoint_checksum", "")),
+            last_successful_checkpoint=str(data.get("last_successful_checkpoint", "")),
+            current_stage=str(data.get("current_stage", "")),
+            approval_requests=copy.deepcopy(data.get("approval_requests", [])),
+            dependency_results=copy.deepcopy(data.get("dependency_results", {})),
+            error_details=copy.deepcopy(data.get("error_details")),
         )
 
 
@@ -284,6 +299,13 @@ class DeltaComputer:
             adaptation_history_delta=adapt_delta,
             swarm_state=dict(curr_cp.get("swarm_state", {})),
             federation_state=dict(curr_cp.get("federation_state", {})),
+            checkpoint_id=str(curr_cp.get("checkpoint_id", "")),
+            checkpoint_checksum=str(curr_cp.get("checksum", "")),
+            last_successful_checkpoint=str(curr_cp.get("last_successful_checkpoint", "")),
+            current_stage=str(curr_cp.get("current_stage", "")),
+            approval_requests=copy.deepcopy(curr_cp.get("approval_requests", [])),
+            dependency_results=copy.deepcopy(curr_cp.get("dependency_results", {})),
+            error_details=copy.deepcopy(curr_cp.get("error_details")),
         )
         delta.content_hash = delta.calculate_hash()
         delta.to_canonical_bytes()
@@ -300,7 +322,21 @@ class DeltaReconstructor:
 
         # Update metadata
         state["sequence"] = delta.sequence
-        state["checkpoint_id"] = f"cp_{delta.sequence:04d}_{delta.delta_id.split('_')[-1]}"
+        state["checkpoint_id"] = (
+            delta.checkpoint_id
+            if delta.checkpoint_id
+            else f"cp_{delta.sequence:04d}_{delta.delta_id.split('_')[-1]}"
+        )
+        if delta.checkpoint_checksum:
+            state["checksum"] = delta.checkpoint_checksum
+        else:
+            state.pop("checksum", None)
+        state["last_successful_checkpoint"] = delta.last_successful_checkpoint
+        if delta.current_stage:
+            state["current_stage"] = delta.current_stage
+        state["approval_requests"] = copy.deepcopy(delta.approval_requests)
+        state["dependency_results"] = copy.deepcopy(delta.dependency_results)
+        state["error_details"] = copy.deepcopy(delta.error_details)
         state["created_at"] = delta.created_at
         state["description"] = delta.description
         state["mission_status"] = delta.mission_status

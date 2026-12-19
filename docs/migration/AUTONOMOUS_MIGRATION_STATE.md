@@ -1,10 +1,10 @@
 # JARVIS OS — Estado de Migração Autónoma & Roadmap Consolidado
 
-- **Última Atualização (UTC):** `2026-12-04`
+- **Última Atualização (UTC):** `2026-12-14`
 - **Repositório:** `joaofarys200/ai-company-orchestrator`
-- **Branch Canónica:** `main` (branches históricos consolidados e removidos após integração)
-- **Baseline `main` Anterior:** `3ec75390e0d439c3b3548b438527394d3b9b6019`
-- **Estado Global:** **Fases 1–7 do Roadmap Gemini Live / ActionBus, Workflow Studio (incluindo reparação DAG e preflight `VAULT_READ_ONLY`), Trilhos Core e endurecimento final integrados em `main`.**
+- **Branch Canónica (`origin/main`):** `main` (`1dffd8568d3ac0a6315aaff9b52609e1afef5998`, Run #46 concluído com `success`)
+- **Branch de Evolução Ativa Local:** `feat/apple-ui-evolution` (baseada em `main`, contendo evolução Apple UI, visão multimodal `qwen3.5:9b`, Computer Agent governado por voz/chat, busca UIA direcionada, CDP loopback, ruído/eco Gemini Live, telemetria SRE real e eliminação da dualidade residual de permissões Python)
+- **Estado Global:** **Fases 1–7 do Roadmap Gemini Live / ActionBus, Workflow Studio, Trilhos Core e endurecimento final integrados em `main`; evoluções pós-migração em validação E2E completa na branch `feat/apple-ui-evolution`.**
 
 ---
 
@@ -37,10 +37,10 @@ Documentos históricos de fase mantidos como referência complementar em [GEMINI
 
 - **Runtime Bundle (`src-tauri/py-runtime/manifest.json`):**
   - `bundle_filename`: `runtime-bundle.zip`
-  - `bundle_sha256`: `1f27f9fdf19c4e3c7dcff40ca28eef5976ca03ef9e508f770296be5a1a04584d`
-  - `bundle_size_bytes`: `189452442` (`playwright` e `pytest` excluídos de `ALLOWED_SITE_PACKAGE_PREFIXES`; `PlaywrightDomBackend` / `ComputerAgent` falham fechados com `BROWSER_BACKEND_UNAVAILABLE` + fallback `["windows_uia", "desktop_win32"]`)
+  - `bundle_sha256`: `f231b47e99a10ca7bcfd2497b414be50a17b3b5da84b5889161ec4a5d87b4979`
+  - `bundle_size_bytes`: `189504313` (`playwright` e `pytest` excluídos de `ALLOWED_SITE_PACKAGE_PREFIXES`; `CdpBrowserBackend` suporta fallback leve loopback-only quando um browser local expõe CDP, e `ComputerAgent` falha fechado com `BROWSER_BACKEND_UNAVAILABLE` + fallback `["windows_uia", "desktop_win32"]` quando ambos estão ausentes)
   - `python_version`: `3.14.7`
-  - `app_files_count`: `804` | `python_files_count`: `3529` | `site_packages_count`: `127`
+  - `app_files_count`: `805` | `python_files_count`: `3529` | `site_packages_count`: `127`
   - `app_root_modules`: `["THIRD_PARTY_LICENSES.md", "database.py", "gemini_live.py", "sandbox.py", "websocket_schema.py", "workspace_policy.py"]`
 - **Workers Ativos em Produção (`WorkerPoolRole::production_roles()`):** Estritamente **4** roles (`ai`, `study`, `mission`, `voice`). O worker `knowledge` foi totalmente aposentado (17 rotas nativas em `src-tauri/src/knowledge/dispatch.rs` + 4 rotas `obsidian_rag_*` no worker `ai`), e o worker `voice` executa exclusivamente Gemini Live + diretivas `ActionBus` (sem `voice_service.py` nem duplicação `LectureWebSocketHandler`).
 - **Contrato de Mensagens WebSocket/IPC:** **`300`** `CLIENT_MESSAGE_TYPES` / `EXPECTED_MESSAGE_TYPES` e **`352`** `SERVER_MESSAGE_TYPES` sincronizados entre `websocket_schema.py`, `backend/websocket/contracts.py`, handlers Python e `frontend/src/protocol/websocket.ts`.
@@ -53,4 +53,9 @@ Documentos históricos de fase mantidos como referência complementar em [GEMINI
 - **Pipeline GitHub Actions ([`.github/workflows/tauri-windows-validation.yml`](../../.github/workflows/tauri-windows-validation.yml)):**
   - Dispara em `push` para `main`, `stage2.1/**`, `migration/**`, `fix/**`, `feat/**` e `pull_request` para `main`.
   - Valida frontend (`test` + `build`), instalação Playwright Chromium + 3 passes Python (incluindo Fase 7 E2E + UI WebView2/Chromium + Study/Lectures/Video/Fases 1–6), `cargo check --locked --all-targets`, `cargo test --locked`, build MSI/NSIS, smoke E2E em máquina limpa e upload de artefactos (`ci-logs/**` + instaladores `.msi` / `*-setup.exe` quando `success()`).
-  - **Últimas validações CI em branch antes das correções pré-PR no working tree:** Run #44 (`46514931072` em `a1580f9`) e Run #45 ([`46537414294`](https://github.com/joaofarys200/ai-company-orchestrator/actions/runs/46537414294) em `869070b`) concluídos com `success`.
+  - **Últimas validações CI em `main`:** Run #44 (`46514931072` em `a1580f9`), Run #45 ([`46537414294`](https://github.com/joaofarys200/ai-company-orchestrator/actions/runs/46537414294) em `869070b`) e Run #46 ([`46552130315`](https://github.com/joaofarys200/ai-company-orchestrator/actions/runs/46552130315) em `1dffd85`) concluídos com `success`.
+- **Evoluções em `feat/apple-ui-evolution` (2026-12-14):**
+  - **Voz Gemini Live & `computer.run_task`:** Gate de ruído ambiente com pré-roll (`VOICE_NOISE_GATE_*`) e cooldown de eco 450 ms em `gemini_live.py` preservando barge-in; ponte Reverse-RPC cross-loop em `workers/common/stdio_rpc.py`; fluxo bloqueante HITL em `src-tauri/src/permissions/gateway.rs` + `workers/common/permission_client.py`; ação governada `computer.run_task` em `src-tauri/src/workers/action_bus.rs`, `src-tauri/src/permissions/policy.rs`, `services/gemini_tool_hub.py` e `workers/common/domain_bridge.py`.
+  - **Computer Agent (UIA & CDP):** Busca Windows UIA direcionada por `query_terms` (compatível com PowerShell 5.1, BFS alargado e priorização de alvos relevantes), ações Win32 (`focus_window`, `hotkey`, `scroll`, fallback de clique) e `CdpBrowserBackend` leve estritamente loopback-only (com proteção anti-SSRF `CDP_NON_LOOPBACK_BLOCKED` e contrato fail-closed `BROWSER_BACKEND_UNAVAILABLE`).
+  - **UI & Telemetria SRE Real:** Palco Set-of-Mark com proporção exata (`aspectRatio`) e barra anti-espelho de foco rápido em `ComputerAgentView.tsx`; alternador `Hands-Free / PTT` e atalho `Alt+Space` em `HologramCore.tsx`; substituição de todos os blocos `NOT_IMPLEMENTED` em `MissionDiagnosticsView.tsx`, `ProductionOperationsPanel.tsx` e `ReliabilityIntelligencePanel.tsx` por telemetria real (`sqlite_list_event_logs`, `get_worker_health`, latência `system_ping`, `operationSyncStore` e `sentinelStatus`).
+  - **Eliminação da Dualidade Residual de Permissões Python:** `backend/websocket/handlers/permissions.py`, `agents/mission_orchestrator.py`, `agents/orchestrator/project_builder.py`, `backend/services/voice_runtime.py` e `workers/common/domain_bridge.py` delegam exclusivamente ao Rust `PermissionGateway` via `PermissionBridgeClient` em modo Reverse-RPC ativo, falhando fechados sem fallback para estado local Python.

@@ -91,6 +91,12 @@ from backend.message_protocol import (
     state_message,
     system_message,
 )
+from workers.common.action_bus import _resolve_rpc_server
+from workers.common.permission_client import (
+    PermissionBridgeClient,
+    PermissionBridgeDeniedError,
+    PermissionBridgeUnavailableError,
+)
 
 logger = get_logger(__name__)
 
@@ -372,9 +378,221 @@ class MissionLifecycleOrchestrator:
             # Register into active federation if initialized
             pass
 
+    # ── AUTHORITATIVE PERMISSION DELEGATION ──────────────────────────────────
+
+    def _filter_mission_approvals(self, raw_items: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw_items, list):
+            return []
+        return [
+            dict(item)
+            for item in raw_items
+            if isinstance(item, dict) and item.get("mission_id") == self.mission_id
+        ]
+
+    def _collect_approval_requests_sync(self) -> list[dict[str, Any]]:
+        """Collect approval snapshots from Rust PermissionGateway when active (fail-closed, no local fallback)."""
+        if PermissionBridgeClient.is_available():
+            try:
+                try:
+                    asyncio.get_running_loop()
+                    loop_running = True
+                except RuntimeError:
+                    loop_running = False
+
+                if not loop_running:
+                    rust_pending = asyncio.run(PermissionBridgeClient.get_pending())
+                else:
+                    server = _resolve_rpc_server()
+                    if server is not None and callable(getattr(server, "send_reverse_request_sync", None)):
+                        raw = server.send_reverse_request_sync("permission.get_pending", {}, timeout_ms=5_000)
+                        if isinstance(raw, dict) and isinstance(raw.get("requests"), list):
+                            rust_pending = list(raw["requests"])
+                        elif isinstance(raw, list):
+                            rust_pending = list(raw)
+                        else:
+                            raise PermissionBridgeUnavailableError(
+                                "Resposta inválida de permission.get_pending."
+                            )
+                    else:
+                        from concurrent.futures import ThreadPoolExecutor
+
+                        with ThreadPoolExecutor(max_workers=1) as pool:
+                            rust_pending = pool.submit(
+                                lambda: asyncio.run(PermissionBridgeClient.get_pending(rpc_server=server))
+                            ).result(timeout=5.0)
+                return self._filter_mission_approvals(rust_pending)
+            except Exception as exc:
+                log_event(
+                    self.logger,
+                    "mission_orchestrator.rust_permission_snapshot_unavailable",
+                    mission_id=self.mission_id,
+                    error=str(exc),
+                )
+                return []
+
+        # Strictly guarded standalone fallback when Reverse-RPC is not active (unit tests).
+        try:
+            from security.permission_gateway.gateway import get_permission_gateway_service
+
+            gw = get_permission_gateway_service()
+            return [r.to_dict() for r in gw._requests.values() if r.mission_id == self.mission_id]
+        except Exception:
+            return []
+
+    async def _collect_approval_requests_async(self) -> list[dict[str, Any]]:
+        """Async variant of mission approval snapshot collection (authoritative Rust when available)."""
+        if PermissionBridgeClient.is_available():
+            try:
+                rust_pending = await PermissionBridgeClient.get_pending()
+                return self._filter_mission_approvals(rust_pending)
+            except Exception as exc:
+                log_event(
+                    self.logger,
+                    "mission_orchestrator.rust_permission_snapshot_unavailable",
+                    mission_id=self.mission_id,
+                    error=str(exc),
+                )
+                return []
+
+        try:
+            from security.permission_gateway.gateway import get_permission_gateway_service
+
+            gw = get_permission_gateway_service()
+            return [r.to_dict() for r in gw._requests.values() if r.mission_id == self.mission_id]
+        except Exception:
+            return []
+
+    async def request_permission_authorization(
+        self,
+        *,
+        action: str,
+        tool_name: str | None = None,
+        resource: str = "",
+        reason: str = "",
+        risk_level: str = "LOW_RISK_MUTATION",
+        affected_resources: list[str] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Creates an authorization request via Rust PermissionGateway when active (fail-closed)."""
+        effective_tool = (tool_name or action).strip()
+        effective_reason = reason or f"Autorização para missão '{self.mission_id}'"
+        resources = list(affected_resources or ([resource] if resource else [self.project_id]))
+
+        if PermissionBridgeClient.is_available():
+            return await PermissionBridgeClient.create_request(
+                action=action,
+                tool_name=effective_tool,
+                resource=resource,
+                reason=effective_reason,
+                risk_level=risk_level,
+                affected_resources=resources,
+                project_id=self.project_id,
+                mission_id=self.mission_id,
+                params=params,
+            )
+
+        # Strictly guarded standalone unit-test fallback (Reverse-RPC inactive).
+        from security.permission_gateway.gateway import get_permission_gateway_service
+
+        gw = get_permission_gateway_service()
+        req = gw.create_request(
+            tool_name=effective_tool,
+            requested_operation=f"{action} {resource}".strip(),
+            reason=effective_reason,
+            risk_level=risk_level,
+            required_privileges="Userland",
+            affected_resources=resources,
+            mission_id=self.mission_id,
+            project_id=self.project_id,
+        )
+        return req.to_dict()
+
+    async def verify_permission_authorization(
+        self,
+        request_id: str,
+        *,
+        expected_action: str | None = None,
+    ) -> tuple[bool, str, dict[str, Any] | None]:
+        """Verifies an approval grant strictly via Rust PermissionGateway when active (fail-closed)."""
+        req_id = str(request_id or "").strip()
+        if not req_id:
+            return False, "PERMISSION_REQUIRED: permission_request_id em falta.", None
+
+        if PermissionBridgeClient.is_available():
+            try:
+                rec = await PermissionBridgeClient.get_status(req_id)
+            except PermissionBridgeDeniedError as exc:
+                return False, f"PERMISSION_DENIED: {exc}", None
+            except PermissionBridgeUnavailableError as exc:
+                return False, f"PERMISSION_GATEWAY_UNAVAILABLE: {exc}", None
+            except Exception as exc:
+                return False, f"PERMISSION_GATEWAY_UNAVAILABLE: {exc}", None
+
+            status = str(rec.get("status") or "").strip().upper()
+            if bool(rec.get("consumed", False)):
+                return False, f"PERMISSION_CONSUMED: pedido '{req_id}' já foi consumido.", rec
+            if status not in {"APPROVED", "EXECUTION_READY", "AVAILABLE"}:
+                return (
+                    False,
+                    f"PERMISSION_NOT_APPROVED: pedido '{req_id}' está em '{status or 'UNKNOWN'}' no PermissionGateway Rust.",
+                    rec,
+                )
+            rec_proj = str(rec.get("project_id") or "").strip()
+            if rec_proj and self.project_id and rec_proj != self.project_id:
+                return (
+                    False,
+                    f"CROSS_PROJECT_APPROVAL: pedido '{req_id}' pertence ao projeto '{rec_proj}'.",
+                    rec,
+                )
+            rec_mission = str(rec.get("mission_id") or "").strip()
+            if rec_mission and self.mission_id and rec_mission != self.mission_id:
+                return (
+                    False,
+                    f"CROSS_MISSION_APPROVAL: pedido '{req_id}' pertence à missão '{rec_mission}'.",
+                    rec,
+                )
+            if expected_action:
+                rec_action = str(rec.get("bound_action") or rec.get("tool_name") or "").strip()
+                if rec_action and rec_action != expected_action.strip():
+                    return (
+                        False,
+                        f"OPERATION_MISMATCH: pedido '{req_id}' vinculado a '{rec_action}', esperado '{expected_action}'.",
+                        rec,
+                    )
+            return True, "OK", rec
+
+        # Strictly guarded standalone unit-test fallback (Reverse-RPC inactive).
+        from security.permission_gateway.gateway import get_permission_gateway_service
+
+        gw = get_permission_gateway_service()
+        local_req = gw.get_request(req_id)
+        if local_req is None:
+            return False, f"PERMISSION_NOT_FOUND: pedido '{req_id}' não encontrado.", None
+        rec_dict = local_req.to_dict()
+        status = str(local_req.status or "").strip().upper()
+        if status not in {"APPROVED", "EXECUTION_READY", "AVAILABLE"}:
+            return False, f"PERMISSION_NOT_APPROVED: pedido '{req_id}' está em '{status}'.", rec_dict
+        if local_req.project_id and self.project_id and local_req.project_id != self.project_id:
+            return False, f"CROSS_PROJECT_APPROVAL: pedido '{req_id}' pertence ao projeto '{local_req.project_id}'.", rec_dict
+        if local_req.mission_id and self.mission_id and local_req.mission_id != self.mission_id:
+            return False, f"CROSS_MISSION_APPROVAL: pedido '{req_id}' pertence à missão '{local_req.mission_id}'.", rec_dict
+        if expected_action and local_req.tool_name and local_req.tool_name != expected_action.strip():
+            return False, f"OPERATION_MISMATCH: pedido '{req_id}' vinculado a '{local_req.tool_name}'.", rec_dict
+        return True, "OK", rec_dict
+
     # ── CHECKPOINTING & CRASH RECOVERY ────────────────────────────────────────
 
-    def save_checkpoint(self, description: str = "") -> Checkpoint:
+    async def save_checkpoint_async(self, description: str = "") -> Checkpoint:
+        """Async checkpoint saver that snapshots authoritative Rust permissions on the event loop."""
+        approval_reqs = await self._collect_approval_requests_async()
+        return self.save_checkpoint(description, approval_requests=approval_reqs)
+
+    def save_checkpoint(
+        self,
+        description: str = "",
+        *,
+        approval_requests: list[dict[str, Any]] | None = None,
+    ) -> Checkpoint:
         """Persists deterministic snapshot or incremental delta to disk."""
         self.checkpoint_seq += 1
         now = utc_now()
@@ -406,15 +624,11 @@ class MissionLifecycleOrchestrator:
         except Exception:
             pass
 
-        approval_reqs_list = []
-        try:
-            from security.permission_gateway.gateway import get_permission_gateway_service
-            gw = get_permission_gateway_service()
-            for r in gw._requests.values():
-                if r.mission_id == self.mission_id:
-                    approval_reqs_list.append(r.to_dict())
-        except Exception:
-            pass
+        approval_reqs_list = (
+            list(approval_requests)
+            if approval_requests is not None
+            else self._collect_approval_requests_sync()
+        )
 
         cp = Checkpoint(
             checkpoint_id=f"cp_{self.checkpoint_seq:04d}_{uuid.uuid4().hex[:6]}",
@@ -639,7 +853,7 @@ class MissionLifecycleOrchestrator:
         """Pauses the orchestrator, stops new tasks from scheduling, saves checkpoint."""
         self._paused = True
         self.status = MissionLifecycleStatus.PAUSED
-        self.save_checkpoint("Pausado pelo utilizador / sistema")
+        await self.save_checkpoint_async("Pausado pelo utilizador / sistema")
         await self._emit_event("mission_paused", {"reason": "Pausa solicitada"})
         await self._emit_chat("JARVIS", "Orquestrador", f"⏸️ Missão `{self.mission_id}` foi pausada.")
 
@@ -648,7 +862,7 @@ class MissionLifecycleOrchestrator:
         self._paused = False
         self.status = MissionLifecycleStatus.ACTIVE
         self.task_graph.update_derived_statuses()
-        self.save_checkpoint("Retomado após pausa")
+        await self.save_checkpoint_async("Retomado após pausa")
         await self._emit_event("mission_resumed", {"reason": "Retoma solicitada"})
         await self._emit_chat("JARVIS", "Orquestrador", f"▶️ Missão `{self.mission_id}` retomada.")
 
@@ -659,7 +873,7 @@ class MissionLifecycleOrchestrator:
         for node in self.task_graph.nodes.values():
             if node.status in {TaskStatus.PENDING, TaskStatus.READY, TaskStatus.RUNNING}:
                 node.status = TaskStatus.CANCELLED
-        self.save_checkpoint(f"Cancelado: {reason}")
+        await self.save_checkpoint_async(f"Cancelado: {reason}")
         await self._emit_event("mission_cancelled", {"reason": reason})
         await self._emit_chat("JARVIS", "Orquestrador", f"⏹️ Missão `{self.mission_id}` foi cancelada: {reason}")
 
@@ -845,7 +1059,7 @@ class MissionLifecycleOrchestrator:
         self.status = MissionLifecycleStatus.ACTIVE
         self._paused = False
         self._cancelled = False
-        self.save_checkpoint("Início da execução da missão")
+        await self.save_checkpoint_async("Início da execução da missão")
 
         await self._emit_event("mission_started", {
             "total_tasks": len(self.task_graph.nodes),
@@ -872,12 +1086,12 @@ class MissionLifecycleOrchestrator:
                 satisfied, reason = await self.verify_satisfaction()
                 if satisfied:
                     self.status = MissionLifecycleStatus.COMPLETED
-                    self.save_checkpoint("Missão concluída com satisfação confirmada")
+                    await self.save_checkpoint_async("Missão concluída com satisfação confirmada")
                     await self._emit_event("mission_completed", {"progress": 100.0, "reason": reason})
                     return self.status
                 else:
                     self.status = MissionLifecycleStatus.FAILED
-                    self.save_checkpoint(f"Falha na satisfação: {reason}")
+                    await self.save_checkpoint_async(f"Falha na satisfação: {reason}")
                     await self._emit_event("mission_failed", {"reason": reason})
                     return self.status
 
@@ -893,7 +1107,7 @@ class MissionLifecycleOrchestrator:
                     except Exception as ad_err:
                         log_event(self.logger, "mission_orchestrator.auto_adaptation_error", error=str(ad_err))
                 self.status = MissionLifecycleStatus.FAILED
-                self.save_checkpoint("Falha permanente sem possibilidade de recuperação")
+                await self.save_checkpoint_async("Falha permanente sem possibilidade de recuperação")
                 await self._emit_event("mission_failed", {"reason": "Tarefas críticas falharam permanentemente."})
                 return self.status
 
@@ -987,7 +1201,7 @@ class MissionLifecycleOrchestrator:
                     except Exception as ad_err:
                         log_event(self.logger, "mission_orchestrator.auto_adaptation_error", error=str(ad_err))
                 self.status = MissionLifecycleStatus.BLOCKED
-                self.save_checkpoint("Missão bloqueada por dependências")
+                await self.save_checkpoint_async("Missão bloqueada por dependências")
                 await self._emit_event("mission_blocked", {"blocked_tasks": [n.task_id for n in blocked]})
                 return self.status
 
@@ -997,7 +1211,7 @@ class MissionLifecycleOrchestrator:
             )
 
             # Checkpoint after completion of batch
-            self.save_checkpoint("Progresso após conclusão de tarefa")
+            await self.save_checkpoint_async("Progresso após conclusão de tarefa")
 
         if self._paused:
             return MissionLifecycleStatus.PAUSED
@@ -1022,6 +1236,24 @@ class MissionLifecycleOrchestrator:
         })
 
         try:
+            perm_req_id = str(node.metadata.get("permission_request_id") or "").strip()
+            requires_perm = bool(node.metadata.get("requires_permission")) or bool(perm_req_id)
+            if requires_perm:
+                expected_action = str(node.metadata.get("permission_action") or "").strip() or None
+                perm_ok, perm_reason, _ = await self.verify_permission_authorization(
+                    perm_req_id,
+                    expected_action=expected_action,
+                )
+                if not perm_ok:
+                    node.status = TaskStatus.FAILED
+                    node.failure_info = FailureInfo(
+                        category=FailureCategory.POLICY_BLOCK,
+                        message=perm_reason,
+                        timestamp=utc_now(),
+                        attempt=attempt,
+                    )
+                    return
+
             # Build context via CrossAgentHandoffManager
             context = CrossAgentHandoffManager.build_task_context(
                 node, self.task_graph.nodes, self._task_outputs
@@ -1300,6 +1532,25 @@ class MissionLifecycleOrchestrator:
 
         # Filter relevant context from dependencies and project architecture
         context = self._build_task_context(node)
+
+        # Fail-closed authorization enforcement for permission-gated tasks
+        perm_req_id = str(node.metadata.get("permission_request_id") or "").strip()
+        requires_perm = bool(node.metadata.get("requires_permission")) or bool(perm_req_id)
+        if requires_perm:
+            expected_action = str(node.metadata.get("permission_action") or "").strip() or None
+            perm_ok, perm_reason, _ = await self.verify_permission_authorization(
+                perm_req_id,
+                expected_action=expected_action,
+            )
+            if not perm_ok:
+                fail_info = FailureInfo(
+                    category=FailureCategory.POLICY_BLOCK,
+                    message=perm_reason,
+                    timestamp=utc_now(),
+                    attempt=attempt,
+                )
+                await self._handle_task_failure(node, fail_info, context)
+                return
 
         try:
             # Execute with timeout
