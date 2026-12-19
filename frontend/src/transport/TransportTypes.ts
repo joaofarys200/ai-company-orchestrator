@@ -44,6 +44,14 @@ export interface TauriPingResult {
   ok: boolean;
   runtime: string;
   timestamp_ms?: number;
+  latency_ms?: number;
+}
+
+export interface SqliteEventLogEntry {
+  id: number;
+  event_type: string;
+  details: string | null;
+  timestamp: string;
 }
 
 export interface WorkerHealthSnapshot {
@@ -226,6 +234,7 @@ export interface TransportSystemCapabilities {
   getLastDroppedPaths?: () => string[];
   pingNative?: () => Promise<TauriPingResult | null>;
   getWorkerHealth?: () => Promise<WorkerHealthSnapshot[] | null>;
+  listEventLogs?: (limit?: number) => Promise<SqliteEventLogEntry[] | null>;
   getPreviewBaseUrl?: () => string | null;
   cancelRequest?: (requestId: string, reason?: string) => Promise<boolean>;
 }

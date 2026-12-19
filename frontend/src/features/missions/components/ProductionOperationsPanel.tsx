@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
-  AlertOctagon,
   BookOpen,
+  Database,
   HeartPulse,
   RefreshCw,
   Terminal,
@@ -25,6 +25,8 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
     isConnected,
     runtimeWorkerHealth,
     runtimePing,
+    runtimePingLatencyMs,
+    runtimeEventLogs,
     runtimeDiagnosticsUpdatedAt,
     runtimeDiagnosticsError,
     isRefreshingRuntimeDiagnostics,
@@ -32,6 +34,7 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
     actionOperations,
     orchestrationRuns,
     computerContext,
+    sentinelStatus,
   } = useAppSession();
   const syncState = useOperationSyncStore();
   const { pendingRequests } = usePermissionStore();
@@ -47,6 +50,9 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
     connectionStatus: syncState.connectionStatus,
     workerHealth: runtimeWorkerHealth,
     runtimePing,
+    pingLatencyMs: runtimePingLatencyMs,
+    eventLogs: runtimeEventLogs,
+    sentinelStatus,
     diagnosticsUpdatedAt: runtimeDiagnosticsUpdatedAt,
     diagnosticsError: runtimeDiagnosticsError,
     actionOperations,
@@ -60,7 +66,7 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
     { id: 'runtime', label: '01. Workers & Runtime', icon: Activity, elementId: 'prod-ops-tab-runtime' },
     { id: 'health', label: '02. Healthchecks Reais', icon: HeartPulse, elementId: 'prod-ops-tab-health' },
     { id: 'action_bus', label: '03. ActionBus & Runs', icon: Terminal, elementId: 'prod-ops-tab-action-bus' },
-    { id: 'sre_status', label: '04. SLO / Ledger', icon: BookOpen, elementId: 'prod-ops-tab-sre-status' },
+    { id: 'sre_status', label: '04. Telemetria SRE & Ledger', icon: BookOpen, elementId: 'prod-ops-tab-sre-status' },
   ];
 
   const handleRefresh = () => {
@@ -163,7 +169,9 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
                   {runtimePing ? runtimePing.runtime : 'UNAVAILABLE'}
                 </p>
                 <span className="text-[10px] text-slate-400 font-mono">
-                  {runtimePing ? `ok=${String(runtimePing.ok)}` : 'Sem resposta system_ping'}
+                  {runtimePing
+                    ? `ok=${String(runtimePing.ok)} · ${summary.pingLatencyLabel}`
+                    : 'Sem resposta system_ping'}
                 </span>
               </div>
               <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800">
@@ -282,21 +290,98 @@ export const ProductionOperationsPanel: React.FC<ProductionOperationsPanelProps>
 
         {activeSubtab === 'sre_status' && (
           <div id="prod-ops-view-sre-status" className="space-y-4">
-            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-700 space-y-2 font-mono text-xs">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-2 font-bold text-slate-200">
-                  <AlertOctagon className="w-4 h-4 text-amber-400" />
-                  SLO / Correlação SRE / Replay Automático
-                </span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-amber-300 border border-amber-500/40">
-                  NOT_IMPLEMENTED
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 font-mono">
+              <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800">
+                <span className="text-xs text-slate-400">Taxa Sucesso ActionBus</span>
+                <p
+                  className={`text-xl font-bold mt-1 ${
+                    summary.actionSuccessRatePct === null
+                      ? 'text-slate-300'
+                      : summary.actionSuccessRatePct >= 90
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  {summary.actionSuccessRateLabel}
+                </p>
+                <span className="text-[10px] text-slate-400">
+                  OK: {summary.succeededActionsCount} · Falhas: {summary.failedActionsCount}
                 </span>
               </div>
-              <p className="text-slate-400">
-                O Core Rust/Tauri 2 fornece estado real dos workers (`get_worker_health`), `system_ping` e
-                auditoria de execuções `ActionBus`. Janelas SLO estatísticas, incidentes HTTP/gateway legados e
-                certificados sintéticos de rollback não estão ligados a este runtime local e não são simulados.
-              </p>
+
+              <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800">
+                <span className="text-xs text-slate-400">Memória Workers (RSS)</span>
+                <p className="text-xl font-bold text-cyan-300 mt-1">
+                  {summary.totalWorkerRssMb !== null
+                    ? `${summary.totalWorkerRssMb.toFixed(1)} MB`
+                    : 'UNAVAILABLE'}
+                </p>
+                <span className="text-[10px] text-slate-400">
+                  Saudáveis: {runtimeWorkerHealth !== null ? `${summary.healthyWorkersCount}/${summary.workers.length || 4}` : 'UNAVAILABLE'}
+                </span>
+              </div>
+
+              <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800">
+                <span className="text-xs text-slate-400">Latência IPC (system_ping)</span>
+                <p className="text-xl font-bold text-white mt-1">{summary.pingLatencyLabel}</p>
+                <span className="text-[10px] text-slate-400">
+                  Runtime: {runtimePing?.runtime || 'UNAVAILABLE'}
+                </span>
+              </div>
+
+              <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800">
+                <span className="text-xs text-slate-400">Postura Sentinel</span>
+                <p className="text-sm font-bold text-slate-100 mt-2 truncate">
+                  {summary.sentinelPostureLabel}
+                </p>
+                <span className="text-[10px] text-slate-400">
+                  HITL pendentes: {pendingRequests.length}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-lg bg-slate-900/80 border border-slate-800 space-y-3 font-mono text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 font-bold text-slate-200">
+                  <Database className="w-4 h-4 text-indigo-400" />
+                  Ledger SQLite Observado (<code className="font-mono text-indigo-300">sqlite_list_event_logs</code>)
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded border border-slate-700 bg-slate-950 text-slate-300">
+                  {summary.eventLogsAvailable ? `${summary.recentEventLogs.length} REGISTOS` : 'UNAVAILABLE'}
+                </span>
+              </div>
+
+              {!summary.eventLogsAvailable ? (
+                <p className="text-amber-200">
+                  UNAVAILABLE — Sem resposta ativa do comando <code className="font-mono">sqlite_list_event_logs</code> neste ambiente.
+                </p>
+              ) : summary.recentEventLogs.length === 0 ? (
+                <p className="text-slate-400">
+                  Ledger SQLite acessível — 0 eventos registados em `event_sourcing_log` até ao momento.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                  {summary.recentEventLogs.slice(0, 15).map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="p-2.5 rounded bg-slate-950/70 border border-slate-800/90 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] text-slate-500">#{ev.id}</span>
+                          <span className="font-semibold text-indigo-300 truncate">{ev.event_type}</span>
+                        </div>
+                        {ev.details && (
+                          <p className="text-[11px] text-slate-400 mt-0.5 break-all line-clamp-2">
+                            {ev.details}
+                          </p>
+                        )}
+                      </div>
+                      <span className="shrink-0 text-[10px] text-slate-500">{ev.timestamp}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

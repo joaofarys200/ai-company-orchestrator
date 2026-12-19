@@ -729,7 +729,7 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
       {/* ============================================================ */}
       <header
         data-testid="study-unified-header"
-        className="relative z-20 flex h-[52px] shrink-0 items-center justify-between gap-3 glass-bar border-b px-4"
+        className="relative z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 glass-bar border-b px-4"
       >
         {/* Left: Document Switcher + Inline PDF Pagination & Zoom */}
         <div className="flex items-center gap-2 min-w-0">

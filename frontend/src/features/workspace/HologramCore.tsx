@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAppSession } from '../../context/AppSessionContext';
 import { motion } from 'framer-motion';
 import { MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Monitor, Shield, Workflow, Square } from 'lucide-react';
-import { getVoiceVisualMeta } from './voiceUi';
+import { getVoiceVisualMeta, shouldTriggerOrbVoiceShortcut } from './voiceUi';
 import { useOllamaOnboarding } from '../ollama';
 
 interface HologramCoreProps {
@@ -19,10 +19,12 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
   const {
     systemStatus,
     voiceStatus,
+    voiceMode,
     voiceError,
     chatPanelOpen,
     setChatPanelOpen,
     toggleVoice,
+    setVoiceMode,
     cancelVoiceOperation,
     stopVoiceSpeaking,
     isConnected,
@@ -90,6 +92,34 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
     const timer = setInterval(updateClock, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (docked || embedded) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        !shouldTriggerOrbVoiceShortcut({
+          altKey: event.altKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          repeat: event.repeat,
+          code: event.code,
+          key: event.key,
+          target: target
+            ? { tagName: target.tagName, isContentEditable: target.isContentEditable }
+            : null,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const shouldActivate = voiceStatus === 'offline' || voiceStatus === 'error';
+      const activeMode = voiceMode === 'single' ? 'single' : 'hands_free';
+      toggleVoice(shouldActivate, { mode: activeMode });
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [docked, embedded, toggleVoice, voiceMode, voiceStatus]);
 
   const voiceMeta = getVoiceVisualMeta(voiceStatus, voiceError);
 
@@ -437,7 +467,7 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
               <form
                 onSubmit={handleQuickPromptSubmit}
                 data-testid="orb-quick-chat-bar"
-                className="mt-5 w-[min(560px,calc(100vw-3rem))] glass-dock rounded-2xl px-4 py-2 flex items-center gap-2.5 select-auto"
+                className="mt-5 w-[min(620px,calc(100vw-3rem))] glass-dock rounded-2xl px-4 py-2 flex items-center gap-2 select-auto"
               >
                 <MessageSquare className="w-4 h-4 text-[#8e8e93] shrink-0" />
                 <input
@@ -445,19 +475,63 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
                   aria-label="Escrever diretiva rápida ao JARVIS"
                   value={quickPrompt}
                   onChange={(e) => setQuickPrompt(e.target.value)}
-                  placeholder="Escreve ao JARVIS ou ativa a voz — código, ecrã, PDF ou workflow…"
+                  placeholder="Escreve ao JARVIS ou usa Alt+Space para voz…"
                   className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[13px] text-[#f5f5f7] placeholder:text-[#8e8e93]"
                 />
+                <div
+                  role="group"
+                  aria-label="Modo de captura de voz"
+                  data-testid="orb-voice-mode-toggle"
+                  className="inline-flex items-center rounded-full bg-white/[0.045] border border-white/[0.08] p-0.5 shrink-0"
+                >
+                  <button
+                    type="button"
+                    data-testid="orb-voice-mode-handsfree"
+                    aria-pressed={voiceMode !== 'single'}
+                    onClick={() => setVoiceMode('hands_free')}
+                    title="Hands-Free contínuo (Alt+Space)"
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+                      voiceMode !== 'single'
+                        ? 'bg-white/[0.13] text-[#f5f5f7]'
+                        : 'text-[#8e8e93] hover:text-[#d1d1d6]'
+                    }`}
+                  >
+                    Hands-Free
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="orb-voice-mode-ptt"
+                    aria-pressed={voiceMode === 'single'}
+                    onClick={() => setVoiceMode('single')}
+                    title="Push-to-Talk: turno único de voz (Alt+Space)"
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+                      voiceMode === 'single'
+                        ? 'bg-[#d99a6c]/25 text-[#fbe5d1]'
+                        : 'text-[#8e8e93] hover:text-[#d1d1d6]'
+                    }`}
+                  >
+                    PTT
+                  </button>
+                </div>
                 <button
                   type="button"
                   data-testid="orb-quick-voice-btn"
-                  onClick={() => toggleVoice(voiceStatus === 'offline' || voiceStatus === 'error')}
+                  aria-label={
+                    voiceMeta.isActive
+                      ? `Desativar voz (${voiceMode === 'single' ? 'PTT' : 'Hands-Free'})`
+                      : `Ativar voz em modo ${voiceMode === 'single' ? 'PTT' : 'Hands-Free'} (Alt+Space)`
+                  }
+                  onClick={() =>
+                    toggleVoice(voiceStatus === 'offline' || voiceStatus === 'error', {
+                      mode: voiceMode === 'single' ? 'single' : 'hands_free',
+                    })
+                  }
                   className={`w-8 h-8 rounded-full border flex items-center justify-center transition cursor-pointer shrink-0 ${
                     voiceMeta.isActive
                       ? 'bg-[#30d158]/20 border-[#30d158]/45 text-[#6ee7b7]'
                       : 'bg-white/[0.06] border-white/[0.10] text-[#d99a6c] hover:bg-[#d99a6c]/15'
                   }`}
-                  title={voiceMeta.label}
+                  title={`${voiceMeta.label} · ${voiceMode === 'single' ? 'PTT' : 'Hands-Free'} (Alt+Space)`}
                 >
                   {voiceMeta.isActive ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
                 </button>

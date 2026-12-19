@@ -666,4 +666,81 @@ describe('Pre-Merge UI & Security Regression Guards', () => {
       'HologramCore standby dock must not include legacy Missions item'
     );
   });
+
+  it('ComputerAgentView enforces 1:1 Set-of-Mark aspect-ratio stage and anti-mirror quick-focus pills, while HologramCore provides PTT pill and Alt+Space shortcut guard', async () => {
+    const { shouldTriggerOrbVoiceShortcut } = await import('../../features/workspace/voiceUi.ts');
+
+    // Alt+Space triggers outside editable fields
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        code: 'Space',
+        key: ' ',
+        target: { tagName: 'BODY', isContentEditable: false },
+      }),
+      true
+    );
+    // Alt+Space does NOT hijack typing inside input, textarea, select, or contentEditable
+    for (const tagName of ['INPUT', 'TEXTAREA', 'SELECT']) {
+      assert.equal(
+        shouldTriggerOrbVoiceShortcut({
+          altKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'Space',
+          key: ' ',
+          target: { tagName, isContentEditable: false },
+        }),
+        false
+      );
+    }
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        code: 'Space',
+        key: ' ',
+        target: { tagName: 'DIV', isContentEditable: true },
+      }),
+      false
+    );
+    // Ignores Space without Alt, AltGr (Ctrl+Alt+Space), and key repeat
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({ altKey: false, ctrlKey: false, metaKey: false, code: 'Space', key: ' ' }),
+      false
+    );
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({ altKey: true, ctrlKey: true, metaKey: false, code: 'Space', key: ' ' }),
+      false
+    );
+    assert.equal(
+      shouldTriggerOrbVoiceShortcut({ altKey: true, ctrlKey: false, metaKey: false, repeat: true, code: 'Space', key: ' ' }),
+      false
+    );
+
+    const computerSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/computer/ComputerAgentView.tsx'),
+      'utf8'
+    );
+    assert.ok(computerSrc.includes('data-testid="computer-som-stage"'));
+    assert.ok(computerSrc.includes('aspectRatio: `${screenWidth} / ${screenHeight}`'));
+    assert.ok(computerSrc.includes('className="block h-full w-full"'));
+    assert.ok(!computerSrc.includes('className="h-full w-full object-contain"'));
+    assert.ok(computerSrc.includes('data-testid="computer-anti-mirror-strip"'));
+    assert.ok(computerSrc.includes('observed?.visible_windows'));
+    assert.ok(computerSrc.includes('sendDirective(`foca ${cleaned}`'));
+
+    const hologramSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/workspace/HologramCore.tsx'),
+      'utf8'
+    );
+    assert.ok(hologramSrc.includes('data-testid="orb-voice-mode-toggle"'));
+    assert.ok(hologramSrc.includes('data-testid="orb-voice-mode-handsfree"'));
+    assert.ok(hologramSrc.includes('data-testid="orb-voice-mode-ptt"'));
+    assert.ok(hologramSrc.includes('shouldTriggerOrbVoiceShortcut'));
+    assert.ok(hologramSrc.includes('setVoiceMode'));
+  });
 });

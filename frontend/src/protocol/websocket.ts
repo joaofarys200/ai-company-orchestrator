@@ -1771,6 +1771,8 @@ export interface ComputerObservedState {
   capture_available: boolean;
   input_available: boolean;
   active_window_title: string;
+  active_window_bounds?: { x?: number; y?: number; width?: number; height?: number } | null;
+  visible_windows?: string[];
   browser_url: string;
   browser_title: string;
   screen_size?: { width: number; height: number };
@@ -2210,8 +2212,21 @@ export type NormalizedServerMessage =
 
 export type ServerMessage = NormalizedServerMessage & { request_id?: string };
 
+export interface ComputerScreenDirectiveContext {
+  active_domain: 'screen';
+  selected_target_id?: number | null;
+  selected_target_label?: string | null;
+  active_window_title?: string | null;
+}
+
 export type ClientMessage =
-  | { type: 'directive'; text: string; attachments?: ChatAttachment[]; study_context?: StudyUiContextPayload }
+  | {
+      type: 'directive';
+      text: string;
+      attachments?: ChatAttachment[];
+      study_context?: StudyUiContextPayload;
+      screen_context?: ComputerScreenDirectiveContext;
+    }
   | { type: 'select_template'; template: string }
   | { type: 'toggle_voice'; active: boolean; mode?: VoiceCaptureMode; language?: VoiceLanguage }
   | { type: 'voice_set_mode'; mode: VoiceCaptureMode; language?: VoiceLanguage }

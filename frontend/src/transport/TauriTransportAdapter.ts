@@ -16,6 +16,7 @@ import {
   type OpenStreamOptions,
   type PendingRequestMeta,
   type ReconnectPolicy,
+  type SqliteEventLogEntry,
   type StagedStudyImport,
   type TauriLoopbackConfig,
   type TauriMediaTicket,
@@ -411,7 +412,26 @@ export class TauriTransportAdapter implements JarvisTransport {
       },
       pingNative: async () => {
         try {
-          return await this.apis.invoke<TauriPingResult>('system_ping');
+          const startedAt =
+            typeof performance !== 'undefined' && typeof performance.now === 'function'
+              ? performance.now()
+              : this.nowFn();
+          const res = await this.apis.invoke<TauriPingResult>('system_ping');
+          if (!res || typeof res !== 'object') {
+            return null;
+          }
+          const finishedAt =
+            typeof performance !== 'undefined' && typeof performance.now === 'function'
+              ? performance.now()
+              : this.nowFn();
+          const measuredMs = Math.max(0, Math.round((finishedAt - startedAt) * 10) / 10);
+          return {
+            ...res,
+            latency_ms:
+              typeof res.latency_ms === 'number' && Number.isFinite(res.latency_ms)
+                ? res.latency_ms
+                : measuredMs,
+          };
         } catch {
           return null;
         }
@@ -419,6 +439,17 @@ export class TauriTransportAdapter implements JarvisTransport {
       getWorkerHealth: async () => {
         try {
           const rows = await this.apis.invoke<WorkerHealthSnapshot[]>('get_worker_health');
+          return Array.isArray(rows) ? rows : null;
+        } catch {
+          return null;
+        }
+      },
+      listEventLogs: async (limit = 30) => {
+        try {
+          const clamped = Math.max(1, Math.min(200, Math.trunc(limit)));
+          const rows = await this.apis.invoke<SqliteEventLogEntry[]>('sqlite_list_event_logs', {
+            limit: clamped,
+          });
           return Array.isArray(rows) ? rows : null;
         } catch {
           return null;

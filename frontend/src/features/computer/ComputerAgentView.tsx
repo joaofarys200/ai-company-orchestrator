@@ -110,8 +110,29 @@ export const ComputerAgentView: React.FC = () => {
     [computerOperations]
   );
 
-  const screenWidth = observed?.screen_size?.width || 1920;
-  const screenHeight = observed?.screen_size?.height || 1080;
+  const screenWidth = Math.max(1, observed?.screen_size?.width || 1920);
+  const screenHeight = Math.max(1, observed?.screen_size?.height || 1080);
+
+  const isJarvisWindowFocused = Boolean(
+    observed?.active_window_title && observed.active_window_title.toUpperCase().includes('JARVIS')
+  );
+
+  const otherVisibleWindows = useMemo(() => {
+    const raw = Array.isArray(observed?.visible_windows) ? observed.visible_windows : [];
+    const seen = new Set<string>();
+    const filtered: string[] = [];
+    for (const item of raw) {
+      const title = String(item || '').trim();
+      if (!title) continue;
+      const upper = title.toUpperCase();
+      if (upper === 'JARVIS OS' || upper.includes('JARVIS OS')) continue;
+      if (seen.has(upper)) continue;
+      seen.add(upper);
+      filtered.push(title);
+      if (filtered.length >= 6) break;
+    }
+    return filtered;
+  }, [observed?.visible_windows]);
 
   const targets = useMemo<NormalizedTarget[]>(() => {
     const numbered = Array.isArray(observed?.numbered_targets) ? observed.numbered_targets : [];
@@ -198,18 +219,42 @@ export const ComputerAgentView: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleEmergencyStopAll]);
 
+  const handleFocusWindow = useCallback(
+    (windowTitle: string) => {
+      const cleaned = windowTitle.trim();
+      if (!cleaned || !isConnected) return;
+      setStopNotice(null);
+      setActionBusyMessage(`A focar janela "${cleaned}" via ação governada...`);
+      sendDirective(`foca ${cleaned}`, undefined, {
+        active_domain: 'screen',
+        selected_target_id: null,
+        selected_target_label: cleaned,
+        active_window_title: observed?.active_window_title ?? null,
+      });
+      window.setTimeout(() => setActionBusyMessage(null), 2400);
+    },
+    [isConnected, observed?.active_window_title, sendDirective]
+  );
+
   const handleSubmitInstruction = (event: React.FormEvent) => {
     event.preventDefault();
     const trimmed = instruction.trim();
     if (!trimmed) return;
+    const selectedTarget =
+      selectedTargetIdx !== null ? targets.find((t) => t.index === selectedTargetIdx) : null;
     const targetSuffix =
       selectedTargetIdx !== null
-        ? ` [Alvo selecionado #${selectedTargetIdx}: ${targets[selectedTargetIdx - 1]?.label ?? ''}]`
+        ? ` [Alvo selecionado #${selectedTargetIdx}: ${selectedTarget?.label ?? ''}]`
         : '';
-    const windowSuffix = observed?.active_window_title
-      ? ` [Janela: ${observed.active_window_title}]`
-      : '';
-    sendDirective(`${trimmed}${targetSuffix}${windowSuffix}`);
+    setStopNotice(null);
+    setActionBusyMessage('A observar o ecrã e a planear a próxima ação governada...');
+    sendDirective(`${trimmed}${targetSuffix}`, undefined, {
+      active_domain: 'screen',
+      selected_target_id: selectedTargetIdx,
+      selected_target_label: selectedTarget?.label ?? null,
+      active_window_title: observed?.active_window_title ?? null,
+    });
+    window.setTimeout(() => setActionBusyMessage(null), 2400);
     setInstruction('');
   };
 
@@ -321,6 +366,40 @@ export const ComputerAgentView: React.FC = () => {
               </span>
             </div>
 
+            {/* Anti-mirror hint strip when JARVIS OS itself is the active foreground window */}
+            {observed && isJarvisWindowFocused && (
+              <div
+                data-testid="computer-anti-mirror-strip"
+                className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e2a878]/25 bg-[#e2a878]/[0.07] px-3 py-1.5 text-[11.5px]"
+              >
+                <span className="text-[#f5d7bc] flex items-center gap-1.5 min-w-0">
+                  <Monitor className="h-3.5 w-3.5 shrink-0 text-[#e2a878]" />
+                  <span className="truncate">
+                    {otherVisibleWindows.length > 0
+                      ? 'Modo anti-espelho · Foca outra janela para observar sem reflexo:'
+                      : 'Modo anti-espelho · Alterna para outra janela e clica em Observar.'}
+                  </span>
+                </span>
+                {otherVisibleWindows.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {otherVisibleWindows.map((win) => (
+                      <button
+                        key={`focus-win-${win}`}
+                        type="button"
+                        data-testid="computer-anti-mirror-pill"
+                        disabled={!isConnected}
+                        onClick={() => handleFocusWindow(win)}
+                        title={`Enviar diretiva governada: foca ${win}`}
+                        className="inline-flex items-center rounded-full border border-white/[0.10] bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-[#f5f5f7] hover:border-[#e2a878]/45 hover:bg-[#e2a878]/18 hover:text-[#fbe5d1] transition cursor-pointer whitespace-nowrap max-w-[180px] truncate disabled:opacity-45"
+                      >
+                        {win}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Real Observed Viewport or Honest Ready/Unavailable State */}
             {!observed ? (
               <div
@@ -371,56 +450,75 @@ export const ComputerAgentView: React.FC = () => {
             ) : (
               <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
                 {/* Visual Surface + Real Set-of-Mark Pins */}
-                <div className="relative flex-1 min-h-[210px] rounded-xl overflow-hidden border border-white/10 bg-[#0c0d11] flex items-center justify-center">
-                  {previewImageSrc ? (
-                    <img
-                      src={previewImageSrc}
-                      alt="Último frame observado pelo Computer Agent"
-                      className="h-full w-full object-contain"
-                    />
-                  ) : (
-                    <div className="flex flex-col items-center gap-1.5 text-center px-6">
-                      <span className="text-[12.5px] font-medium text-[#e5e5ea]">
-                        {observed.active_window_title || observed.browser_title || 'Superfície Desktop'}
-                      </span>
-                      {observed.browser_url && (
-                        <span className="text-[11px] font-mono text-[#8e8e93]">{observed.browser_url}</span>
-                      )}
-                      <span className="text-[11px] text-[#636366]">
-                        Resolução {screenWidth}×{screenHeight} · {observed.input_available ? 'Input autorizado' : 'Somente leitura'}
-                        {observed.frame_sha256 ? ` · SHA ${observed.frame_sha256.slice(0, 10)}` : ''}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Real Set-of-Mark Bounding Pins when targets include coordinates */}
-                  {targets.map((target) => {
-                    if (!target.bounds) return null;
-                    const isSelected = selectedTargetIdx === target.index;
-                    return (
-                      <div
-                        key={`pin-${target.index}`}
-                        style={{
-                          left: `${target.bounds.left}%`,
-                          top: `${target.bounds.top}%`,
-                          width: `${target.bounds.width}%`,
-                          height: `${target.bounds.height}%`,
-                        }}
-                        className="som-box"
-                      >
-                        <span
-                          className="som-pin"
-                          style={
-                            isSelected
-                              ? { borderColor: '#30d158', color: '#a7f3d0' }
-                              : undefined
-                          }
-                        >
-                          {target.index}
+                <div
+                  className="relative flex-1 min-h-[210px] rounded-xl overflow-hidden border border-white/10 bg-[#0c0d11] flex items-center justify-center"
+                  style={{ containerType: 'size' }}
+                >
+                  <div
+                    data-testid="computer-som-stage"
+                    className="relative max-h-full max-w-full flex items-center justify-center"
+                    style={{
+                      aspectRatio: `${screenWidth} / ${screenHeight}`,
+                      width: `min(100cqw, calc(100cqh * ${screenWidth} / ${screenHeight}))`,
+                      height: `min(100cqh, calc(100cqw * ${screenHeight} / ${screenWidth}))`,
+                    }}
+                  >
+                    {previewImageSrc ? (
+                      <img
+                        src={previewImageSrc}
+                        alt="Último frame observado pelo Computer Agent"
+                        className="block h-full w-full"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center gap-1.5 text-center px-6">
+                        <span className="text-[12.5px] font-medium text-[#e5e5ea]">
+                          {observed.active_window_title || observed.browser_title || 'Superfície Desktop'}
+                        </span>
+                        {observed.browser_url && (
+                          <span className="text-[11px] font-mono text-[#8e8e93]">{observed.browser_url}</span>
+                        )}
+                        <span className="text-[11px] text-[#636366]">
+                          Resolução {screenWidth}×{screenHeight} · {observed.input_available ? 'Input autorizado' : 'Somente leitura'}
+                          {observed.frame_sha256 ? ` · SHA ${observed.frame_sha256.slice(0, 10)}` : ''}
                         </span>
                       </div>
-                    );
-                  })}
+                    )}
+
+                    {/* Real Set-of-Mark Bounding Pins when targets include coordinates */}
+                    {targets.map((target) => {
+                      if (!target.bounds) return null;
+                      const isSelected = selectedTargetIdx === target.index;
+                      return (
+                        <div
+                          key={`pin-${target.index}`}
+                          style={{
+                            left: `${target.bounds.left}%`,
+                            top: `${target.bounds.top}%`,
+                            width: `${target.bounds.width}%`,
+                            height: `${target.bounds.height}%`,
+                            ...(isSelected
+                              ? {
+                                  borderColor: 'rgba(48, 209, 88, 0.95)',
+                                  backgroundColor: 'rgba(48, 209, 88, 0.14)',
+                                }
+                              : {}),
+                          }}
+                          className="som-box"
+                        >
+                          <span
+                            className="som-pin"
+                            style={
+                              isSelected
+                                ? { borderColor: '#30d158', color: '#a7f3d0' }
+                                : undefined
+                            }
+                          >
+                            {target.index}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Detected Real UIA / DOM Targets Strip */}
