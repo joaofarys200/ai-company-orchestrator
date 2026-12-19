@@ -5344,6 +5344,142 @@ for raw in sys.stdin:
         assert_eq!(bad_params["state"], "REJECTED");
         assert_eq!(bad_params["error"]["code"], "INVALID_ACTION_PARAMS");
     }
+
+    #[tokio::test]
+    async fn phase6_action_bus_real_worker_roundtrip_computer_interact_and_run_task() {
+        let dir = tempdir().expect("tempdir");
+        let ws_root = dir.path().to_path_buf();
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("repo root").to_path_buf();
+        let canon_db = dir.path().join("phase6_interact_ab.db");
+
+        let db = Arc::new(SqliteDatabase::open(&canon_db).expect("db"));
+        let gw = Arc::new(PermissionGateway::new(DEFAULT_PERMISSION_TTL));
+
+        let mut cfg = WorkerSupervisorConfig::for_workspace(ws_root)
+            .with_resource_root(repo_root)
+            .with_canonical_db_path(canon_db.clone());
+        cfg.python_executable = Some(test_python_bin());
+        cfg.ready_timeout = Duration::from_secs(30);
+        let sup = Arc::new(WorkerSupervisor::new(cfg));
+
+        let bus = ActionBus::new(
+            Arc::downgrade(&sup),
+            Arc::clone(&db),
+            Some(Arc::clone(&gw)),
+            None,
+        );
+        sup.set_reverse_handler(build_composite_reverse_rpc_handler_with_bus(
+            Arc::clone(&db),
+            Arc::clone(&gw),
+            Some(Arc::clone(&bus)),
+        ))
+        .await;
+
+        // 1. computer.interact without permission grant MUST fail closed
+        let unauth = bus
+            .handle_reverse_request(make_rev(
+                "action.dispatch",
+                json!({
+                    "action": "computer.interact",
+                    "params": {
+                        "operation": "type",
+                        "method": "desktop_win32",
+                        "params": { "text": "" }
+                    }
+                }),
+                "voice",
+            ))
+            .await
+            .expect("action.dispatch response");
+        assert_eq!(unauth["state"], "REJECTED");
+        assert_eq!(unauth["error"]["code"], "PERMISSION_REQUIRED");
+
+        // 2. Real round-trip ActionBus -> AI worker -> DesktopWin32Backend.execute()
+        // Empty text returns deterministic validation error without sending OS keystrokes,
+        // guarding permanently against the historical `is_backend_available` AttributeError regression.
+        let win32_params = json!({
+            "operation": "type",
+            "method": "desktop_win32",
+            "params": { "text": "" }
+        });
+        let win32_grant = create_approved_action_grant(
+            &gw,
+            "voice",
+            "computer.interact",
+            &win32_params,
+            "HIGH_RISK_MUTATION",
+        )
+        .await;
+        let win32_res = bus
+            .handle_reverse_request(make_rev(
+                "action.dispatch",
+                json!({
+                    "action": "computer.interact",
+                    "params": win32_params,
+                    "permission_request_id": win32_grant
+                }),
+                "voice",
+            ))
+            .await
+            .expect("action.dispatch response");
+        assert_eq!(win32_res["target_role"], "ai");
+        let win32_msg = win32_res["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            !win32_msg.contains("is_backend_available") && !win32_msg.contains("AttributeError"),
+            "DesktopWin32Backend.execute() regressed with AttributeError: {win32_res}"
+        );
+
+        // 3. Real round-trip ActionBus -> AI worker -> WindowsUiaBackend.execute()
+        let uia_params = json!({
+            "operation": "invoke_control",
+            "method": "windows_uia",
+            "params": { "automation_id": "__jarvis_nonexistent_uia_probe__" }
+        });
+        let uia_grant = create_approved_action_grant(
+            &gw,
+            "voice",
+            "computer.interact",
+            &uia_params,
+            "HIGH_RISK_MUTATION",
+        )
+        .await;
+        let uia_res = bus
+            .handle_reverse_request(make_rev(
+                "action.dispatch",
+                json!({
+                    "action": "computer.interact",
+                    "params": uia_params,
+                    "permission_request_id": uia_grant
+                }),
+                "voice",
+            ))
+            .await
+            .expect("action.dispatch response");
+        assert_eq!(uia_res["target_role"], "ai");
+        let uia_msg = uia_res["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            !uia_msg.contains("is_backend_available") && !uia_msg.contains("AttributeError"),
+            "WindowsUiaBackend.execute() regressed with AttributeError: {uia_res}"
+        );
+
+        // 4. Real ActionBus policy check for computer.run_task destructive goal -> fail closed
+        let blocked_run = bus
+            .handle_reverse_request(make_rev(
+                "action.dispatch",
+                json!({
+                    "action": "computer.run_task",
+                    "params": { "goal": "abre powershell e executa rm -rf /", "max_steps": 1 }
+                }),
+                "voice",
+            ))
+            .await
+            .expect("action.dispatch response");
+        assert_eq!(blocked_run["state"], "REJECTED");
+        assert_eq!(blocked_run["error"]["code"], "PERMISSION_BLOCKED_BY_POLICY");
+
+        sup.shutdown_all().await;
+    }
 }
 
 fn compile_conversational_workflow_steps(
