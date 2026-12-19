@@ -202,6 +202,70 @@ fn is_dangerous_computer_action(params: &Value) -> Option<&'static str> {
     None
 }
 
+fn is_dangerous_computer_run_task(params: &Value) -> Option<&'static str> {
+    let mut texts = Vec::new();
+    collect_param_strings(params, &mut texts, 0);
+    for text in texts {
+        if let Some(reason) = is_destructive_operation(&text) {
+            return Some(reason);
+        }
+        let lower = text.trim().to_ascii_lowercase();
+        let normalized_keys = lower.replace('-', "+");
+        for critical_hotkey in [
+            "alt+f4",
+            "ctrl+alt+del",
+            "ctrl+alt+delete",
+            "win+r",
+            "win+x",
+            "ctrl+shift+esc",
+        ] {
+            if normalized_keys.contains(critical_hotkey) {
+                return Some("critical OS shortcut blocked in computer.run_task goal");
+            }
+        }
+        if lower.contains("javascript:") || lower.contains("data:text/html") {
+            return Some("unsafe URI scheme blocked in computer.run_task goal");
+        }
+        for blocklisted_cmd in [
+            "powershell",
+            "pwsh",
+            "cmd.exe",
+            "regedit",
+            "bcdedit",
+            "vssadmin",
+            "diskpart",
+            "taskkill /f",
+            "shutdown /",
+            "shutdown -",
+            "reg delete",
+            "net user",
+            "net localgroup",
+            "schtasks",
+            "certutil",
+            "bitsadmin",
+            "mshta",
+            "remove-item",
+            "invoke-expression",
+            "invoke-webrequest",
+            "del /f",
+            "erase /f",
+            "rd /s",
+            "rmdir /s",
+            "format c:",
+            "dd if=",
+            "mkfs.",
+            "chmod -r 777 /",
+            "sudo rm",
+            "> /dev/sd",
+        ] {
+            if lower.contains(blocklisted_cmd) {
+                return Some("blocklisted administrative or destructive command in computer.run_task goal");
+            }
+        }
+    }
+    None
+}
+
 fn is_dangerous_local_app_target(params: &Value) -> Option<&'static str> {
     let mut texts = Vec::new();
     collect_param_strings(params, &mut texts, 0);
@@ -262,6 +326,20 @@ pub fn authoritative_floor_risk(tool_or_action: &str, params_opt: Option<&Value>
         | "computer.perceive"
         | "orchestration.plan"
         | "orchestration.query" => PermissionRiskLevel::ReadOnly,
+        // Security invariant for `computer.run_task`:
+        // Destructive or command-blocklisted goals fail closed as `CRITICAL_MUTATION`.
+        // Safe goals dispatch the planning/perception loop at `READ_ONLY` (preventing redundant
+        // double HITL popups) ONLY because EVERY mutating desktop step inside AIWorker
+        // `_action_computer_run_task` (`ChatMissionBridge._handle_computer_action`) MUST
+        // independently request and obtain single-use human approval from Rust `PermissionGateway`
+        // (`request_approval` + `computer.interact`) before executing any UI/input action.
+        "computer.run_task" => {
+            if is_dangerous_computer_run_task(params_opt.unwrap_or(&Value::Null)).is_some() {
+                PermissionRiskLevel::CriticalMutation
+            } else {
+                PermissionRiskLevel::ReadOnly
+            }
+        }
         "study.execute" => {
             let tool_name = params_opt
                 .and_then(|v| v.get("tool_name"))
@@ -373,6 +451,21 @@ pub fn evaluate_action_policy(
         }
     }
 
+    if action_norm == "computer.run_task" {
+        if let Some(reason) = is_dangerous_computer_run_task(params) {
+            return ActionPolicyEvaluation {
+                effective_risk: PermissionRiskLevel::CriticalMutation,
+                requires_explicit_grant: false,
+                requires_human_approval: false,
+                is_auto_permitted: false,
+                is_blocked_by_policy: true,
+                allow_read_only_prompt_grant: false,
+                reason: format!("Blocked by Computer Agent task security policy: {reason}."),
+                initial_status: PermissionRequestStatus::BlockedByPolicy,
+            };
+        }
+    }
+
     let known_action = matches!(
         action_norm,
         "app.open_local"
@@ -385,6 +478,7 @@ pub fn evaluate_action_policy(
             | "workflow.execute"
             | "computer.perceive"
             | "computer.interact"
+            | "computer.run_task"
             | "orchestration.plan"
             | "orchestration.query"
             | "orchestration.execute"
