@@ -259,6 +259,7 @@ class DomainWorkerRuntime:
             correlation_id: str | None = None,
             study_context: dict | None = None,
             chat_session_id: str | None = None,
+            screen_context: dict | None = None,
         ) -> None:
             from backend.services.orchestration_runtime import (
                 OrchestrationCallbacks,
@@ -293,6 +294,7 @@ class DomainWorkerRuntime:
                     build_template_payload=lambda name: build_template_payload(
                         name, agents_module=getattr(svc, "agents", None)
                     ),
+                    get_computer_agent=self._computer_agent_instance,
                 ),
                 conversation_history=self._conversation_history,
                 logger=self.logger,
@@ -304,6 +306,7 @@ class DomainWorkerRuntime:
                 correlation_id=correlation_id,
                 study_context=study_context,
                 chat_session_id=chat_session_id,
+                screen_context=screen_context,
             )
 
         async def _handle_slash_command(
@@ -620,9 +623,6 @@ class DomainWorkerRuntime:
             from backend.websocket.handlers.sentinel import SentinelWebSocketHandler
             from intelligence.coding_session import CodingSessionService
             from intelligence.project_context import ProjectContextService
-            from security.permission_gateway.gateway import (
-                get_permission_gateway_service,
-            )
             from security.sentinel.watchdog import SentinelWatchdogService
 
             project_ctx = ProjectContextService()
@@ -673,9 +673,12 @@ class DomainWorkerRuntime:
                 ).routes(),
                 domain="sentinel",
             )
+            # Wire PermissionGatewayWebSocketHandler without injecting a local Python gateway
+            # so production Rust worker mode delegates authoritatively via PermissionBridgeClient
+            # (Rust PermissionGateway) with zero local-store bypass.
             dispatcher.register_many(
                 PermissionGatewayWebSocketHandler(
-                    gateway=get_permission_gateway_service(),
+                    gateway=None,
                     connections=self.connections,
                 ).routes(),
                 domain="permissions",
@@ -1217,6 +1220,11 @@ class DomainWorkerRuntime:
                 if action == "computer.interact":
                     res = await self._action_computer_interact(
                         ctx, request_id, operation_id, caller_role, hop_count, visited_roles, action_params, meta
+                    )
+                    return res.to_dict()
+                if action == "computer.run_task":
+                    res = await self._action_computer_run_task(
+                        ctx, request_id, operation_id, caller_role, hop_count, visited_roles, action_params
                     )
                     return res.to_dict()
 
@@ -1936,6 +1944,9 @@ class DomainWorkerRuntime:
 
         # When dispatched through Rust ActionBus, Rust already authorized & consumed rust_perm_id.
         # Keep replay guard and dangerous-input detection active; never bypass when grant is missing.
+        # Pass the per-call evaluator into interact() (inside self._lock) instead of mutating
+        # shared instance state on base_agent, preventing concurrent request clobbering/leaks.
+        call_evaluator: Any = None
         if rust_perm_id and meta.get("request_id"):
             async def _rust_bus_evaluator(**kwargs: Any) -> dict[str, Any]:
                 supplied = str(kwargs.get("permission_request_id") or "").strip()
@@ -1951,9 +1962,7 @@ class DomainWorkerRuntime:
                     "reason": "Grant verificável do PermissionGateway em falta.",
                 }
 
-            base_agent._permission_evaluator = _rust_bus_evaluator
-        else:
-            base_agent._permission_evaluator = None
+            call_evaluator = _rust_bus_evaluator
 
         interaction_params = dict(params.get("params") or {})
         for flat_key in (
@@ -1966,6 +1975,7 @@ class DomainWorkerRuntime:
             "text",
             "keys",
             "hotkey",
+            "window_title",
             "x",
             "y",
             "delta_x",
@@ -1986,6 +1996,7 @@ class DomainWorkerRuntime:
             permission_request_id=rust_perm_id,
             caller_role=caller_role or "ai",
             rpc_server=rpc_srv,
+            permission_evaluator=call_evaluator,
         )
         res_dict = outcome.to_dict()
         res_dict["context"] = base_agent.context.to_dict()
@@ -2020,6 +2031,230 @@ class DomainWorkerRuntime:
                     "details": res_dict,
                 }
             ),
+        )
+
+    async def _action_computer_run_task(
+        self,
+        ctx: WorkerContext,
+        request_id: str,
+        operation_id: str | None,
+        caller_role: str | None,
+        hop_count: int,
+        visited_roles: list[str],
+        params: dict[str, Any],
+    ) -> Any:
+        """Governed multi-step Computer Agent execution delegating to ChatMissionBridge._handle_computer_action.
+
+        Every mutating desktop step inside `_handle_computer_action` independently obtains
+        explicit HITL approval via Rust `PermissionGateway` (`request_approval` + `computer.interact`).
+        """
+        from backend.services.chat_mission_bridge import (
+            ChatIntentType,
+            ChatMissionBridge,
+            ResolvedChatRequest,
+        )
+        from backend.services.model_service import ModelExecutionService
+        from workers.common.action_bus import ActionResult, ActionState
+        from workers.common.stdio_rpc import get_active_rpc_server
+
+        ctx.raise_if_cancelled()
+        goal = str(params.get("goal") or "").strip()
+        if not goal:
+            return ActionResult.rejected(
+                "computer.run_task",
+                "Parâmetro 'goal' obrigatório para computer.run_task.",
+                code="INVALID_PARAMS",
+                request_id=request_id,
+                target_role=self.worker_type,
+                caller_role=caller_role,
+            )
+        if len(goal) > 2048:
+            return ActionResult.rejected(
+                "computer.run_task",
+                "Parâmetro 'goal' excede o limite de 2048 caracteres.",
+                code="INVALID_PARAMS",
+                request_id=request_id,
+                target_role=self.worker_type,
+                caller_role=caller_role,
+            )
+
+        raw_max_steps = params.get("max_steps")
+        if raw_max_steps is None:
+            max_steps = 5
+        elif isinstance(raw_max_steps, bool) or not isinstance(raw_max_steps, int) or not (1 <= raw_max_steps <= 6):
+            return ActionResult.rejected(
+                "computer.run_task",
+                "Parâmetro 'max_steps' deve ser um inteiro entre 1 e 6.",
+                code="INVALID_PARAMS",
+                request_id=request_id,
+                target_role=self.worker_type,
+                caller_role=caller_role,
+            )
+        else:
+            max_steps = raw_max_steps
+
+        svc = self._ensure_ai_services()
+        models = ModelExecutionService(svc.model_harness)
+        correlation_id = str(operation_id or request_id)
+        rpc_srv = get_active_rpc_server()
+        emitted: list[dict[str, Any]] = []
+
+        async def _hook(msg: dict[str, Any]) -> None:
+            normalized = normalize_ws_message(msg) if isinstance(msg.get("type"), str) else dict(msg)
+            if request_id and not normalized.get("request_id"):
+                normalized["request_id"] = request_id
+            emitted.append(normalized)
+            if rpc_srv is not None:
+                try:
+                    rpc_srv.writer.send_worker_event(normalized)
+                except Exception as emit_exc:
+                    self.logger.debug("computer_run_task_event_emit_failed err=%s", emit_exc)
+
+        async def _broadcast_state(val: str) -> None:
+            await self.connections.broadcast({"type": "state", "value": val})
+
+        bridge = ChatMissionBridge(
+            mission_state=getattr(svc.mission_planner, "mission_state", None) if svc.mission_planner else None,  # type: ignore[arg-type]
+            project_context=getattr(svc, "project_context", None),
+            orchestration_service=SimpleNamespace(models=models),
+            connections=self.connections,
+            callbacks=SimpleNamespace(
+                broadcast_state=_broadcast_state,
+                get_computer_agent=self._computer_agent_instance,
+            ),
+            logger=self.logger,
+        )
+
+        resolved = ResolvedChatRequest(
+            raw_prompt=goal,
+            intent=ChatIntentType.COMPUTER_ACTION,
+            title=goal[:80] or "Tarefa de Ecrã",
+            objective=goal,
+            planned_action="computer_agent_action",
+            requires_mission=False,
+            requires_model=True,
+            requires_approval=True,
+            context_reference={
+                "screen_context": {
+                    "active_domain": "screen",
+                    "source": caller_role or "voice",
+                }
+            },
+        )
+
+        ctx.emit_progress("running", 0.0, message=f"A iniciar tarefa de computador: {goal[:80]}")
+        token_ctx = _active_ctx_var.set(ctx)
+        self.connections.add_broadcast_hook(_hook)
+        try:
+            outcome = await bridge._handle_computer_action(
+                prompt=goal,
+                resolved=resolved,
+                correlation_id=correlation_id,
+                screen_context={"active_domain": "screen", "source": caller_role or "voice"},
+                max_steps=max_steps,
+            )
+        except (asyncio.CancelledError, TaskCancelledError):
+            raise
+        except Exception as exc:
+            return ActionResult(
+                request_id=request_id,
+                action="computer.run_task",
+                state=ActionState.FAILED,
+                target_role=self.worker_type,
+                caller_role=caller_role,
+                operation_id=operation_id,
+                hop_count=hop_count,
+                visited_roles=visited_roles,
+                result={
+                    "status": "FAILED",
+                    "goal": goal,
+                    "steps_executed": [],
+                    "steps_count": 0,
+                    "correlation_id": correlation_id,
+                    "events_emitted": len(emitted),
+                },
+                error={
+                    "code": "COMPUTER_TASK_FAILED",
+                    "message": str(exc) or exc.__class__.__name__,
+                },
+            )
+        finally:
+            self.connections.remove_broadcast_hook(_hook)
+            _active_ctx_var.reset(token_ctx)
+
+        outcome_dict = dict(outcome) if isinstance(outcome, Mapping) else {}
+        status_upper = str(outcome_dict.get("status") or "FAILED").strip().upper()
+        steps_executed = list(outcome_dict.get("steps_executed") or [])
+        summary_text = str(
+            outcome_dict.get("result")
+            or outcome_dict.get("reason")
+            or outcome_dict.get("error")
+            or ""
+        ).strip()
+
+        base_payload: dict[str, Any] = {
+            "status": status_upper,
+            "goal": goal,
+            "steps_executed": steps_executed,
+            "steps_count": len(steps_executed),
+            "summary": summary_text,
+            "correlation_id": correlation_id,
+            "events_emitted": len(emitted),
+        }
+
+        if status_upper == "COMPLETED":
+            return ActionResult(
+                request_id=request_id,
+                action="computer.run_task",
+                state=ActionState.SUCCEEDED,
+                target_role=self.worker_type,
+                caller_role=caller_role,
+                operation_id=operation_id,
+                hop_count=hop_count,
+                visited_roles=visited_roles,
+                result=base_payload,
+            )
+
+        if status_upper in {"REFUSED", "REJECTED", "WAITING_FOR_APPROVAL"}:
+            reason_msg = summary_text or "Tarefa de computador recusada ou bloqueada pelo PermissionGateway."
+            reason_lower = reason_msg.lower()
+            if status_upper == "WAITING_FOR_APPROVAL":
+                err_code = "PERMISSION_GATEWAY_UNAVAILABLE"
+            elif "política" in reason_lower or "policy" in reason_lower or "bloquead" in reason_lower:
+                err_code = "PERMISSION_BLOCKED_BY_POLICY"
+            else:
+                err_code = "PERMISSION_DENIED"
+            return ActionResult(
+                request_id=request_id,
+                action="computer.run_task",
+                state=ActionState.REJECTED,
+                target_role=self.worker_type,
+                caller_role=caller_role,
+                operation_id=operation_id,
+                hop_count=hop_count,
+                visited_roles=visited_roles,
+                result=base_payload,
+                error={
+                    "code": err_code,
+                    "message": reason_msg,
+                },
+            )
+
+        err_msg = summary_text or "Falha ao executar tarefa multi-passo no computador."
+        return ActionResult(
+            request_id=request_id,
+            action="computer.run_task",
+            state=ActionState.FAILED,
+            target_role=self.worker_type,
+            caller_role=caller_role,
+            operation_id=operation_id,
+            hop_count=hop_count,
+            visited_roles=visited_roles,
+            result=base_payload,
+            error={
+                "code": "COMPUTER_TASK_FAILED",
+                "message": err_msg,
+            },
         )
 
     async def _action_orchestration_plan(

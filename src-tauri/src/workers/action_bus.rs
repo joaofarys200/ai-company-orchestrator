@@ -704,6 +704,30 @@ fn validate_computer_interact(params: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_computer_run_task(params: &Value) -> Result<(), String> {
+    let Some(obj) = params.as_object() else {
+        return Err("'params' tem de ser um objeto JSON".to_string());
+    };
+    reject_unknown_keys(obj, &["goal", "max_steps"])?;
+    let Some(goal) = check_optional_non_empty_str(obj, "goal", 8192)? else {
+        return Err("'goal' é obrigatório em computer.run_task".to_string());
+    };
+    if goal.chars().count() > 2048 {
+        return Err("Parâmetro 'goal' excede limite de 2048 caracteres".to_string());
+    }
+    if let Some(ms) = obj.get("max_steps") {
+        if !ms.is_null() {
+            let Some(n) = ms.as_u64() else {
+                return Err("'max_steps' tem de ser um inteiro entre 1 e 6".to_string());
+            };
+            if !(1..=6).contains(&n) {
+                return Err("'max_steps' tem de estar entre 1 e 6".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_orchestration_plan(params: &Value) -> Result<(), String> {
     let Some(obj) = params.as_object() else {
         return Err("'params' tem de ser um objeto JSON".to_string());
@@ -905,6 +929,16 @@ fn find_action_spec(name: &str) -> Option<&'static ActionSpec> {
             default_timeout_ms: 45_000,
             max_timeout_ms: 120_000,
             validate: validate_computer_interact,
+        },
+        ActionSpec {
+            name: "computer.run_task",
+            target: ActionTarget::Worker(WorkerPoolRole::Ai),
+            allowed_callers: &["voice", "mission", "workflow", "echo"],
+            allow_self_call: false,
+            async_capable: true,
+            default_timeout_ms: 120_000,
+            max_timeout_ms: 300_000,
+            validate: validate_computer_run_task,
         },
         ActionSpec {
             name: "orchestration.plan",
@@ -5154,6 +5188,161 @@ for raw in sys.stdin:
         );
 
         sup.shutdown_all().await;
+    }
+
+    #[test]
+    fn computer_run_task_schema_and_policy_block_destructive_goals() {
+        // 1. Strict schema validation
+        assert!(validate_computer_run_task(&json!({ "goal": "muta o X no Discord" })).is_ok());
+        assert!(
+            validate_computer_run_task(&json!({ "goal": "foca o Discord e clica em silenciar", "max_steps": 1 })).is_ok()
+        );
+        assert!(
+            validate_computer_run_task(&json!({ "goal": "abre definições", "max_steps": 6 })).is_ok()
+        );
+        assert!(validate_computer_run_task(&json!({})).is_err());
+        assert!(validate_computer_run_task(&json!({ "goal": "   " })).is_err());
+        assert!(validate_computer_run_task(&json!({ "goal": "a".repeat(2049) })).is_err());
+        assert!(validate_computer_run_task(&json!({ "goal": "ok", "max_steps": 0 })).is_err());
+        assert!(validate_computer_run_task(&json!({ "goal": "ok", "max_steps": 7 })).is_err());
+        assert!(validate_computer_run_task(&json!({ "goal": "ok", "max_steps": "3" })).is_err());
+        assert!(validate_computer_run_task(&json!({ "goal": "ok", "extra": true })).is_err());
+
+        // 2. Allowlist spec invariants
+        let spec = find_action_spec("computer.run_task").expect("computer.run_task registered");
+        assert!(matches!(spec.target, ActionTarget::Worker(WorkerPoolRole::Ai)));
+        assert_eq!(spec.allowed_callers, &["voice", "mission", "workflow", "echo"]);
+        assert!(!spec.allow_self_call);
+        assert!(spec.async_capable);
+        assert_eq!(spec.default_timeout_ms, 120_000);
+        assert_eq!(spec.max_timeout_ms, 300_000);
+
+        // 3. Policy evaluation: safe goal dispatches as READ_ONLY planning (per-step HITL inside AIWorker)
+        let safe_eval = crate::permissions::policy::evaluate_action_policy(
+            "computer.run_task",
+            &json!({ "goal": "muta o Joao no Discord", "max_steps": 4 }),
+            None,
+        );
+        assert!(!safe_eval.is_blocked_by_policy);
+        assert!(safe_eval.is_auto_permitted);
+        assert_eq!(
+            safe_eval.effective_risk,
+            crate::permissions::policy::PermissionRiskLevel::ReadOnly
+        );
+
+        // 4. Policy evaluation: destructive / blocklisted goals fail closed as CRITICAL_MUTATION
+        for evil_goal in [
+            "executa rm -rf / no terminal",
+            "apaga todo o disco do computador",
+            "abre powershell e corre remove-item -force",
+            "pressiona alt+f4 na janela ativa",
+            "navega para javascript:alert(1)",
+            "abre regedit e altera hklm",
+        ] {
+            let blocked = crate::permissions::policy::evaluate_action_policy(
+                "computer.run_task",
+                &json!({ "goal": evil_goal }),
+                Some("READ_ONLY"),
+            );
+            assert!(
+                blocked.is_blocked_by_policy,
+                "expected computer.run_task goal to be blocked: {evil_goal}"
+            );
+            assert_eq!(
+                blocked.effective_risk,
+                crate::permissions::policy::PermissionRiskLevel::CriticalMutation
+            );
+            assert!(!blocked.is_auto_permitted);
+        }
+    }
+
+    #[tokio::test]
+    async fn computer_run_task_action_bus_acls_and_fail_closed_policy() {
+        let dir = tempdir().expect("tempdir");
+        let db = Arc::new(SqliteDatabase::open(dir.path().join("comp_run_task.db")).expect("db"));
+        let gw = Arc::new(PermissionGateway::new(DEFAULT_PERMISSION_TTL));
+        let supervisor = Arc::new(WorkerSupervisor::new(WorkerSupervisorConfig::for_workspace(
+            dir.path().to_path_buf(),
+        )));
+        let bus = ActionBus::new(
+            Arc::downgrade(&supervisor),
+            Arc::clone(&db),
+            Some(Arc::clone(&gw)),
+            None,
+        );
+
+        // Disallowed caller `study` -> CALLER_NOT_ALLOWED
+        let study_res = bus
+            .handle_reverse_request(make_rev(
+                "action.dispatch",
+                json!({
+                    "action": "computer.run_task",
+                    "params": { "goal": "muta o X no Discord" }
+                }),
+                "study",
+            ))
+            .await
+            .expect("rejected envelope");
+        assert_eq!(study_res["state"], "REJECTED");
+        assert_eq!(study_res["error"]["code"], "CALLER_NOT_ALLOWED");
+
+        // Self-call from `ai` -> SELF_CALL_FORBIDDEN
+        let self_res = bus
+            .handle_reverse_request(make_rev(
+                "action.dispatch",
+                json!({
+                    "action": "computer.run_task",
+                    "params": { "goal": "muta o X no Discord" }
+                }),
+                "ai",
+            ))
+            .await
+            .expect("rejected envelope");
+        assert_eq!(self_res["state"], "REJECTED");
+        assert_eq!(self_res["error"]["code"], "SELF_CALL_FORBIDDEN");
+
+        // Disallowed caller `ui` -> CALLER_NOT_ALLOWED
+        let ui_res = bus
+            .dispatch_from_ui(
+                "computer.run_task",
+                json!({ "goal": "muta o X no Discord" }),
+                None,
+                Some("req-ui-comp-run-task"),
+                false,
+            )
+            .await;
+        assert_eq!(ui_res.state, ActionState::Rejected);
+        assert_eq!(ui_res.error.as_ref().unwrap().code, "CALLER_NOT_ALLOWED");
+
+        // Allowed caller `voice` with destructive goal -> PERMISSION_BLOCKED_BY_POLICY
+        let evil_res = bus
+            .handle_reverse_request(make_rev(
+                "action.dispatch",
+                json!({
+                    "action": "computer.run_task",
+                    "params": { "goal": "abre powershell e executa rm -rf /" }
+                }),
+                "voice",
+            ))
+            .await
+            .expect("rejected envelope");
+        assert_eq!(evil_res["state"], "REJECTED");
+        assert_eq!(evil_res["error"]["code"], "PERMISSION_BLOCKED_BY_POLICY");
+
+        // Allowed caller `voice` with invalid max_steps -> INVALID_ACTION_PARAMS
+        let bad_params = bus
+            .handle_reverse_request(make_rev(
+                "action.dispatch",
+                json!({
+                    "action": "computer.run_task",
+                    "params": { "goal": "muta o X no Discord", "max_steps": 99 }
+                }),
+                "voice",
+            ))
+            .await
+            .expect("rejected envelope");
+        assert_eq!(bad_params["state"], "REJECTED");
+        assert_eq!(bad_params["error"]["code"], "INVALID_ACTION_PARAMS");
     }
 }
 

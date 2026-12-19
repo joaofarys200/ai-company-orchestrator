@@ -395,3 +395,228 @@ def test_voice_directive_concrete_workflow_request_plans_steps_without_auto_exec
         mock_orch.assert_not_awaited()
 
     asyncio.run(_run())
+
+
+def test_computer_run_task_tool_hub_catalog_budget_and_voice_dispatch():
+    from services.gemini_tool_hub import LOCAL_DOMAIN_TOOL_BUDGETS
+
+    hub = GeminiToolHub()
+    spec = hub.get_tool("computer_run_task")
+    assert spec is not None
+    assert spec.domain == "computer"
+    assert spec.action == "computer.run_task"
+    assert spec.risk_level == "READ_ONLY"
+    assert spec.requires_human_approval is False
+    assert spec.async_capable is True
+
+    # Included in focused local screen tool budget (total 5 tools, strictly within 4..6)
+    screen_budget = LOCAL_DOMAIN_TOOL_BUDGETS["screen"]
+    assert "computer_run_task" in screen_budget
+    assert len(screen_budget) == 5
+
+    async def _run():
+        captured: list[tuple[str, dict, dict]] = []
+
+        class _FakeBus:
+            @staticmethod
+            async def dispatch_action(action, params, **kwargs):
+                captured.append((action, params, kwargs))
+                return ActionResult(
+                    request_id="req-comp-task-1",
+                    action=action,
+                    state=ActionState.SUCCEEDED,
+                    operation_id="op-comp-task-1",
+                    result={
+                        "status": "COMPLETED",
+                        "goal": params["goal"],
+                        "steps_executed": [
+                            {"operation": "click", "target": "Mutar", "status": "SUCCEEDED", "summary": "ok"}
+                        ],
+                    },
+                )
+
+        # Even if PermissionGateway pre-gate fails, READ_ONLY dispatch goes straight to ActionBus
+        # (because Rust ActionBus enforces destructive policy & AIWorker gates every step via HITL).
+        class _UnusedPreGate:
+            @staticmethod
+            async def create_request(**_kwargs):
+                raise AssertionError("computer_run_task must not trigger redundant pre-gate popup")
+
+        hub_local = GeminiToolHub(action_bus_client=_FakeBus, permission_client=_UnusedPreGate)
+
+        # Schema & privilege validation
+        missing_goal = await hub_local.execute_tool("computer_run_task", {})
+        assert missing_goal.status == "ERROR"
+        assert missing_goal.error_code == "INVALID_ARGUMENTS"
+
+        bad_steps = await hub_local.execute_tool("computer_run_task", {"goal": "muta o X", "max_steps": 9})
+        assert bad_steps.status == "ERROR"
+        assert bad_steps.error_code == "INVALID_ARGUMENTS"
+
+        evil_priv = await hub_local.execute_tool(
+            "computer_run_task", {"goal": "muta o X", "auto_approve": True}
+        )
+        assert evil_priv.status == "DENIED"
+        assert evil_priv.error_code == "FORBIDDEN_PRIVILEGE_FIELD"
+
+        # Valid dispatch routes via ActionBus with 120_000ms default timeout
+        ok_res = await hub_local.execute_tool(
+            "computer_run_task", {"goal": "  muta o X no Discord  ", "max_steps": 4}
+        )
+        assert ok_res.status == "OK"
+        assert ok_res.action == "computer.run_task"
+        assert captured[0][0] == "computer.run_task"
+        assert captured[0][1] == {"goal": "muta o X no Discord", "max_steps": 4}
+        assert captured[0][2]["timeout_ms"] == 120_000
+
+        # GeminiLiveService declares & permits computer_run_task in safe voice mode
+        with patch.dict(
+            os.environ,
+            {"VOICE_ALLOW_TOOLS": "false", "VOICE_ALLOW_READONLY_TOOLS": "true"},
+            clear=False,
+        ):
+            svc = GeminiLiveService("dummy-key", tool_hub=hub_local)
+            assert svc.is_tool_allowed("computer_run_task") is True
+            decls = svc.get_gemini_tools()[0]["functionDeclarations"]
+            assert any(d["name"] == "computer_run_task" for d in decls)
+
+    asyncio.run(_run())
+
+
+def test_ai_worker_computer_run_task_dispatch_honest_states():
+    from backend.services.chat_mission_bridge import ChatMissionBridge
+    from workers.common.domain_bridge import DomainWorkerRuntime
+    from workers.common.stdio_rpc import ProtocolFrameWriter, WorkerContext
+
+    class _DummyStream:
+        def write(self, _data: str) -> None:
+            return None
+
+        def flush(self) -> None:
+            return None
+
+    def _make_ctx(req_id: str) -> WorkerContext:
+        writer = ProtocolFrameWriter(_DummyStream())  # type: ignore[arg-type]
+        srv = SimpleNamespace(writer=writer)
+        task = SimpleNamespace(
+            request_id=req_id,
+            cancel_event=asyncio.Event(),
+            cancel_reason=None,
+            partial_parts=[],
+        )
+        return WorkerContext(request_id=req_id, server=srv, active_task=task)  # type: ignore[arg-type]
+
+    async def _run():
+        runtime = DomainWorkerRuntime("ai")
+        runtime._services = SimpleNamespace(
+            project_root=runtime.project_root,
+            model_harness=object(),
+            project_context=None,
+            mission_planner=None,
+        )
+
+        # 1. SUCCEEDED delegation with steps_executed
+        with patch.object(
+            ChatMissionBridge,
+            "_handle_computer_action",
+            new=AsyncMock(
+                return_value={
+                    "status": "COMPLETED",
+                    "intent": "COMPUTER_ACTION",
+                    "steps_executed": [
+                        {"operation": "focus_window", "target": "Discord", "status": "SUCCEEDED", "summary": "focado"},
+                        {"operation": "click", "target": "Mutar", "status": "SUCCEEDED", "summary": "mutado"},
+                    ],
+                    "result": "Tarefa concluída com sucesso.",
+                    "correlation_id": "op-1",
+                }
+            ),
+        ) as mock_handle:
+            res_ok = await runtime.rpc_execute_action(
+                _make_ctx("req-comp-ok"),
+                {
+                    "action": "computer.run_task",
+                    "params": {"goal": "muta o X no Discord", "max_steps": 4},
+                    "_action_bus": {
+                        "request_id": "req-comp-ok",
+                        "operation_id": "op-1",
+                        "caller_role": "voice",
+                        "hop_count": 1,
+                        "visited_roles": ["voice", "ai"],
+                    },
+                },
+            )
+            mock_handle.assert_awaited_once()
+            assert mock_handle.await_args.kwargs["max_steps"] == 4
+            assert mock_handle.await_args.kwargs["prompt"] == "muta o X no Discord"
+
+        assert res_ok["state"] == "SUCCEEDED"
+        assert res_ok["action"] == "computer.run_task"
+        assert len(res_ok["result"]["steps_executed"]) == 2
+        assert res_ok["result"]["steps_count"] == 2
+
+        # 2. REJECTED when operator denies HITL or policy blocks
+        with patch.object(
+            ChatMissionBridge,
+            "_handle_computer_action",
+            new=AsyncMock(
+                return_value={
+                    "status": "REFUSED",
+                    "intent": "COMPUTER_ACTION",
+                    "reason": "Ação recusada pelo operador no PermissionGateway.",
+                    "steps_executed": [],
+                    "correlation_id": "op-2",
+                }
+            ),
+        ):
+            res_rej = await runtime.rpc_execute_action(
+                _make_ctx("req-comp-rej"),
+                {
+                    "action": "computer.run_task",
+                    "params": {"goal": "muta o X no Discord"},
+                    "_action_bus": {
+                        "request_id": "req-comp-rej",
+                        "operation_id": "op-2",
+                        "caller_role": "voice",
+                        "hop_count": 1,
+                        "visited_roles": ["voice", "ai"],
+                    },
+                },
+            )
+        assert res_rej["state"] == "REJECTED"
+        assert res_rej["error"]["code"] == "PERMISSION_DENIED"
+        assert res_rej["result"]["steps_executed"] == []
+
+        # 3. FAILED when visual planner/capture fails
+        with patch.object(
+            ChatMissionBridge,
+            "_handle_computer_action",
+            new=AsyncMock(
+                return_value={
+                    "status": "FAILED",
+                    "intent": "COMPUTER_ACTION",
+                    "error": "Captura de ecrã indisponível.",
+                    "steps_executed": [],
+                    "correlation_id": "op-3",
+                }
+            ),
+        ):
+            res_fail = await runtime.rpc_execute_action(
+                _make_ctx("req-comp-fail"),
+                {
+                    "action": "computer.run_task",
+                    "params": {"goal": "muta o X no Discord"},
+                    "_action_bus": {
+                        "request_id": "req-comp-fail",
+                        "operation_id": "op-3",
+                        "caller_role": "voice",
+                        "hop_count": 1,
+                        "visited_roles": ["voice", "ai"],
+                    },
+                },
+            )
+        assert res_fail["state"] == "FAILED"
+        assert res_fail["error"]["code"] == "COMPUTER_TASK_FAILED"
+        assert "Captura" in res_fail["error"]["message"]
+
+    asyncio.run(_run())

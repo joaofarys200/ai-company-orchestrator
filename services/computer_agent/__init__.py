@@ -10,11 +10,14 @@ from services.computer_agent.context import (
 )
 from services.computer_agent.backends import (
     BackendCapabilities,
+    CdpBrowserBackend,
     DesktopWin32Backend,
     PlaywrightDomBackend,
     WindowsUiaBackend,
     classify_computer_action_risk,
     detect_dangerous_computer_input,
+    extract_uia_query_terms,
+    validate_cdp_loopback_url,
 )
 from services.computer_agent.perception import (
     ContinuousPerceptionLoop,
@@ -32,6 +35,7 @@ from services.computer_agent.agent import (
 __all__ = [
     "BackendCapabilities",
     "COMPUTER_NEXT_ACTION_SCHEMA",
+    "CdpBrowserBackend",
     "ComputerActionExecutionResult",
     "ComputerActionRecord",
     "ComputerAgent",
@@ -49,5 +53,7 @@ __all__ = [
     "compute_frame_hashes",
     "detect_dangerous_computer_input",
     "encode_bounded_preview_data_url",
+    "extract_uia_query_terms",
     "render_set_of_mark_image",
+    "validate_cdp_loopback_url",
 ]

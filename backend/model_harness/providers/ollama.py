@@ -40,6 +40,7 @@ class OllamaExecutionOptions:
     keep_alive: str | None = None
     require_readiness: bool = False
     require_done: bool = False
+    allow_reduced_context_retry: bool = True
     output_character_limit: int | None = None
     event_callback: ProviderEventCallback | None = None
     cancellation_check: Callable[[], bool] | None = None
@@ -85,6 +86,7 @@ class OllamaStructuredOutputUnsupportedError(
 
 _OLLAMA_GPU_SEM = threading.Semaphore(1)
 
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_OLLAMA_IMAGE_MAX_WIDTH = 1024
 DEFAULT_OLLAMA_IMAGE_MAX_BYTES = 220_000
 
@@ -564,7 +566,8 @@ class OllamaChatProvider:
                 raise
             except httpx.HTTPStatusError as exc:
                 if (
-                    not reduced_ctx_retried
+                    options.allow_reduced_context_retry
+                    and not reduced_ctx_retried
                     and exc.response.status_code >= 500
                     and (payload.get("options") or {}).get("num_ctx", 0) > 4096
                 ):

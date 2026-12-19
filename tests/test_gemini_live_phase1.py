@@ -754,3 +754,103 @@ def test_importing_gemini_live_does_not_load_dotenv_or_pollute_env():
     assert proc.returncode == 0, proc.stderr
     leaked = json.loads(proc.stdout.strip())
     assert leaked == {"GEMINI_API_KEY": None, "OBSIDIAN_VAULT_PATH": None, "VOICE_MODE": None}
+
+
+def test_idle_ambient_noise_gate_blocks_room_silence_flushes_preroll_and_preserves_barge_in():
+    """Hands-free noise gate prevents ambient low-RMS noise from flooding Gemini Live while preserving clean speech & barge-in."""
+    with patch.dict(
+        os.environ,
+        {
+            "VOICE_NOISE_GATE_ENABLED": "",
+            "VOICE_NOISE_GATE_RMS_THRESHOLD": "",
+            "VOICE_SPEECH_HANGOVER_MS": "",
+            "VOICE_ECHO_COOLDOWN_MS": "",
+        },
+        clear=False,
+    ):
+        svc = GeminiLiveService("test-key", mode="hands_free")
+        assert svc.noise_gate_enabled is True
+        assert svc.noise_gate_rms_threshold == 220.0
+        assert svc.speech_hangover_ms == 450.0
+        assert svc.echo_cooldown_ms >= 350
+
+        svc_single = GeminiLiveService("test-key", mode="single")
+        assert svc_single.noise_gate_enabled is False
+        svc_single.set_mode("hands_free", emit=False)
+        assert svc_single.noise_gate_enabled is True
+
+    # Setup prompt must guide Gemini Live to use computer_run_task(goal=...) for multi-step screen goals
+    setup_text = svc.build_setup_payload()["setup"]["systemInstruction"]["parts"][0]["text"]
+    assert "computer_run_task(goal=...)" in setup_text
+
+    loop = asyncio.new_event_loop()
+    svc.ws = object()
+    svc.is_running = True
+    svc._setup_complete = True
+    svc.echo_suppression = True
+    svc.interrupt_min_speech_ms = 40
+    svc.interrupt_cooldown_ms = 0
+    svc.interrupt_rms_threshold = 900.0
+    svc.vad = SimpleNamespace(is_speech=lambda _raw, _sr: True)
+
+    async def _drive() -> dict[str, int]:
+        svc.loop = asyncio.get_running_loop()
+        svc.send_queue = asyncio.Queue()
+
+        # 1. Idle ambient low-RMS noise frames (well below 220 RMS) MUST NOT flood send_queue
+        rng = np.random.default_rng(42)
+        for _ in range(30):
+            ambient = rng.integers(-90, 91, size=320, dtype=np.int16)
+            svc.mic_callback(ambient, 320, None, None)
+        await asyncio.sleep(0)
+        ambient_queued = svc.send_queue.qsize()
+        assert ambient_queued == 0
+        assert len(svc._idle_preroll_frames) > 0
+
+        # 2. Clean speech onset flushes pre-roll + speech frame without clipping
+        t = np.arange(320, dtype=np.float32) / 16000.0
+        normal_speech = (1500.0 * np.sin(2.0 * np.pi * 240.0 * t)).astype(np.int16)
+        preroll_len_before = len(svc._idle_preroll_frames)
+        svc.mic_callback(normal_speech, 320, None, None)
+        await asyncio.sleep(0)
+        onset_queued = svc.send_queue.qsize()
+        assert onset_queued == preroll_len_before + 1
+
+        # 3. Trailing silence streams ONLY during speech_hangover_ms (450ms -> 23 frames of 20ms), then closes gate
+        quiet = np.zeros(320, dtype=np.int16)
+        for _ in range(25):
+            svc.mic_callback(quiet, 320, None, None)
+        await asyncio.sleep(0)
+        after_hangover = svc.send_queue.qsize()
+        # Exactly ceil(450 / 20) = 23 hangover frames sent, last 2 muted
+        assert after_hangover == onset_queued + 23
+
+        for _ in range(40):
+            svc.mic_callback(quiet, 320, None, None)
+        await asyncio.sleep(0)
+        after_long_silence = svc.send_queue.qsize()
+        assert after_long_silence == after_hangover
+
+        # 4. Barge-in during speaker playback still clears speaker_buffer & streams cleanly
+        svc._turn_in_progress = True
+        svc.play_audio_chunk(np.full(320, 1200, dtype=np.int16).tobytes())
+        loud_barge = (6000.0 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.int16)
+        svc.mic_callback(loud_barge, 320, None, None)
+        svc.mic_callback(loud_barge, 320, None, None)
+        await asyncio.sleep(0)
+        assert len(svc.speaker_buffer) == 0
+        after_barge = svc.send_queue.qsize()
+        assert after_barge > after_long_silence
+
+        return {
+            "ambient": ambient_queued,
+            "onset": onset_queued,
+            "after_hangover": after_hangover,
+            "after_barge": after_barge,
+        }
+
+    counts = loop.run_until_complete(_drive())
+    loop.close()
+    assert counts["ambient"] == 0
+    assert counts["onset"] >= 4
+    assert counts["after_barge"] > counts["after_hangover"]

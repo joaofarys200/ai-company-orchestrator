@@ -6,16 +6,20 @@ import asyncio
 import base64
 from dataclasses import dataclass, field
 import hashlib
+import inspect
 import json
 from typing import Any, Callable
 import uuid
 
 from services.computer_agent.backends import (
+    CdpBrowserBackend,
     DesktopWin32Backend,
     PlaywrightDomBackend,
     WindowsUiaBackend,
+    _normalize_uia_query_terms,
     classify_computer_action_risk,
     detect_dangerous_computer_input,
+    extract_uia_query_terms,
 )
 from services.computer_agent.context import (
     ComputerActionRecord,
@@ -45,6 +49,7 @@ COMPUTER_NEXT_ACTION_SCHEMA: dict[str, Any] = {
                 "hotkey",
                 "navigate",
                 "invoke_control",
+                "focus_window",
                 "scroll",
                 "wait_for_change",
                 "done",
@@ -55,6 +60,7 @@ COMPUTER_NEXT_ACTION_SCHEMA: dict[str, Any] = {
         "text": {"type": ["string", "null"]},
         "url": {"type": ["string", "null"]},
         "keys": {"type": ["string", "null"]},
+        "window_title": {"type": ["string", "null"]},
         "postconditions": {
             "type": "object",
             "properties": {
@@ -125,6 +131,9 @@ def _params_signature(operation: str, method: str, params: dict[str, Any]) -> st
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
+_UNSET_EVALUATOR = object()
+
+
 class ComputerAgent:
     """Hybrid Computer Agent supporting continuous visual perception and verified UI/desktop execution."""
 
@@ -147,6 +156,7 @@ class ComputerAgent:
         desktop_backend: DesktopWin32Backend | None = None,
         uia_backend: WindowsUiaBackend | None = None,
         browser_backend: PlaywrightDomBackend | None = None,
+        cdp_backend: CdpBrowserBackend | None = None,
         context: ComputerEnvironmentContext | None = None,
         permission_evaluator: Callable[..., Any] | None = None,
         on_context_update: Callable[[dict[str, Any]], Any] | None = None,
@@ -155,12 +165,14 @@ class ComputerAgent:
         self.desktop = desktop_backend or DesktopWin32Backend()
         self.uia = uia_backend or WindowsUiaBackend()
         self.browser = browser_backend or PlaywrightDomBackend(headless=True)
+        self.cdp = cdp_backend or CdpBrowserBackend()
         self.context = context or ComputerEnvironmentContext()
         self._permission_evaluator = permission_evaluator
         self._on_context_update = on_context_update
         self._preferred_surface = preferred_surface
         self._last_url: str | None = None
         self._last_image_bytes: bytes = b""
+        self._active_query_terms: list[str] | None = None
         self._consumed_grants: dict[str, str] = {}
         self._lock = asyncio.Lock()
         self.perception_loop = ContinuousPerceptionLoop(
@@ -169,19 +181,48 @@ class ComputerAgent:
             on_update=on_context_update,
         )
 
+    def _has_active_browser_page(self) -> bool:
+        return bool(
+            getattr(self.browser, "has_active_page", False)
+            or getattr(self.cdp, "has_active_page", False)
+        )
+
+    async def _active_browser_backend(self) -> Any:
+        if self.browser.is_backend_available():
+            return self.browser
+        if hasattr(self.cdp, "is_backend_available"):
+            cdp_ok = await asyncio.to_thread(self.cdp.is_backend_available)
+            if cdp_ok:
+                return self.cdp
+        return self.browser
+
+    async def _observe_uia(self, query_terms: list[str] | None = None) -> dict[str, Any]:
+        if query_terms:
+            try:
+                sig = inspect.signature(self.uia.observe)
+                accepts_qt = "query_terms" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                accepts_qt = False
+            if accepts_qt:
+                return await self.uia.observe(query_terms=query_terms)
+        return await self.uia.observe()
+
     async def _probe_current_surface(self) -> dict[str, Any]:
         surface = self._preferred_surface
-        if surface == "browser_dom" or (surface == "auto" and self.browser.has_active_page):
-            return await self.browser.observe(url=self._last_url)
+        if surface == "browser_dom" or (surface == "auto" and self._has_active_browser_page()):
+            active_browser = await self._active_browser_backend()
+            return await active_browser.observe(url=self._last_url)
         if surface == "windows_uia":
-            return await self.uia.observe()
+            return await self._observe_uia(self._active_query_terms)
         if surface == "desktop_win32":
             return await self.desktop.observe()
 
         # Auto hybrid probing: check browser if open, else merge Win32 desktop + Windows UIA metadata.
         desktop_obs = await self.desktop.observe()
         try:
-            uia_obs = await self.uia.observe()
+            uia_obs = await self._observe_uia(self._active_query_terms)
         except Exception:
             uia_obs = {}
 
@@ -205,13 +246,15 @@ class ComputerAgent:
         surface: str = "auto",
         url: str | None = None,
         expectations: dict[str, Any] | None = None,
+        query_terms: list[str] | None = None,
     ) -> dict[str, Any]:
         """Observe real environment state across requested or active surface and evaluate optional expectations."""
         surf = str(surface or "auto").strip().lower()
         if url:
             self._last_url = url
-            raw = await self.browser.observe(url=url, auto_start=True)
-            if raw.get("capture_available") or self.browser.has_active_page:
+            active_browser = await self._active_browser_backend()
+            raw = await active_browser.observe(url=url, auto_start=True)
+            if raw.get("capture_available") or getattr(active_browser, "has_active_page", False):
                 self._preferred_surface = "browser_dom"
             prev_sha = self.context.observed.frame_sha256
             prev_dhash = self.context.observed.frame_dhash
@@ -221,7 +264,10 @@ class ComputerAgent:
             cap_ok = bool(raw.get("capture_available", False))
             obs = ObservedEnvironmentState(
                 surface=str(raw.get("surface") or "browser_dom"),
-                capture_method=str(raw.get("capture_method") or "playwright_dom"),
+                capture_method=str(
+                    raw.get("capture_method")
+                    or getattr(active_browser, "capture_method", "playwright_dom")
+                ),
                 capture_available=cap_ok,
                 input_available=bool(raw.get("input_available", False)),
                 active_window_title=str(raw.get("active_window_title") or ""),
@@ -270,6 +316,9 @@ class ComputerAgent:
             await self.perception_loop._emit_update()
         else:
             prev_pref = self._preferred_surface
+            prev_query_terms = self._active_query_terms
+            norm_qt = _normalize_uia_query_terms(query_terms)
+            self._active_query_terms = norm_qt or None
             if surf != "auto":
                 self._preferred_surface = surf
             try:
@@ -277,10 +326,14 @@ class ComputerAgent:
                 if self.perception_loop.last_raw_image_bytes:
                     self._last_image_bytes = self.perception_loop.last_raw_image_bytes
             finally:
+                self._active_query_terms = prev_query_terms
                 keep_browser_pin = (
                     surf == "browser_dom"
-                    and self.browser.is_backend_available()
-                    and (self.browser.has_active_page or self.context.observed.capture_available)
+                    and (
+                        self.browser.is_backend_available()
+                        or getattr(self.cdp, "has_active_page", False)
+                    )
+                    and (self._has_active_browser_page() or self.context.observed.capture_available)
                 )
                 if surf != "auto" and not keep_browser_pin:
                     self._preferred_surface = prev_pref
@@ -317,8 +370,12 @@ class ComputerAgent:
         req = str(requested_method or "auto").strip().lower()
         if req in {"browser_dom", "windows_uia", "desktop_win32", "application_api"}:
             return req
-        if operation == "navigate" or params.get("url") or params.get("selector") or self.browser.has_active_page:
+        if operation == "focus_window":
+            return "desktop_win32"
+        if operation == "navigate" or params.get("url") or params.get("selector") or self._has_active_browser_page():
             return "browser_dom"
+        if operation in {"hotkey", "scroll"}:
+            return "desktop_win32"
         if params.get("automation_id") or params.get("control_name") or operation == "invoke_control":
             return "windows_uia"
         return "desktop_win32"
@@ -332,6 +389,7 @@ class ComputerAgent:
         permission_request_id: str | None,
         caller_role: str,
         rpc_server: Any | None,
+        permission_evaluator: Any = _UNSET_EVALUATOR,
     ) -> tuple[bool, str | None, str | None, str]:
         """Fail-closed authorization gate before ANY Computer Agent mutation."""
         policy_danger = detect_dangerous_computer_input(operation, params)
@@ -353,8 +411,9 @@ class ComputerAgent:
                     f"Autorização `{permission_request_id}` já foi consumida (replay bloqueado).",
                 )
 
-        if self._permission_evaluator is not None:
-            res = self._permission_evaluator(
+        evaluator = self._permission_evaluator if permission_evaluator is _UNSET_EVALUATOR else permission_evaluator
+        if evaluator is not None:
+            res = evaluator(
                 action="computer.interact",
                 operation=operation,
                 method=method,
@@ -391,10 +450,10 @@ class ComputerAgent:
             created = await PermissionBridgeClient.create_request(
                 tool_name="computer.interact",
                 action="computer.interact",
-                requested_operation=f"{method}:{operation}",
                 resource=str(
                     params.get("selector")
                     or params.get("automation_id")
+                    or params.get("window_title")
                     or params.get("url")
                     or params.get("target")
                     or f"{method}:{operation}"
@@ -424,12 +483,12 @@ class ComputerAgent:
             rpc_server=rpc_server,
         )
         grant_status = str(grant_info.get("status") or "").upper()
-        if grant_status != "APPROVED":
+        if grant_info.get("consumed") or grant_status != "APPROVED":
             return (
                 False,
                 permission_request_id,
-                f"PERMISSION_{grant_status or 'NOT_APPROVED'}",
-                f"Grant `{permission_request_id}` não está aprovado (estado atual: {grant_status or 'DESCONHECIDO'}).",
+                "PERMISSION_REUSED" if grant_info.get("consumed") else f"PERMISSION_{grant_status or 'NOT_APPROVED'}",
+                f"Grant `{permission_request_id}` não está aprovado ou já foi consumido (estado atual: {grant_status or 'DESCONHECIDO'}).",
             )
         self._consumed_grants[permission_request_id] = sig
         return True, permission_request_id, None, "Autorizado via grant aprovado."
@@ -498,6 +557,7 @@ class ComputerAgent:
         refresh_perception: bool = False,
         surface: str = "auto",
         url: str | None = None,
+        previous_steps: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Ask qwen3.5:9b (strict JSON Schema + optional Set-of-Mark image) for the next action.
 
@@ -513,8 +573,9 @@ class ComputerAgent:
                 "requires_permission": True,
             }
 
+        query_terms = extract_uia_query_terms(clean_goal)
         if refresh_perception or self.context.observed.last_observed_at <= 0:
-            await self.perceive(surface=surface, url=url)
+            await self.perceive(surface=surface, url=url, query_terms=query_terms or None)
 
         obs = self.context.observed
         targets = list(obs.numbered_targets or [])
@@ -524,6 +585,17 @@ class ComputerAgent:
 
         compact_lines = [str(t.get("compact_line") or f'[{t.get("target_id")}] {t.get("label")}') for t in targets[:36]]
         targets_block = "\n".join(compact_lines) if compact_lines else "(nenhum alvo estruturado detetado)"
+        visible_wins = [str(w).strip() for w in (obs.visible_windows or []) if str(w).strip()][:15]
+        visible_block = ", ".join(visible_wins) if visible_wins else "(nenhuma listada)"
+
+        prev_block = ""
+        if previous_steps:
+            prev_lines = []
+            for idx, st in enumerate(previous_steps[-6:], start=1):
+                prev_lines.append(
+                    f"{idx}. {st.get('operation') or st.get('action')} -> {st.get('status')}: {st.get('summary') or st.get('reason') or ''}"
+                )
+            prev_block = "\nPassos já executados nesta tarefa:\n" + "\n".join(prev_lines)
 
         images_b64: list[str] = []
         used_som_image = False
@@ -539,17 +611,22 @@ class ComputerAgent:
         system_prompt = (
             "És o planeador visual do Computer Agent do JARVIS OS. "
             "Responde EXCLUSIVAMENTE em JSON válido conforme o schema. "
-            "Escolhe sempre `target_id` (inteiro da lista numerada [1..N]) em vez de inventar coordenadas. "
+            "Se a aplicação alvo (ex.: Discord, Chrome, Bloco de Notas) está em `Janelas visíveis` mas NÃO é a `Janela ativa`, "
+            "propõe primeiro `action='focus_window'` com `window_title` igual ao nome dessa janela (e `target_id=null`). "
+            "Quando a janela certa estiver em primeiro plano, escolhe sempre `target_id` (inteiro da lista numerada [1..N]) em vez de inventar coordenadas. "
             "Se a captura ou alvos forem insuficientes para agir em segurança, devolve action='unavailable'. "
+            "Quando o objetivo estiver concluído no ecrã observado, devolve action='done'. "
             "Nunca assumes execução concluída — propões apenas o próximo passo atómico com postconditions."
         )
         user_prompt = (
             f"Objetivo: {clean_goal}\n"
             f"Superfície: {obs.surface} | Captura ativa: {obs.capture_available}\n"
             f"Janela ativa: {obs.active_window_title or '(desconhecida)'}\n"
+            f"Janelas visíveis: {visible_block}\n"
             f"URL browser: {obs.browser_url or '(nenhuma)'}\n"
             f"Resolução: {obs.screen_size.get('width', 0)}x{obs.screen_size.get('height', 0)}\n"
-            f"Alvos interativos numerados:\n{targets_block}\n"
+            f"Alvos interativos numerados:\n{targets_block}"
+            f"{prev_block}\n"
             "Devolve o próximo passo atómico em JSON."
         )
 
@@ -670,6 +747,7 @@ class ComputerAgent:
         permission_request_id: str | None = None,
         caller_role: str = "ai",
         rpc_server: Any | None = None,
+        permission_evaluator: Any = _UNSET_EVALUATOR,
     ) -> ComputerActionExecutionResult:
         """Execute a single governed Computer Agent operation with pre- and post-action verification."""
         async with self._lock:
@@ -784,6 +862,7 @@ class ComputerAgent:
                 permission_request_id=permission_request_id,
                 caller_role=caller_role,
                 rpc_server=rpc_server,
+                permission_evaluator=permission_evaluator,
             )
             if not allowed:
                 status = (
@@ -818,7 +897,7 @@ class ComputerAgent:
             pre_surf = chosen_method if chosen_method != "application_api" else "auto"
             pre_ctx = await self.perceive(
                 surface=pre_surf,
-                url=action_params.get("url") if op != "navigate" and self.browser.has_active_page else None,
+                url=action_params.get("url") if op != "navigate" and self._has_active_browser_page() else None,
                 expectations=preconditions,
             )
             pre_obs = pre_ctx["observed_state"]
@@ -886,9 +965,23 @@ class ComputerAgent:
             # 3. Execute through selected controlled backend (never crash unhandled).
             try:
                 if chosen_method == "browser_dom":
-                    exec_res = await self.browser.execute(op, action_params)
+                    active_browser = await self._active_browser_backend()
+                    exec_res = await active_browser.execute(op, action_params)
                 elif chosen_method == "windows_uia":
                     exec_res = await self.uia.execute(op, action_params)
+                    # Many Electron/WebView2 controls expose UIA bounds without InvokePattern:
+                    # fall back cleanly to Win32 click at the SAME authorized Set-of-Mark center.
+                    if (
+                        isinstance(exec_res, dict)
+                        and not exec_res.get("ok")
+                        and str(exec_res.get("error") or "") in {"UIA_PATTERN_UNSUPPORTED", "UIA_CONTROL_NOT_FOUND"}
+                        and op in {"click", "double_click", "right_click"}
+                        and action_params.get("x") is not None
+                        and action_params.get("y") is not None
+                    ):
+                        exec_res = await self.desktop.execute(op, action_params)
+                        if isinstance(exec_res, dict) and exec_res.get("ok"):
+                            chosen_method = "desktop_win32"
                 elif chosen_method == "desktop_win32":
                     exec_res = await self.desktop.execute(op, action_params)
                 else:
@@ -898,11 +991,19 @@ class ComputerAgent:
 
             if not isinstance(exec_res, dict) or not exec_res.get("ok"):
                 err = str((exec_res or {}).get("error") or "Falha na execução da ação computacional.")
-                status = "UNAVAILABLE" if "UNAVAILABLE" in err else "FAILED"
+                status = (
+                    "REJECTED"
+                    if "CDP_NON_LOOPBACK_BLOCKED" in err
+                    else ("UNAVAILABLE" if "UNAVAILABLE" in err else "FAILED")
+                )
                 err_code = (
                     "BROWSER_BACKEND_UNAVAILABLE"
                     if "BROWSER_BACKEND_UNAVAILABLE" in err
-                    else ("SURFACE_INPUT_UNAVAILABLE" if "UNAVAILABLE" in err else "COMPUTER_ACTION_EXECUTION_FAILED")
+                    else (
+                        "CDP_NON_LOOPBACK_BLOCKED"
+                        if "CDP_NON_LOOPBACK_BLOCKED" in err
+                        else ("SURFACE_INPUT_UNAVAILABLE" if "UNAVAILABLE" in err else "COMPUTER_ACTION_EXECUTION_FAILED")
+                    )
                 )
                 self.context.record_action(
                     ComputerActionRecord(
@@ -1025,3 +1126,5 @@ class ComputerAgent:
     async def close(self) -> None:
         await self.perception_loop.stop()
         await self.browser.close()
+        if hasattr(self.cdp, "close"):
+            await self.cdp.close()

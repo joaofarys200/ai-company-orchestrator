@@ -64,6 +64,8 @@ class ChatWebSocketHandler:
             return
         raw_study_ctx = message.get("study_context")
         study_context = dict(raw_study_ctx) if isinstance(raw_study_ctx, dict) else None
+        raw_screen_ctx = message.get("screen_context")
+        screen_context = dict(raw_screen_ctx) if isinstance(raw_screen_ctx, dict) else None
         explicit_chat_sid = normalize_chat_session_id(
             (study_context.get("chat_session_id") if study_context else None)
             or message.get("chat_session_id")
@@ -170,6 +172,11 @@ class ChatWebSocketHandler:
         }
         if study_context is not None:
             task_kwargs["study_context"] = study_context
+        if screen_context is not None and self._supports_kwarg(
+            self.callbacks.run_orchestration_task,
+            "screen_context",
+        ):
+            task_kwargs["screen_context"] = screen_context
         coro = self.callbacks.run_orchestration_task(
             prompt_with_context,
             database_session.id,
