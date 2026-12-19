@@ -125,7 +125,7 @@ export function resolveDefaultHttpBaseUrl(overrideBaseUrl?: string): string {
       }
     }
   }
-  return 'http://127.0.0.1:8000';
+  return '';
 }
 
 export function resolveTransportMediaUrl(
@@ -161,7 +161,7 @@ export function buildMediaCandidateUrls(
 ): string[] {
   const candidates: string[] = [];
   const defaultHttp = resolveDefaultHttpBaseUrl(options?.baseUrl);
-  const loopbacks = [defaultHttp, 'http://127.0.0.1:8000', 'http://localhost:8000'];
+  const loopbacks = defaultHttp ? [defaultHttp] : [];
 
   for (const rel of relativePaths) {
     if (!rel) continue;

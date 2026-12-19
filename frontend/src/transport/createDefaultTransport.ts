@@ -16,9 +16,11 @@ export type DefaultTransportConfig = WebSocketTransportAdapterConfig &
 
 export function createDefaultTransport(config: DefaultTransportConfig = {}): JarvisTransport {
   const mode = config.forceBackend ?? 'auto';
-  const useTauri = mode === 'tauri' || (mode === 'auto' && isTauriRuntime());
-  if (useTauri) {
-    return new TauriTransportAdapter(config);
+  const explicitTestHarness = Boolean(config.createWebSocket || config.wsUrl);
+  const useWebSocketHarness =
+    mode === 'websocket' || (mode === 'auto' && !isTauriRuntime() && explicitTestHarness);
+  if (useWebSocketHarness) {
+    return new WebSocketTransportAdapter(config);
   }
-  return new WebSocketTransportAdapter(config);
+  return new TauriTransportAdapter(config);
 }
