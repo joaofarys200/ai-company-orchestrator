@@ -4,9 +4,12 @@ from services.multi_module_orchestrator.contracts import (
     AGENT_SPECIALISTS,
     MAX_PLAN_DEPTH,
     MAX_PLAN_STEPS,
+    SWARM_ROLE_PRESETS,
     CompositePlanSpec,
     PlanStepSpec,
     PlanValidationError,
+    compute_execution_waves,
+    decompose_goal_to_swarm_steps,
     validate_composite_plan,
 )
 from services.multi_module_orchestrator.persistence import (
@@ -28,6 +31,9 @@ __all__ = [
     "PlanValidationError",
     "RunCheckpoint",
     "RunRecord",
+    "SWARM_ROLE_PRESETS",
     "StepRuntimeRecord",
+    "compute_execution_waves",
+    "decompose_goal_to_swarm_steps",
     "validate_composite_plan",
 ]

@@ -2273,14 +2273,34 @@ class DomainWorkerRuntime:
         ctx.raise_if_cancelled()
         orch = self._orchestrator_instance()
         try:
-            record = orch.create_plan(
-                goal=str(params.get("goal") or ""),
-                steps=params.get("steps") if isinstance(params.get("steps"), list) else None,
-                proposer=str(params.get("proposer") or "alex"),
-                caller_role=caller_role or "mission",
-                operation_id=operation_id,
-                run_id=params.get("run_id"),
-            )
+            auto_decompose = bool(params.get("auto_decompose", False))
+            execution_mode = str(params.get("execution_mode") or ("parallel_swarm" if auto_decompose else "sequential"))
+            max_concurrency = int(params.get("max_concurrency") or 4)
+            if auto_decompose and not params.get("steps"):
+                roles_raw = params.get("swarm_roles")
+                roles_list = [str(r) for r in roles_raw] if isinstance(roles_raw, list) else None
+                record = orch.create_swarm_plan(
+                    goal=str(params.get("goal") or ""),
+                    roles=roles_list,
+                    include_browser_qa=bool(params.get("include_browser_qa", True)),
+                    include_document_synthesis=bool(params.get("include_document_synthesis", True)),
+                    max_concurrency=max_concurrency,
+                    proposer=str(params.get("proposer") or "alex"),
+                    caller_role=caller_role or "mission",
+                    operation_id=operation_id,
+                    run_id=params.get("run_id"),
+                )
+            else:
+                record = orch.create_plan(
+                    goal=str(params.get("goal") or ""),
+                    steps=params.get("steps") if isinstance(params.get("steps"), list) else None,
+                    proposer=str(params.get("proposer") or "alex"),
+                    caller_role=caller_role or "mission",
+                    operation_id=operation_id,
+                    run_id=params.get("run_id"),
+                    execution_mode=execution_mode,
+                    max_concurrency=max_concurrency,
+                )
         except PlanValidationError as exc:
             return ActionResult.rejected(
                 "orchestration.plan",
@@ -2400,14 +2420,33 @@ class DomainWorkerRuntime:
         resume_flag = bool(params.get("resume", False)) or str(params.get("operation") or "").lower() == "resume"
 
         try:
+            auto_decompose = bool(params.get("auto_decompose", False))
+            execution_mode = str(params.get("execution_mode") or ("parallel_swarm" if auto_decompose else "sequential"))
+            max_concurrency = int(params.get("max_concurrency") or 4)
             if run_id is None:
-                record = orch.create_plan(
-                    goal=str(params.get("goal") or ""),
-                    steps=params.get("steps") if isinstance(params.get("steps"), list) else None,
-                    proposer=str(params.get("proposer") or "alex"),
-                    caller_role=caller_role or "mission",
-                    operation_id=operation_id,
-                )
+                if auto_decompose and not params.get("steps"):
+                    roles_raw = params.get("swarm_roles")
+                    roles_list = [str(r) for r in roles_raw] if isinstance(roles_raw, list) else None
+                    record = orch.create_swarm_plan(
+                        goal=str(params.get("goal") or ""),
+                        roles=roles_list,
+                        include_browser_qa=bool(params.get("include_browser_qa", True)),
+                        include_document_synthesis=bool(params.get("include_document_synthesis", True)),
+                        max_concurrency=max_concurrency,
+                        proposer=str(params.get("proposer") or "alex"),
+                        caller_role=caller_role or "mission",
+                        operation_id=operation_id,
+                    )
+                else:
+                    record = orch.create_plan(
+                        goal=str(params.get("goal") or ""),
+                        steps=params.get("steps") if isinstance(params.get("steps"), list) else None,
+                        proposer=str(params.get("proposer") or "alex"),
+                        caller_role=caller_role or "mission",
+                        operation_id=operation_id,
+                        execution_mode=execution_mode,
+                        max_concurrency=max_concurrency,
+                    )
                 run_id = record.run_id
             elif orch.get_run(run_id) is None:
                 return ActionResult.rejected(
@@ -2427,12 +2466,15 @@ class DomainWorkerRuntime:
                     rpc_server=rpc_srv,
                 )
             else:
+                parallel_param = params.get("parallel_waves")
                 final_run = await orch.execute_run(
                     run_id,
                     permission_grants=grants,
                     rpc_server=rpc_srv,
                     start_continuous_perception=bool(params.get("start_continuous_perception", False)),
                     perception_interval_ms=int(params.get("perception_interval_ms") or 1000),
+                    parallel_waves=bool(parallel_param) if parallel_param is not None else None,
+                    max_concurrency=max_concurrency if "max_concurrency" in params else None,
                 )
         except PlanValidationError as exc:
             return ActionResult.rejected(
@@ -2489,9 +2531,13 @@ class DomainWorkerRuntime:
         ctx.raise_if_cancelled()
         orch = self._orchestrator_instance()
         run_id = str(params.get("run_id") or "").strip()
+        step_id = str(params.get("step_id") or "").strip() or None
         reason = str(params.get("reason") or "Cancelamento solicitado pelo operador.").strip()
         try:
-            cancelled = await orch.cancel_run(run_id, reason=reason)
+            if step_id:
+                cancelled = await orch.cancel_subagent(run_id, step_id, reason=reason)
+            else:
+                cancelled = await orch.cancel_run(run_id, reason=reason)
         except ValueError as exc:
             return ActionResult.rejected(
                 "orchestration.cancel",

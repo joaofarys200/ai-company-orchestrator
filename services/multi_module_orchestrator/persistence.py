@@ -73,6 +73,11 @@ class StepRuntimeRecord:
     verification: dict[str, Any] | None = None
     error: str | None = None
     recovery_note: str | None = None
+    wave_index: int = 0
+    subagent_id: str | None = None
+    context_scope: str = "isolated"
+    live_logs: list[str] = field(default_factory=list)
+    duration_ms: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -95,6 +100,11 @@ class StepRuntimeRecord:
             "verification": dict(self.verification) if self.verification else None,
             "error": self.error,
             "recovery_note": self.recovery_note,
+            "wave_index": self.wave_index,
+            "subagent_id": self.subagent_id,
+            "context_scope": self.context_scope,
+            "live_logs": list(self.live_logs[-20:]),
+            "duration_ms": self.duration_ms,
         }
 
     @classmethod
@@ -119,6 +129,11 @@ class StepRuntimeRecord:
             verification=dict(raw["verification"]) if isinstance(raw.get("verification"), dict) else None,
             error=raw.get("error"),
             recovery_note=raw.get("recovery_note"),
+            wave_index=max(0, int(raw.get("wave_index") or 0)),
+            subagent_id=raw.get("subagent_id"),
+            context_scope=str(raw.get("context_scope") or "isolated"),
+            live_logs=[str(x) for x in (raw.get("live_logs") or [])][-20:],
+            duration_ms=int(raw["duration_ms"]) if raw.get("duration_ms") is not None else None,
         )
 
 
@@ -202,6 +217,11 @@ class RunRecord:
     cancel_requested: bool = False
     cancel_reason: str | None = None
     error: str | None = None
+    execution_mode: str = "sequential"
+    max_concurrency: int = 4
+    active_wave: int = 0
+    total_waves: int = 1
+    final_summary: str | None = None
 
     def progress_percentage(self) -> int:
         if not self.step_records:
@@ -209,6 +229,9 @@ class RunRecord:
         done_states = {"SUCCEEDED", "FAILED", "SKIPPED_UPSTREAM_FAILED", "CANCELLED"}
         done = sum(1 for st in self.step_records.values() if st.status in done_states)
         return int(round((done / max(1, len(self.step_records))) * 100))
+
+    def active_subagents_count(self) -> int:
+        return sum(1 for st in self.step_records.values() if st.status == "RUNNING")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -229,6 +252,12 @@ class RunRecord:
             "cancel_requested": self.cancel_requested,
             "cancel_reason": self.cancel_reason,
             "error": self.error,
+            "execution_mode": self.execution_mode,
+            "max_concurrency": self.max_concurrency,
+            "active_wave": self.active_wave,
+            "total_waves": self.total_waves,
+            "active_subagents": self.active_subagents_count(),
+            "final_summary": self.final_summary,
         }
 
     @classmethod
@@ -261,6 +290,11 @@ class RunRecord:
             cancel_requested=bool(raw.get("cancel_requested", False)),
             cancel_reason=raw.get("cancel_reason"),
             error=raw.get("error"),
+            execution_mode=str(raw.get("execution_mode") or "sequential"),
+            max_concurrency=max(1, min(int(raw.get("max_concurrency") or 4), 8)),
+            active_wave=max(0, int(raw.get("active_wave") or 0)),
+            total_waves=max(1, int(raw.get("total_waves") or 1)),
+            final_summary=raw.get("final_summary"),
         )
 
 
