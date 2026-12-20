@@ -26,6 +26,18 @@ A ideia é simples: em vez de teres um chatbot preso numa aba do browser, o JARV
     </td>
   </tr>
   <tr>
+    <td width="50%">
+      <strong>Orquestração Paralela (Agent Swarms)</strong><br />
+      Decomposição automática em ondas paralelas de subagentes isolados (pesquisa, código, browser/QA e documento final) com acompanhamento ao vivo.<br /><br />
+      <img src="./docs/assets/ui/05_agent_swarms.png" alt="JARVIS OS — Agent Swarms Paralelos" />
+    </td>
+    <td width="50%">
+      <strong>Agentes Proativos &amp; System Tray</strong><br />
+      Daemon discreto na bandeja do Windows com briefings diários, vigilância de aulas/projetos, patrulha Sentinel e acesso global via <code>Alt+Space</code>.<br /><br />
+      <img src="./docs/assets/ui/06_proactive_agents.png" alt="JARVIS OS — Agentes Proativos em Segundo Plano" />
+    </td>
+  </tr>
+  <tr>
     <td colspan="2">
       <strong>Workflow Studio</strong><br />
       Automações visuais em grafo (DAG) com gatilhos agendados, geração assistida por IA e aprovações Human-in-the-Loop.<br /><br />
@@ -38,6 +50,8 @@ A ideia é simples: em vez de teres um chatbot preso numa aba do browser, o JARV
 
 ## O que o JARVIS já faz hoje
 
+- **Orquestração Paralela de Subagentes (*Agent Swarms*):** Decompõe objetivos grandes em ondas paralelas de subagentes em contextos isolados (pesquisa no Vault, inspeção de código, validação de browser/QA e consolidação final), com visualização ao vivo por onda e cancelamento granular sob o `PermissionGateway`.
+- **Agentes Proativos em Segundo Plano & System Tray:** Corre discretamente na bandeja do sistema (*close-to-tray*) com 4 coletores reais (Briefing Diário Matinal, Síntese Automática de Aulas, Monitor de Projetos e Patrulha Sentinel read-only), inbox persistente em SQLite e **Paleta Rápida Global** acessível em qualquer ecrã por `Alt+Space`.
 - **Ambiente de Estudo Local:** Importa PDFs, apresentações, documentos Word e gravações de aulas (áudio/vídeo) para gerar resumos estruturados, notas Cornell, flashcards (SM-2) e questionários inteiramente no teu PC com `qwen3.5:9b`.
 - **Ligação ao Obsidian:** Associa um vault Obsidian existente para pesquisa semântica (RAG), organização e melhoria controlada de notas com snapshots de segurança.
 - **Workflow Studio:** Construtor visual de automações em grafo (DAG) com gatilhos, aprovações manuais e criação assistida por IA.
@@ -54,9 +68,8 @@ O objetivo do JARVIS OS é evoluir de uma aplicação de produtividade para um v
 - **Co-Piloto de Ecrã em Tempo Real (estilo Skydive):** Passar de capturas isoladas para perceção contínua do ecrã em baixa latência com voz em direto e **overlays transparentes sobre o Windows**. O JARVIS poderá tanto apontar e guiar-te passo a passo por cima de qualquer aplicação como executar tarefas por ti — devolvendo o controlo no instante em que falares ou mexeres o rato.
 - **Ecossistema MCP, Plugins e Conectores Externos:** Suporte nativo ao *Model Context Protocol* (MCP) e a *skills* instaláveis para ligar o JARVIS às ferramentas que usas todos os dias — como **Canva** (gerar e editar apresentações ou flyers a partir das tuas notas/estudo), **Google Workspace** (Docs, Drive, Calendar, Gmail), **Notion**, **Figma** e **GitHub**.
 - **UI Generativa e Mini-Apps Interativas na Conversa:** Em vez de respostas presas a blocos de texto, permitir que o assistente e os conectores MCP renderizem **widgets e interfaces interativas diretamente no painel** (pré-visualização editável de designs, gráficos interativos, agendas, diffs visuais e controlos em tempo real).
-- **Orquestração Paralela de Subagentes (*Agent Swarms*):** Capacidade de decompor pedidos grandes em vários subagentes a trabalhar em simultâneo em contextos isolados (um a pesquisar, outro a escrever código, outro a validar no browser e outro a preparar o documento final), com acompanhamento ao vivo.
-- **Agentes Proativos em Segundo Plano:** Automações agendadas ou disparadas por eventos do PC a correr discretamente na *system tray* (por exemplo, preparar briefings diários, sintetizar aulas gravadas automaticamente ou monitorizar alterações em projetos) acessíveis por atalho global em qualquer ecrã.
-- **Nova Interface Unificada e Experiência Desktop Nativa:** Evolução contínua do redesign minimalista centrado na Orb, com atualizações automáticas via GitHub Releases, assinatura de instaladores Windows e controlo rápido global a partir de qualquer janela.
+- **Subagentes Especializados com Edição em Worktrees e Ferramentas Externas:** Expandir os *Agent Swarms* para delegação paralela com branches/worktrees isolados em Git, ligação direta a conectores MCP e auto-avaliação iterativa.
+- **Distribuição Desktop Assinada & Auto-Updater:** Atualizações automáticas via GitHub Releases (`tauri-plugin-updater`) e instaladores Windows assinados com Authenticode para instalação imediata sem avisos do SmartScreen.
 
 ---
 
