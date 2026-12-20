@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAppSession } from '../../context/AppSessionContext';
 import { motion } from 'framer-motion';
-import { MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Monitor, Shield, Workflow, Square } from 'lucide-react';
+import { MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Layers, Monitor, Radio, Shield, Workflow, Square } from 'lucide-react';
 import { getVoiceVisualMeta, shouldTriggerOrbVoiceShortcut } from './voiceUi';
 import { useOllamaOnboarding } from '../ollama';
 import { isTauriRuntime } from '../../transport/JarvisTransport';
@@ -636,6 +636,28 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
           >
             <Code2 className="w-[15px] h-[15px]" />
             <span>Projetos</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="dock-domain-swarm"
+            onClick={() => openSpatialBoard('swarm')}
+            className={`dock-btn ${activeBoard?.domain === 'swarm' ? 'primary-glow' : ''}`}
+            title="Agent Swarms — Orquestração Paralela de Subagentes"
+          >
+            <Layers className="w-[15px] h-[15px]" />
+            <span>Swarms</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="dock-domain-proactive"
+            onClick={() => openSpatialBoard('proactive')}
+            className={`dock-btn ${activeBoard?.domain === 'proactive' ? 'primary-glow' : ''}`}
+            title="Agentes Proativos em Segundo Plano & System Tray (Alt+Space)"
+          >
+            <Radio className="w-[15px] h-[15px]" />
+            <span>Proativos</span>
           </button>
 
           <button

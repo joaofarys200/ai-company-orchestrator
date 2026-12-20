@@ -214,14 +214,16 @@ describe('Pre-Merge UI & Security Regression Guards', () => {
     assert.ok(videoViewSrc.includes('data-testid="study-video-retry-button"'));
   });
 
-  it('Unified shell navigation resolves every domain without workflow tab flash and includes Computer Agent in the 6 Apple workspaces', () => {
+  it('Unified shell navigation resolves every domain without workflow tab flash and includes Swarms, Proativos, and Computer Agent in the Apple workspaces', () => {
     assert.deepEqual(
       RAIL_DOMAINS.map((d) => d.id),
-      ['study', 'project', 'computer', 'obsidian', 'workflow', 'sentinel']
+      ['study', 'project', 'swarm', 'proactive', 'computer', 'obsidian', 'workflow', 'sentinel']
     );
     assert.equal(resolveInitialWorkspaceTab('dashboard'), 'dashboard');
     assert.equal(resolveInitialWorkspaceTab('study'), 'study');
     assert.equal(resolveInitialWorkspaceTab('project'), 'files');
+    assert.equal(resolveInitialWorkspaceTab('swarm'), 'swarms');
+    assert.equal(resolveInitialWorkspaceTab('proactive'), 'proactive');
     assert.equal(resolveInitialWorkspaceTab('computer'), 'computer');
     assert.equal(resolveInitialWorkspaceTab('obsidian'), 'knowledge');
     assert.equal(resolveInitialWorkspaceTab('workflow'), 'workflows');
@@ -231,6 +233,8 @@ describe('Pre-Merge UI & Security Regression Guards', () => {
     assert.equal(resolveDomainFromTab('debates'), 'missions');
     assert.equal(resolveDomainFromTab('mission_control'), 'missions');
     assert.equal(resolveDomainFromTab('coding'), 'project');
+    assert.equal(resolveDomainFromTab('swarms'), 'swarm');
+    assert.equal(resolveDomainFromTab('proactive'), 'proactive');
     assert.equal(resolveDomainFromTab('computer'), 'computer');
     assert.equal(resolveDomainFromTab('workflows'), 'workflow');
   });

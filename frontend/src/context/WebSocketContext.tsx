@@ -93,6 +93,8 @@ import type {
 } from '../features/study/types';
 import {
   buildComputerSpatialBoard,
+  buildSwarmSpatialBoard,
+  buildProactiveSpatialBoard,
   buildDashboardSpatialBoard,
   buildMissionsSpatialBoard,
   buildStudySpatialBoard,
@@ -4154,6 +4156,16 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       if (domain === 'computer') {
         setActiveBoard(buildComputerSpatialBoard());
+        return;
+      }
+
+      if (domain === 'swarm') {
+        setActiveBoard(buildSwarmSpatialBoard());
+        return;
+      }
+
+      if (domain === 'proactive') {
+        setActiveBoard(buildProactiveSpatialBoard());
         return;
       }
 

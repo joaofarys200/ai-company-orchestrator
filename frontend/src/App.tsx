@@ -9,6 +9,8 @@ import {
 } from './features/workspace/unifiedNavigation.ts';
 import { PermissionApprovalModal } from './features/permissions';
 import { OllamaHudWatcher } from './features/ollama';
+import { GlobalQuickHubModal } from './features/proactive/GlobalQuickHubModal';
+import { isTauriRuntime } from './transport/JarvisTransport';
 import { motion, AnimatePresence } from 'framer-motion';
 
 function App() {
@@ -31,15 +33,19 @@ function App() {
   const [dismissedNavNonce, setDismissedNavNonce] = useState<number | null>(null);
   const [standbyAgentId, setStandbyAgentId] = useState<CanonicalAgentId | null>(null);
   const [standbyAssistantWide, setStandbyAssistantWide] = useState(false);
+  const [quickHubOpen, setQuickHubOpen] = useState(false);
   const fullWorkspaceNavActive = Boolean(
     studyNavigationTarget && dismissedNavNonce !== studyNavigationTarget.nonce
   );
   const workspaceOpen = Boolean(activeBoard) || fullWorkspaceNavActive;
 
-  // Global shortcut: Ctrl+J to toggle JARVIS Chat & Central Console, Escape to unfocus
+  // Global shortcuts: Ctrl+J (Chat), Ctrl+Shift+Space (Quick Hub), Escape (unfocus)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'j' || e.key === 'J')) {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Space') {
+        e.preventDefault();
+        setQuickHubOpen((prev) => !prev);
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === 'j' || e.key === 'J')) {
         e.preventDefault();
         setChatPanelOpen(!chatPanelOpen);
       } else if (e.key === 'Escape' && focusedCardId) {
@@ -49,6 +55,51 @@ function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [chatPanelOpen, setChatPanelOpen, focusedCardId, focusSpatialCard]);
+
+  // Listen to native Tauri Global Shortcut (Alt+Space) and System Tray actions
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    void import('@tauri-apps/api/event')
+      .then(async ({ listen }) => {
+        const unShortcut = await listen<{ action?: string }>(
+          'jarvis:global_shortcut',
+          (ev) => {
+            if (!disposed && ev.payload?.action === 'quick_hub') {
+              setQuickHubOpen(true);
+            }
+          }
+        );
+        const unTray = await listen<{ action?: string; domain?: string }>(
+          'jarvis:tray_action',
+          (ev) => {
+            if (!disposed && ev.payload?.action === 'navigate') {
+              if (ev.payload.domain === 'proactive') {
+                openSpatialBoard('proactive');
+              } else if (ev.payload.domain === 'swarm') {
+                openSpatialBoard('swarm');
+              }
+            }
+          }
+        );
+        if (disposed) {
+          unShortcut();
+          unTray();
+        } else {
+          unlisteners.push(unShortcut, unTray);
+        }
+      })
+      .catch(() => {
+        // Non-fatal in stubbed/browser environments
+      });
+
+    return () => {
+      disposed = true;
+      for (const fn of unlisteners) fn();
+    };
+  }, [openSpatialBoard]);
 
   // Route any legacy devPanelOpen trigger directly into the unified Workspace shell
   useEffect(() => {
@@ -149,6 +200,12 @@ function App() {
 
       {/* Global Human-in-the-Loop Permission Gateway Modal */}
       <PermissionApprovalModal />
+
+      {/* Global Quick Hub & Briefings Palette (Alt+Space / Ctrl+Shift+Space) */}
+      <GlobalQuickHubModal
+        isOpen={quickHubOpen}
+        onClose={() => setQuickHubOpen(false)}
+      />
     </div>
   );
 }
