@@ -8,6 +8,7 @@ pub mod security;
 pub mod storage;
 pub mod study;
 pub mod study_import;
+pub mod swarm;
 pub mod system;
 pub mod vault;
 pub mod workers;

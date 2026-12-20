@@ -732,15 +732,60 @@ fn validate_orchestration_plan(params: &Value) -> Result<(), String> {
     let Some(obj) = params.as_object() else {
         return Err("'params' tem de ser um objeto JSON".to_string());
     };
-    reject_unknown_keys(obj, &["goal", "steps", "proposer", "run_id"])?;
+    reject_unknown_keys(
+        obj,
+        &[
+            "goal",
+            "steps",
+            "proposer",
+            "run_id",
+            "auto_decompose",
+            "execution_mode",
+            "max_concurrency",
+            "swarm_roles",
+            "include_browser_qa",
+            "include_document_synthesis",
+        ],
+    )?;
     if check_optional_non_empty_str(obj, "goal", 4096)?.is_none() {
         return Err("'goal' é obrigatório em orchestration.plan".to_string());
     }
-    let Some(steps) = obj.get("steps").and_then(Value::as_array) else {
-        return Err("'steps' (array não vazia) é obrigatório em orchestration.plan".to_string());
-    };
-    if steps.is_empty() || steps.len() > 25 {
-        return Err("'steps' deve conter entre 1 e 25 etapas".to_string());
+    let auto_decompose = obj
+        .get("auto_decompose")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !auto_decompose {
+        let Some(steps) = obj.get("steps").and_then(Value::as_array) else {
+            return Err("'steps' (array não vazia) é obrigatório em orchestration.plan".to_string());
+        };
+        if steps.is_empty() || steps.len() > 25 {
+            return Err("'steps' deve conter entre 1 e 25 etapas".to_string());
+        }
+    } else if let Some(steps) = obj.get("steps").and_then(Value::as_array) {
+        if steps.len() > 25 {
+            return Err("'steps' deve conter no máximo 25 etapas".to_string());
+        }
+    }
+    if let Some(mode) = check_optional_non_empty_str(obj, "execution_mode", 32)? {
+        if !matches!(mode.as_str(), "sequential" | "parallel_swarm") {
+            return Err("'execution_mode' inválido (aceites: sequential, parallel_swarm)".to_string());
+        }
+    }
+    if let Some(mc) = obj.get("max_concurrency") {
+        let Some(n) = mc.as_u64() else {
+            return Err("'max_concurrency' tem de ser inteiro entre 1 e 6".to_string());
+        };
+        if !(1..=6).contains(&n) {
+            return Err("'max_concurrency' tem de estar entre 1 e 6".to_string());
+        }
+    }
+    if let Some(roles) = obj.get("swarm_roles") {
+        let Some(arr) = roles.as_array() else {
+            return Err("'swarm_roles' tem de ser array de strings".to_string());
+        };
+        if arr.len() > 8 || arr.iter().any(|v| v.as_str().is_none_or(|s| s.trim().is_empty())) {
+            return Err("'swarm_roles' contém valores inválidos".to_string());
+        }
     }
     let _ = check_optional_non_empty_str(obj, "proposer", 64)?;
     let _ = check_optional_non_empty_str(obj, "run_id", 128)?;
@@ -784,6 +829,13 @@ fn validate_orchestration_execute(params: &Value) -> Result<(), String> {
             "permission_grants",
             "start_continuous_perception",
             "perception_interval_ms",
+            "auto_decompose",
+            "execution_mode",
+            "parallel_waves",
+            "max_concurrency",
+            "swarm_roles",
+            "include_browser_qa",
+            "include_document_synthesis",
         ],
     )?;
     let op = check_optional_non_empty_str(obj, "operation", 32)?
@@ -791,14 +843,22 @@ fn validate_orchestration_execute(params: &Value) -> Result<(), String> {
     if !matches!(op.as_str(), "start" | "resume") {
         return Err("'operation' inválido em orchestration.execute (aceites: start, resume)".to_string());
     }
+    let auto_decompose = obj
+        .get("auto_decompose")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if op == "resume" {
         if check_optional_non_empty_str(obj, "run_id", 128)?.is_none() {
             return Err("'run_id' é obrigatório em orchestration.execute (operation='resume')".to_string());
         }
     } else if check_optional_non_empty_str(obj, "run_id", 128)?.is_none() {
-        if check_optional_non_empty_str(obj, "goal", 4096)?.is_none()
-            || obj.get("steps").and_then(Value::as_array).is_none_or(|s| s.is_empty())
-        {
+        let missing_goal = check_optional_non_empty_str(obj, "goal", 4096)?.is_none();
+        let missing_steps = !auto_decompose
+            && obj
+                .get("steps")
+                .and_then(Value::as_array)
+                .is_none_or(|s| s.is_empty());
+        if missing_goal || missing_steps {
             return Err("Indica 'run_id' existente ou ('goal' + 'steps') em orchestration.execute".to_string());
         }
     }
@@ -820,10 +880,11 @@ fn validate_orchestration_cancel(params: &Value) -> Result<(), String> {
     let Some(obj) = params.as_object() else {
         return Err("'params' tem de ser um objeto JSON".to_string());
     };
-    reject_unknown_keys(obj, &["run_id", "reason"])?;
+    reject_unknown_keys(obj, &["run_id", "step_id", "reason"])?;
     if check_optional_non_empty_str(obj, "run_id", 128)?.is_none() {
         return Err("'run_id' é obrigatório em orchestration.cancel".to_string());
     }
+    let _ = check_optional_non_empty_str(obj, "step_id", 128)?;
     let _ = check_optional_non_empty_str(obj, "reason", 512)?;
     Ok(())
 }
@@ -5477,6 +5538,33 @@ for raw in sys.stdin:
             .expect("action.dispatch response");
         assert_eq!(blocked_run["state"], "REJECTED");
         assert_eq!(blocked_run["error"]["code"], "PERMISSION_BLOCKED_BY_POLICY");
+
+        // 5. Real ActionBus -> Mission worker parallel Agent Swarm decomposition (`auto_decompose=true`)
+        let swarm_plan = bus
+            .dispatch_from_ui(
+                "orchestration.plan",
+                json!({
+                    "goal": "Pesquisar autenticação WebAuthn, preparar código e documento técnico",
+                    "auto_decompose": true,
+                    "execution_mode": "parallel_swarm",
+                    "max_concurrency": 3,
+                    "include_browser_qa": true,
+                    "include_document_synthesis": true
+                }),
+                None,
+                Some("req-swarm-auto-plan"),
+                false,
+            )
+            .await;
+        assert_eq!(
+            swarm_plan.state,
+            ActionState::Succeeded,
+            "unexpected swarm auto_decompose plan result: {swarm_plan:?}"
+        );
+        let swarm_run = &swarm_plan.result.as_ref().unwrap()["run"];
+        assert_eq!(swarm_run["execution_mode"], "parallel_swarm");
+        assert_eq!(swarm_run["total_waves"], 2);
+        assert_eq!(swarm_run["steps"].as_array().map(|a| a.len()), Some(4));
 
         sup.shutdown_all().await;
     }
