@@ -16,6 +16,55 @@ export type SwarmRoleKey =
   | 'computer_inspect'
   | 'document';
 
+export type SwarmReasoningMode = 'auto' | 'fast' | 'deep' | 'off';
+export type SwarmLlmProvider = 'auto' | 'gemini' | 'ollama';
+
+export interface SwarmLlmStatus {
+  requested_reasoning_mode: string;
+  reasoning_mode: SwarmReasoningMode | string;
+  requested_provider: string;
+  resolved_provider: 'gemini' | 'ollama' | 'none' | string;
+  resolved_model: string | null;
+  llm_concurrency: number;
+  vram_guard_active: boolean;
+  gemini_configured: boolean;
+  gemini_model: string;
+  ollama_model: string;
+}
+
+export function describeSwarmEnginePolicy(
+  status: SwarmLlmStatus | null | undefined
+): { label: string; detail: string; tone: 'cloud' | 'local' | 'muted' } {
+  if (!status) {
+    return {
+      label: 'Motor LLM: UNAVAILABLE',
+      detail: 'Aguarda ligação ao runtime Tauri.',
+      tone: 'muted',
+    };
+  }
+  if (status.reasoning_mode === 'off' || status.resolved_provider === 'none') {
+    return {
+      label: 'Só Recolha Factual',
+      detail: 'Sem chamadas LLM — apenas ferramentas paralelas determinísticas.',
+      tone: 'muted',
+    };
+  }
+  if (status.resolved_provider === 'gemini') {
+    const modeLabel = status.reasoning_mode === 'deep' ? 'Profundo (Especialistas)' : 'Rápido (1 Síntese)';
+    return {
+      label: `Gemini Cloud · ${status.resolved_model || status.gemini_model} · Paralelo ${status.llm_concurrency}x`,
+      detail: `${modeLabel} com paralelismo real na cloud.`,
+      tone: 'cloud',
+    };
+  }
+  const modeLabel = status.reasoning_mode === 'deep' ? 'Profundo (1x GPU)' : 'Rápido (1 Síntese)';
+  return {
+    label: `Ollama Local · ${status.resolved_model || status.ollama_model} · Proteção VRAM 1x`,
+    detail: `${modeLabel} com semáforo de VRAM para evitar offload em GPUs de 8 GB.`,
+    tone: 'local',
+  };
+}
+
 export interface SwarmRoleOption {
   id: SwarmRoleKey;
   label: string;
@@ -193,6 +242,8 @@ export interface SwarmLaunchInput {
   includeBrowserQa?: boolean;
   includeDocumentSynthesis?: boolean;
   autoExecute?: boolean;
+  reasoningMode?: SwarmReasoningMode;
+  llmProvider?: SwarmLlmProvider;
 }
 
 export interface SwarmLaunchResult {
@@ -240,6 +291,8 @@ export async function invokeSwarmLaunch(
         includeBrowserQa: input.includeBrowserQa ?? true,
         includeDocumentSynthesis: input.includeDocumentSynthesis ?? true,
         autoExecute: input.autoExecute ?? true,
+        reasoningMode: input.reasoningMode ?? 'auto',
+        llmProvider: input.llmProvider ?? 'auto',
       },
     });
     return { ok: true, ...res };
@@ -283,6 +336,26 @@ export async function invokeSwarmCancelRun(
       reason: reason ?? null,
     });
     return { ok: true };
+  } catch (err: unknown) {
+    return { ok: false, error: String(err) };
+  }
+}
+
+export async function invokeSwarmLlmStatus(params?: {
+  reasoningMode?: SwarmReasoningMode;
+  llmProvider?: SwarmLlmProvider;
+  maxConcurrency?: number;
+}): Promise<{ ok: boolean; status?: SwarmLlmStatus; error?: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: 'Runtime Tauri indisponível.' };
+  }
+  try {
+    const status = await tauriInvoke<SwarmLlmStatus>('swarm_llm_status', {
+      reasoningMode: params?.reasoningMode ?? 'auto',
+      llmProvider: params?.llmProvider ?? 'auto',
+      maxConcurrency: params?.maxConcurrency ?? 4,
+    });
+    return { ok: true, status };
   } catch (err: unknown) {
     return { ok: false, error: String(err) };
   }

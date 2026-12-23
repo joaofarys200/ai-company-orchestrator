@@ -25,6 +25,10 @@ pub struct SwarmLaunchPayload {
     pub include_document_synthesis: Option<bool>,
     #[serde(default)]
     pub auto_execute: Option<bool>,
+    #[serde(default)]
+    pub reasoning_mode: Option<String>,
+    #[serde(default)]
+    pub llm_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,6 +55,20 @@ pub async fn swarm_launch(
     }
 
     let max_conc = payload.max_concurrency.unwrap_or(4).clamp(1, 6);
+    let reasoning_mode = payload
+        .reasoning_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| matches!(*s, "auto" | "fast" | "deep" | "off"))
+        .unwrap_or("auto")
+        .to_string();
+    let llm_provider = payload
+        .llm_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| matches!(*s, "auto" | "gemini" | "ollama"))
+        .unwrap_or("auto")
+        .to_string();
     let mut plan_params = json!({
         "goal": goal,
         "auto_decompose": true,
@@ -58,6 +76,8 @@ pub async fn swarm_launch(
         "max_concurrency": max_conc,
         "include_browser_qa": payload.include_browser_qa.unwrap_or(true),
         "include_document_synthesis": payload.include_document_synthesis.unwrap_or(true),
+        "reasoning_mode": reasoning_mode,
+        "llm_provider": llm_provider,
     });
     if let Some(ref roles) = payload.roles {
         if !roles.is_empty() {
@@ -124,6 +144,8 @@ pub async fn swarm_launch(
         "run_id": run_id,
         "parallel_waves": true,
         "max_concurrency": max_conc,
+        "reasoning_mode": reasoning_mode,
+        "llm_provider": llm_provider,
     });
 
     if !all_read_only {
@@ -298,4 +320,116 @@ pub async fn swarm_cancel_run(
         ));
     }
     Ok(res.result.unwrap_or_else(|| json!({ "ok": true })))
+}
+
+#[tauri::command]
+pub async fn swarm_llm_status(
+    services: State<'_, RuntimeServices>,
+    reasoning_mode: Option<String>,
+    llm_provider: Option<String>,
+    max_concurrency: Option<u64>,
+) -> Result<Value, AppError> {
+    let mode = reasoning_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| matches!(*s, "auto" | "fast" | "deep" | "off"))
+        .unwrap_or("auto");
+    let provider = llm_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| matches!(*s, "auto" | "gemini" | "ollama"))
+        .unwrap_or("auto");
+    let conc = max_concurrency.unwrap_or(4).clamp(1, 4);
+
+    let res = services
+        .action_bus
+        .dispatch_from_ui(
+            "orchestration.query",
+            json!({
+                "operation": "llm_status",
+                "reasoning_mode": mode,
+                "llm_provider": provider,
+                "max_concurrency": conc,
+            }),
+            None,
+            None,
+            false,
+        )
+        .await;
+    if res.state == ActionState::Succeeded {
+        if let Some(val) = res.result {
+            return Ok(val);
+        }
+    }
+
+    // Honest local fallback reading only non-secret presence from environment/.env
+    let mut gemini_configured = std::env::var("GEMINI_API_KEY")
+        .ok()
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let mut gemini_model = std::env::var("GEMINI_SWARM_MODEL")
+        .or_else(|_| std::env::var("GEMINI_CREW_MODEL"))
+        .or_else(|_| std::env::var("GEMINI_MODEL"))
+        .unwrap_or_else(|_| "gemini-2.5-flash".to_string())
+        .replace("gemini/", "");
+    let mut ollama_model =
+        std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| "qwen3.5:9b".to_string());
+    let env_path = services.project_root.join(".env");
+    if let Ok(raw) = std::fs::read_to_string(&env_path) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim();
+                let val = v.trim().trim_matches('"').trim_matches('\'');
+                if key == "GEMINI_API_KEY" && !val.is_empty() {
+                    gemini_configured = true;
+                } else if (key == "GEMINI_SWARM_MODEL" || key == "GEMINI_CREW_MODEL")
+                    && !val.is_empty()
+                {
+                    gemini_model = val.replace("gemini/", "");
+                } else if key == "OLLAMA_MODEL" && !val.is_empty() {
+                    ollama_model = val.to_string();
+                }
+            }
+        }
+    }
+    let resolved_provider = if mode == "off" {
+        "none"
+    } else if provider == "gemini" || (provider == "auto" && gemini_configured) {
+        "gemini"
+    } else {
+        "ollama"
+    };
+    let effective_mode = if mode == "auto" {
+        if resolved_provider == "gemini" {
+            "deep"
+        } else {
+            "fast"
+        }
+    } else {
+        mode
+    };
+    Ok(json!({
+        "requested_reasoning_mode": mode,
+        "reasoning_mode": effective_mode,
+        "requested_provider": provider,
+        "resolved_provider": resolved_provider,
+        "resolved_model": match resolved_provider {
+            "gemini" => Value::String(gemini_model.clone()),
+            "ollama" => Value::String(ollama_model.clone()),
+            _ => Value::Null,
+        },
+        "llm_concurrency": match resolved_provider {
+            "gemini" => conc,
+            "ollama" => 1,
+            _ => 0,
+        },
+        "vram_guard_active": resolved_provider == "ollama",
+        "gemini_configured": gemini_configured,
+        "gemini_model": gemini_model,
+        "ollama_model": ollama_model,
+    }))
 }

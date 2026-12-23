@@ -8,7 +8,9 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Cloud,
   Copy,
+  Cpu,
   FileText,
   Layers,
   Loader2,
@@ -28,10 +30,15 @@ import type { OrchestrationRunData, OrchestrationStepData } from '../../protocol
 import {
   SWARM_ROLE_OPTIONS,
   deriveSwarmRunMetrics,
+  describeSwarmEnginePolicy,
   groupSwarmStepsByWave,
   invokeSwarmCancelRun,
   invokeSwarmLaunch,
   invokeSwarmListRuns,
+  invokeSwarmLlmStatus,
+  type SwarmLlmProvider,
+  type SwarmLlmStatus,
+  type SwarmReasoningMode,
   type SwarmRoleKey,
 } from './swarmApi';
 
@@ -124,6 +131,9 @@ export const AgentSwarmView: React.FC = () => {
     'document',
   ]);
   const [maxConcurrency, setMaxConcurrency] = useState<number>(4);
+  const [reasoningMode, setReasoningMode] = useState<SwarmReasoningMode>('auto');
+  const [llmProvider, setLlmProvider] = useState<SwarmLlmProvider>('auto');
+  const [llmStatus, setLlmStatus] = useState<SwarmLlmStatus | null>(null);
   const [isLaunching, setIsLaunching] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
@@ -152,6 +162,20 @@ export const AgentSwarmView: React.FC = () => {
   useEffect(() => {
     void syncRunsFromNative();
   }, [syncRunsFromNative]);
+
+  useEffect(() => {
+    void invokeSwarmLlmStatus({
+      reasoningMode,
+      llmProvider,
+      maxConcurrency,
+    }).then((res) => {
+      if (res.ok && res.status) {
+        setLlmStatus(res.status);
+      }
+    });
+  }, [reasoningMode, llmProvider, maxConcurrency]);
+
+  const engineMeta = useMemo(() => describeSwarmEnginePolicy(llmStatus), [llmStatus]);
 
   const activeRun: OrchestrationRunData | null = useMemo(() => {
     if (selectedRunId) {
@@ -207,6 +231,8 @@ export const AgentSwarmView: React.FC = () => {
         includeBrowserQa: selectedRoles.includes('browser_qa'),
         includeDocumentSynthesis: selectedRoles.includes('document'),
         autoExecute: true,
+        reasoningMode,
+        llmProvider,
       });
 
       if (!result.ok) {
@@ -282,6 +308,21 @@ export const AgentSwarmView: React.FC = () => {
     const isRunning =
       step.status.toUpperCase() === 'RUNNING' || step.status.toUpperCase() === 'ACCEPTED';
     const logs = Array.isArray(step.live_logs) ? step.live_logs : [];
+    const stepOut = (step.outputs ?? step.output) as Record<string, unknown> | null | undefined;
+    const stepProvider = typeof stepOut?.provider === 'string' ? stepOut.provider : null;
+    const stepModel = typeof stepOut?.model === 'string' ? stepOut.model : null;
+    const stepLlmUsed = Boolean(stepOut?.llm_used);
+    const stepEvidenceCount =
+      typeof stepOut?.evidence_count === 'number' ? stepOut.evidence_count : null;
+    const stepAnalysis =
+      typeof stepOut?.analysis_markdown === 'string' && stepOut.analysis_markdown.trim()
+        ? stepOut.analysis_markdown.trim()
+        : typeof stepOut?.final_document === 'string' && stepOut.final_document.trim()
+          ? stepOut.final_document.trim()
+          : typeof stepOut?.summary === 'string' && stepOut.summary.trim()
+            ? stepOut.summary.trim()
+            : null;
+    const stepLlmDegraded = Boolean(stepOut?.llm_degraded);
 
     return (
       <div
@@ -340,6 +381,26 @@ export const AgentSwarmView: React.FC = () => {
             <ShieldCheck className="h-2.5 w-2.5" />
             {step.mutating ? 'HITL' : 'Read-Only'}
           </span>
+          {stepLlmUsed && stepModel && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-[#e2a878]/30 bg-[#e2a878]/10 px-1.5 py-0.5 font-mono text-[#fae1ca]">
+              {stepProvider === 'gemini' ? (
+                <Cloud className="h-2.5 w-2.5" />
+              ) : (
+                <Cpu className="h-2.5 w-2.5" />
+              )}
+              {stepModel}
+            </span>
+          )}
+          {stepEvidenceCount !== null && (
+            <span className="rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[#aeaeb2]">
+              {stepEvidenceCount} evidências
+            </span>
+          )}
+          {stepLlmDegraded && (
+            <span className="rounded-md border border-[#ff9f0a]/35 bg-[#ff9f0a]/12 px-1.5 py-0.5 text-[#ffd599]">
+              Fallback factual
+            </span>
+          )}
           {typeof step.duration_ms === 'number' && step.duration_ms >= 0 && (
             <span className="ml-auto font-mono text-[#8e8e93]">
               {step.duration_ms >= 1000
@@ -390,14 +451,30 @@ export const AgentSwarmView: React.FC = () => {
 
         {expanded && (
           <div className="mt-2 space-y-2 rounded-lg border border-white/[0.06] bg-black/35 p-2.5 text-[11px]">
+            {stepAnalysis && (
+              <div className="rounded-md border border-white/[0.07] bg-[#12141b] p-2.5">
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[#e2a878]">
+                  Análise do Subagente
+                </div>
+                <pre className="whitespace-pre-wrap font-sans text-[11.5px] leading-relaxed text-[#e5e5ea]">
+                  {stepAnalysis}
+                </pre>
+              </div>
+            )}
             {logs.length > 0 ? (
               <div className="space-y-1 font-mono text-[10.5px] text-[#d1d1d6]">
                 {logs.map((entry, idx) => (
                   <div key={idx} className="leading-relaxed">
-                    <span className="text-[#636366]">
-                      [{entry.level ?? 'info'}]
-                    </span>{' '}
-                    <span>{entry.message ?? ''}</span>
+                    {typeof entry === 'string' ? (
+                      <>
+                        <span className="text-[#636366]">[log]</span> <span>{entry}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-[#636366]">[{entry.level ?? 'info'}]</span>{' '}
+                        <span>{entry.message ?? ''}</span>
+                      </>
+                    )}
                   </div>
                 ))}
               </div>
@@ -406,9 +483,9 @@ export const AgentSwarmView: React.FC = () => {
                 Sem logs detalhados registados para este subagente ainda.
               </p>
             )}
-            {step.output && Object.keys(step.output).length > 0 && (
+            {stepOut && Object.keys(stepOut).length > 0 && (
               <pre className="max-h-36 overflow-auto rounded bg-black/50 p-2 font-mono text-[10px] text-[#aeaeb2]">
-                {JSON.stringify(step.output, null, 2)}
+                {JSON.stringify(stepOut, null, 2)}
               </pre>
             )}
           </div>
@@ -503,21 +580,108 @@ export const AgentSwarmView: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-[#8e8e93]">Paralelismo máx.:</span>
-              <div className="inline-flex items-center rounded-lg border border-white/[0.08] bg-black/35 p-0.5">
-                {[1, 2, 3, 4].map((n) => (
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                data-testid="swarm-engine-policy-pill"
+                title={engineMeta.detail}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                  engineMeta.tone === 'cloud'
+                    ? 'border-sky-400/35 bg-sky-400/12 text-sky-200'
+                    : engineMeta.tone === 'local'
+                      ? 'border-[#30d158]/35 bg-[#30d158]/12 text-[#6ee7b7]'
+                      : 'border-white/[0.09] bg-white/[0.04] text-[#aeaeb2]'
+                }`}
+              >
+                {engineMeta.tone === 'cloud' ? (
+                  <Cloud className="h-3.5 w-3.5" />
+                ) : (
+                  <Cpu className="h-3.5 w-3.5" />
+                )}
+                <span>{engineMeta.label}</span>
+              </span>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-[#8e8e93]">Paralelismo:</span>
+                <div className="inline-flex items-center rounded-lg border border-white/[0.08] bg-black/35 p-0.5">
+                  {[1, 2, 3, 4].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setMaxConcurrency(n)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                        maxConcurrency === n
+                          ? 'bg-[#e2a878]/20 text-[#fae1ca]'
+                          : 'text-[#8e8e93] hover:text-[#f5f5f7]'
+                      }`}
+                    >
+                      {n}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Adaptive Hybrid LLM Reasoning & Provider Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-black/25 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium text-[#8e8e93]">Raciocínio IA:</span>
+              <div
+                role="group"
+                aria-label="Modo de raciocínio do Swarm"
+                className="inline-flex flex-wrap items-center rounded-lg border border-white/[0.08] bg-black/40 p-0.5"
+              >
+                {(
+                  [
+                    { id: 'auto', label: 'Automático' },
+                    { id: 'fast', label: 'Rápido (1 Síntese)' },
+                    { id: 'deep', label: 'Profundo (Especialistas)' },
+                    { id: 'off', label: 'Só Recolha' },
+                  ] as const
+                ).map((opt) => (
                   <button
-                    key={n}
+                    key={opt.id}
                     type="button"
-                    onClick={() => setMaxConcurrency(n)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                      maxConcurrency === n
-                        ? 'bg-[#e2a878]/20 text-[#fae1ca]'
+                    data-testid={`swarm-mode-${opt.id}`}
+                    onClick={() => setReasoningMode(opt.id)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                      reasoningMode === opt.id
+                        ? 'bg-[#e2a878]/22 text-[#fae1ca]'
                         : 'text-[#8e8e93] hover:text-[#f5f5f7]'
                     }`}
                   >
-                    {n}x
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium text-[#8e8e93]">Motor:</span>
+              <div
+                role="group"
+                aria-label="Fornecedor LLM do Swarm"
+                className="inline-flex items-center rounded-lg border border-white/[0.08] bg-black/40 p-0.5"
+              >
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'gemini', label: 'Gemini Cloud' },
+                    { id: 'ollama', label: 'Ollama Local' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`swarm-provider-${opt.id}`}
+                    onClick={() => setLlmProvider(opt.id)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                      llmProvider === opt.id
+                        ? 'bg-white/[0.12] text-[#f5f5f7]'
+                        : 'text-[#8e8e93] hover:text-[#d1d1d6]'
+                    }`}
+                  >
+                    {opt.label}
                   </button>
                 ))}
               </div>

@@ -18,6 +18,12 @@ from services.multi_module_orchestrator.persistence import (
     RunRecord,
     StepRuntimeRecord,
 )
+from services.multi_module_orchestrator.llm_swarm import (
+    SwarmLlmPolicy,
+    SwarmReasoningService,
+    collect_role_evidence,
+    resolve_swarm_llm_policy,
+)
 from services.multi_module_orchestrator.orchestrator import MultiModuleOrchestrator
 
 __all__ = [
@@ -33,7 +39,11 @@ __all__ = [
     "RunRecord",
     "SWARM_ROLE_PRESETS",
     "StepRuntimeRecord",
+    "SwarmLlmPolicy",
+    "SwarmReasoningService",
+    "collect_role_evidence",
     "compute_execution_waves",
     "decompose_goal_to_swarm_steps",
+    "resolve_swarm_llm_policy",
     "validate_composite_plan",
 ]

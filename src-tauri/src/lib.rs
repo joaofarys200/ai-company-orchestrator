@@ -553,6 +553,7 @@ pub fn run() {
             commands::swarm::swarm_list_runs,
             commands::swarm::swarm_get_run,
             commands::swarm::swarm_cancel_run,
+            commands::swarm::swarm_llm_status,
             commands::proactive::proactive_get_state,
             commands::proactive::proactive_toggle_agent,
             commands::proactive::proactive_run_agent_now,

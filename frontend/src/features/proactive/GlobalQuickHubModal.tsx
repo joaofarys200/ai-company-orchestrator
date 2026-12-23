@@ -105,6 +105,8 @@ export const GlobalQuickHubModal: React.FC<GlobalQuickHubModalProps> = ({
         roles: ['research', 'coding', 'browser_qa', 'document'],
         maxConcurrency: 4,
         autoExecute: true,
+        reasoningMode: 'auto',
+        llmProvider: 'auto',
       });
       if (!res.ok) {
         setErrorText(res.error || 'Falha ao iniciar Agent Swarm.');

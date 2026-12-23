@@ -25,6 +25,11 @@ from services.multi_module_orchestrator.contracts import (
     decompose_goal_to_swarm_steps,
     validate_composite_plan,
 )
+from services.multi_module_orchestrator.llm_swarm import (
+    SwarmLlmPolicy,
+    SwarmReasoningService,
+    resolve_swarm_llm_policy,
+)
 from services.multi_module_orchestrator.persistence import (
     OrchestrationRunStore,
     RunRecord,
@@ -79,6 +84,8 @@ class MultiModuleOrchestrator:
         specialist_executor: Callable[[PlanStepSpec, dict[str, Any]], dict[str, Any] | Awaitable[dict[str, Any]]] | None = None,
         event_emitter: Callable[[dict[str, Any]], Any] | None = None,
         capabilities: dict[str, dict[str, Any]] | None = None,
+        swarm_reasoning_service: SwarmReasoningService | None = None,
+        project_root: Any | None = None,
     ) -> None:
         self.store = store or OrchestrationRunStore()
         self.event_emitter = event_emitter
@@ -87,6 +94,10 @@ class MultiModuleOrchestrator:
         self._action_bus = action_bus_client
         self._permission_evaluator = permission_evaluator
         self._specialist_executor = specialist_executor
+        self._project_root = project_root
+        self._swarm_reasoning = swarm_reasoning_service or SwarmReasoningService(
+            project_root=project_root
+        )
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
         self._active_subagent_tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self._run_locks: dict[str, asyncio.Lock] = {}
@@ -155,6 +166,8 @@ class MultiModuleOrchestrator:
         run_id: str | None = None,
         execution_mode: str = "sequential",
         max_concurrency: int = 4,
+        reasoning_mode: str = "auto",
+        llm_provider: str = "auto",
     ) -> RunRecord:
         """Build, validate, and persist an explicit multi-module plan without guessing missing structure."""
         clean_goal = str(goal or "").strip()
@@ -200,6 +213,12 @@ class MultiModuleOrchestrator:
         resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:12]}"
         norm_mode = "parallel_swarm" if str(execution_mode).strip().lower() == "parallel_swarm" else "sequential"
         bounded_conc = max(1, min(int(max_concurrency or 4), 6))
+        llm_policy = resolve_swarm_llm_policy(
+            reasoning_mode=reasoning_mode,
+            llm_provider=llm_provider,
+            max_concurrency=bounded_conc,
+            project_root=self._swarm_reasoning.project_root,
+        )
         ordered_steps = {
             sid: StepRuntimeRecord(
                 step_id=st.step_id,
@@ -242,6 +261,12 @@ class MultiModuleOrchestrator:
             max_concurrency=bounded_conc,
             active_wave=0,
             total_waves=max(1, len(waves)),
+            reasoning_mode=llm_policy.reasoning_mode,
+            llm_provider=llm_policy.requested_provider,
+            resolved_provider=llm_policy.resolved_provider,
+            resolved_model=llm_policy.resolved_model,
+            llm_concurrency=llm_policy.llm_concurrency,
+            vram_guard_active=llm_policy.vram_guard_active,
         )
         self.store.create_checkpoint(
             record,
@@ -258,6 +283,8 @@ class MultiModuleOrchestrator:
         include_browser_qa: bool = True,
         include_document_synthesis: bool = True,
         max_concurrency: int = 4,
+        reasoning_mode: str = "auto",
+        llm_provider: str = "auto",
         proposer: str = "alex",
         caller_role: str = "mission",
         operation_id: str | None = None,
@@ -279,6 +306,8 @@ class MultiModuleOrchestrator:
             run_id=run_id,
             execution_mode="parallel_swarm",
             max_concurrency=max_concurrency,
+            reasoning_mode=reasoning_mode,
+            llm_provider=llm_provider,
         )
 
     async def _authorize_step(
@@ -618,7 +647,35 @@ class MultiModuleOrchestrator:
                 else:
                     output = await self._run_specialist_fallback(step, resolved_inputs)
             else:
-                output = await self._run_specialist_fallback(step, resolved_inputs)
+                # For parallel Agent Swarms with explicit subagent roles, use the adaptive hybrid
+                # SwarmReasoningService (real local evidence + Gemini parallel / Ollama VRAM-safe LLM)
+                # unless an explicit custom specialist_executor was injected (e.g., deterministic tests).
+                use_hybrid_swarm_llm = (
+                    run.execution_mode == "parallel_swarm"
+                    and bool(step.subagent_role)
+                    and (self._specialist_executor is None or getattr(self._specialist_executor, "_jarvis_default_runner", False))
+                )
+                if use_hybrid_swarm_llm:
+                    policy = resolve_swarm_llm_policy(
+                        reasoning_mode=run.reasoning_mode,
+                        llm_provider=run.llm_provider,
+                        max_concurrency=run.max_concurrency,
+                        project_root=self._swarm_reasoning.project_root,
+                    )
+                    run.resolved_provider = policy.resolved_provider
+                    run.resolved_model = policy.resolved_model
+                    run.llm_concurrency = policy.llm_concurrency
+                    run.vram_guard_active = policy.vram_guard_active
+                    output = await self._swarm_reasoning.run_swarm_subagent(
+                        role_key=str(step.subagent_role),
+                        goal=run.plan.goal,
+                        inputs=resolved_inputs,
+                        policy=policy,
+                        computer_context=run.environment_snapshot,
+                        log_fn=step_rec.live_logs.append,
+                    )
+                else:
+                    output = await self._run_specialist_fallback(step, resolved_inputs)
 
             if not isinstance(output, dict) or output.get("ok") is False or str(output.get("status") or "").upper() in {"FAILED", "REJECTED", "UNAVAILABLE", "ERROR"}:
                 step_rec.outputs = dict(output) if isinstance(output, dict) else {"ok": False}
@@ -763,24 +820,24 @@ class MultiModuleOrchestrator:
         outputs = run.shared_context.get("outputs") or {}
         if "sub_document" in outputs and isinstance(outputs["sub_document"], dict):
             doc = outputs["sub_document"]
-            for key in ("final_document", "executive_summary", "summary", "content", "output"):
+            for key in ("final_document", "analysis_markdown", "executive_summary", "summary", "raw_text", "content", "output"):
                 val = doc.get(key)
                 if isinstance(val, str) and val.strip():
-                    return val.strip()[:4000]
+                    return val.strip()[:8000]
         parts: list[str] = []
         for sid, rec in run.step_records.items():
             if rec.status == "SUCCEEDED":
                 out_text = ""
                 if isinstance(rec.outputs, dict):
-                    for key in ("summary", "executive_summary", "final_document", "output", "content", "result"):
+                    for key in ("final_document", "analysis_markdown", "summary", "executive_summary", "raw_text", "output", "content", "result"):
                         v = rec.outputs.get(key)
                         if isinstance(v, str) and v.strip():
-                            out_text = v.strip()[:400]
+                            out_text = v.strip()[:900]
                             break
-                parts.append(f"- [{rec.owner_agent.upper()}] {rec.title}" + (f": {out_text}" if out_text else " (concluído)"))
+                parts.append(f"### [{rec.owner_agent.upper()}] {rec.title}\n{out_text}" if out_text else f"- [{rec.owner_agent.upper()}] {rec.title} (concluído)")
             elif rec.status in {"FAILED", "WAITING_APPROVAL", "CANCELLED"}:
                 parts.append(f"- [{rec.owner_agent.upper()}] {rec.title}: {rec.status}" + (f" ({rec.error})" if rec.error else ""))
-        return "\n".join(parts) if parts else f"Execução concluída com estado {run.status}."
+        return "\n\n".join(parts) if parts else f"Execução concluída com estado {run.status}."
 
     async def execute_run(
         self,
@@ -792,6 +849,8 @@ class MultiModuleOrchestrator:
         perception_interval_ms: int = 1000,
         parallel_waves: bool | None = None,
         max_concurrency: int | None = None,
+        reasoning_mode: str | None = None,
+        llm_provider: str | None = None,
     ) -> RunRecord:
         """Execute a validated composite plan sequentially or in parallel DAG waves with isolated subagents."""
         run = self.store.load(run_id)
@@ -818,6 +877,19 @@ class MultiModuleOrchestrator:
         run.max_concurrency = effective_concurrency
         if use_parallel:
             run.execution_mode = "parallel_swarm"
+        if reasoning_mode is not None or llm_provider is not None:
+            updated_policy = resolve_swarm_llm_policy(
+                reasoning_mode=reasoning_mode or run.reasoning_mode,
+                llm_provider=llm_provider or run.llm_provider,
+                max_concurrency=effective_concurrency,
+                project_root=self._swarm_reasoning.project_root,
+            )
+            run.reasoning_mode = updated_policy.reasoning_mode
+            run.llm_provider = updated_policy.requested_provider
+            run.resolved_provider = updated_policy.resolved_provider
+            run.resolved_model = updated_policy.resolved_model
+            run.llm_concurrency = updated_policy.llm_concurrency
+            run.vram_guard_active = updated_policy.vram_guard_active
 
         run_lock = self._run_locks.setdefault(run.run_id, asyncio.Lock())
         run.status = "RUNNING"
@@ -1120,8 +1192,24 @@ class MultiModuleOrchestrator:
     def list_runs(self, *, limit: int = 20) -> list[dict[str, Any]]:
         return self.store.list_runs(limit=limit)
 
+    def get_llm_status(
+        self,
+        *,
+        reasoning_mode: str = "auto",
+        llm_provider: str = "auto",
+        max_concurrency: int = 4,
+    ) -> dict[str, Any]:
+        policy = resolve_swarm_llm_policy(
+            reasoning_mode=reasoning_mode,
+            llm_provider=llm_provider,
+            max_concurrency=max_concurrency,
+            project_root=self._swarm_reasoning.project_root,
+        )
+        return policy.to_dict()
+
     def list_capabilities(self) -> dict[str, Any]:
         return {
             "agents": AGENT_SPECIALISTS,
             "capabilities": dict(self.capabilities),
+            "swarm_llm": self.get_llm_status(),
         }

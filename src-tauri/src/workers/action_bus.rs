@@ -745,6 +745,8 @@ fn validate_orchestration_plan(params: &Value) -> Result<(), String> {
             "swarm_roles",
             "include_browser_qa",
             "include_document_synthesis",
+            "reasoning_mode",
+            "llm_provider",
         ],
     )?;
     if check_optional_non_empty_str(obj, "goal", 4096)?.is_none() {
@@ -769,6 +771,16 @@ fn validate_orchestration_plan(params: &Value) -> Result<(), String> {
     if let Some(mode) = check_optional_non_empty_str(obj, "execution_mode", 32)? {
         if !matches!(mode.as_str(), "sequential" | "parallel_swarm") {
             return Err("'execution_mode' inválido (aceites: sequential, parallel_swarm)".to_string());
+        }
+    }
+    if let Some(rm) = check_optional_non_empty_str(obj, "reasoning_mode", 16)? {
+        if !matches!(rm.as_str(), "auto" | "fast" | "deep" | "off") {
+            return Err("'reasoning_mode' inválido (aceites: auto, fast, deep, off)".to_string());
+        }
+    }
+    if let Some(lp) = check_optional_non_empty_str(obj, "llm_provider", 16)? {
+        if !matches!(lp.as_str(), "auto" | "gemini" | "ollama") {
+            return Err("'llm_provider' inválido (aceites: auto, gemini, ollama)".to_string());
         }
     }
     if let Some(mc) = obj.get("max_concurrency") {
@@ -796,9 +808,19 @@ fn validate_orchestration_query(params: &Value) -> Result<(), String> {
     let Some(obj) = params.as_object() else {
         return Err("'params' tem de ser um objeto JSON".to_string());
     };
-    reject_unknown_keys(obj, &["operation", "run_id", "limit"])?;
+    reject_unknown_keys(
+        obj,
+        &[
+            "operation",
+            "run_id",
+            "limit",
+            "reasoning_mode",
+            "llm_provider",
+            "max_concurrency",
+        ],
+    )?;
     if let Some(op) = check_optional_non_empty_str(obj, "operation", 32)? {
-        if !matches!(op.as_str(), "get" | "list" | "capabilities") {
+        if !matches!(op.as_str(), "get" | "list" | "capabilities" | "llm_status") {
             return Err("'operation' inválido em orchestration.query".to_string());
         }
         if op == "get" && check_optional_non_empty_str(obj, "run_id", 128)?.is_none() {
@@ -836,6 +858,8 @@ fn validate_orchestration_execute(params: &Value) -> Result<(), String> {
             "swarm_roles",
             "include_browser_qa",
             "include_document_synthesis",
+            "reasoning_mode",
+            "llm_provider",
         ],
     )?;
     let op = check_optional_non_empty_str(obj, "operation", 32)?

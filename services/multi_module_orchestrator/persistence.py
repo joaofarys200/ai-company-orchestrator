@@ -222,6 +222,12 @@ class RunRecord:
     active_wave: int = 0
     total_waves: int = 1
     final_summary: str | None = None
+    reasoning_mode: str = "auto"
+    llm_provider: str = "auto"
+    resolved_provider: str | None = None
+    resolved_model: str | None = None
+    llm_concurrency: int = 1
+    vram_guard_active: bool = False
 
     def progress_percentage(self) -> int:
         if not self.step_records:
@@ -258,6 +264,12 @@ class RunRecord:
             "total_waves": self.total_waves,
             "active_subagents": self.active_subagents_count(),
             "final_summary": self.final_summary,
+            "reasoning_mode": self.reasoning_mode,
+            "llm_provider": self.llm_provider,
+            "resolved_provider": self.resolved_provider,
+            "resolved_model": self.resolved_model,
+            "llm_concurrency": self.llm_concurrency,
+            "vram_guard_active": self.vram_guard_active,
         }
 
     @classmethod
@@ -295,6 +307,12 @@ class RunRecord:
             active_wave=max(0, int(raw.get("active_wave") or 0)),
             total_waves=max(1, int(raw.get("total_waves") or 1)),
             final_summary=raw.get("final_summary"),
+            reasoning_mode=str(raw.get("reasoning_mode") or "auto"),
+            llm_provider=str(raw.get("llm_provider") or "auto"),
+            resolved_provider=raw.get("resolved_provider"),
+            resolved_model=raw.get("resolved_model"),
+            llm_concurrency=max(0, int(raw.get("llm_concurrency") if raw.get("llm_concurrency") is not None else 1)),
+            vram_guard_active=bool(raw.get("vram_guard_active", False)),
         )
 
 

@@ -1865,12 +1865,14 @@ class DomainWorkerRuntime:
                         "action": step.action,
                     }
 
+            _specialist_runner._jarvis_default_runner = True  # type: ignore[attr-defined]
             self._orchestrator = MultiModuleOrchestrator(
                 store=OrchestrationRunStore(project_root=self.project_root),
                 computer_agent=self._computer_agent_instance(),
                 action_bus_client=_WorkerActionBusAdapter(),
                 specialist_executor=_specialist_runner,
                 event_emitter=lambda ev: self._emit_background_event(ev),
+                project_root=self.project_root,
             )
         return self._orchestrator
 
@@ -2276,6 +2278,8 @@ class DomainWorkerRuntime:
             auto_decompose = bool(params.get("auto_decompose", False))
             execution_mode = str(params.get("execution_mode") or ("parallel_swarm" if auto_decompose else "sequential"))
             max_concurrency = int(params.get("max_concurrency") or 4)
+            reasoning_mode = str(params.get("reasoning_mode") or "auto")
+            llm_provider = str(params.get("llm_provider") or "auto")
             if auto_decompose and not params.get("steps"):
                 roles_raw = params.get("swarm_roles")
                 roles_list = [str(r) for r in roles_raw] if isinstance(roles_raw, list) else None
@@ -2285,6 +2289,8 @@ class DomainWorkerRuntime:
                     include_browser_qa=bool(params.get("include_browser_qa", True)),
                     include_document_synthesis=bool(params.get("include_document_synthesis", True)),
                     max_concurrency=max_concurrency,
+                    reasoning_mode=reasoning_mode,
+                    llm_provider=llm_provider,
                     proposer=str(params.get("proposer") or "alex"),
                     caller_role=caller_role or "mission",
                     operation_id=operation_id,
@@ -2300,6 +2306,8 @@ class DomainWorkerRuntime:
                     run_id=params.get("run_id"),
                     execution_mode=execution_mode,
                     max_concurrency=max_concurrency,
+                    reasoning_mode=reasoning_mode,
+                    llm_provider=llm_provider,
                 )
         except PlanValidationError as exc:
             return ActionResult.rejected(
@@ -2349,6 +2357,22 @@ class DomainWorkerRuntime:
         ctx.raise_if_cancelled()
         orch = self._orchestrator_instance()
         op = str(params.get("operation") or "list").strip().lower()
+        if op == "llm_status":
+            return ActionResult(
+                request_id=request_id,
+                action="orchestration.query",
+                state=ActionState.SUCCEEDED,
+                target_role=self.worker_type,
+                caller_role=caller_role,
+                operation_id=operation_id,
+                hop_count=hop_count,
+                visited_roles=visited_roles,
+                result=orch.get_llm_status(
+                    reasoning_mode=str(params.get("reasoning_mode") or "auto"),
+                    llm_provider=str(params.get("llm_provider") or "auto"),
+                    max_concurrency=int(params.get("max_concurrency") or 4),
+                ),
+            )
         if op == "capabilities":
             return ActionResult(
                 request_id=request_id,
@@ -2423,6 +2447,8 @@ class DomainWorkerRuntime:
             auto_decompose = bool(params.get("auto_decompose", False))
             execution_mode = str(params.get("execution_mode") or ("parallel_swarm" if auto_decompose else "sequential"))
             max_concurrency = int(params.get("max_concurrency") or 4)
+            reasoning_mode = str(params.get("reasoning_mode") or "auto")
+            llm_provider = str(params.get("llm_provider") or "auto")
             if run_id is None:
                 if auto_decompose and not params.get("steps"):
                     roles_raw = params.get("swarm_roles")
@@ -2433,6 +2459,8 @@ class DomainWorkerRuntime:
                         include_browser_qa=bool(params.get("include_browser_qa", True)),
                         include_document_synthesis=bool(params.get("include_document_synthesis", True)),
                         max_concurrency=max_concurrency,
+                        reasoning_mode=reasoning_mode,
+                        llm_provider=llm_provider,
                         proposer=str(params.get("proposer") or "alex"),
                         caller_role=caller_role or "mission",
                         operation_id=operation_id,
@@ -2446,6 +2474,8 @@ class DomainWorkerRuntime:
                         operation_id=operation_id,
                         execution_mode=execution_mode,
                         max_concurrency=max_concurrency,
+                        reasoning_mode=reasoning_mode,
+                        llm_provider=llm_provider,
                     )
                 run_id = record.run_id
             elif orch.get_run(run_id) is None:
@@ -2475,6 +2505,8 @@ class DomainWorkerRuntime:
                     perception_interval_ms=int(params.get("perception_interval_ms") or 1000),
                     parallel_waves=bool(parallel_param) if parallel_param is not None else None,
                     max_concurrency=max_concurrency if "max_concurrency" in params else None,
+                    reasoning_mode=str(params["reasoning_mode"]) if "reasoning_mode" in params and params.get("reasoning_mode") else None,
+                    llm_provider=str(params["llm_provider"]) if "llm_provider" in params and params.get("llm_provider") else None,
                 )
         except PlanValidationError as exc:
             return ActionResult.rejected(

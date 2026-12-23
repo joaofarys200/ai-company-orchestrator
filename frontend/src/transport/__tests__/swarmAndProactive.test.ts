@@ -10,6 +10,7 @@ import {
 } from '../../features/board/boardBuilders.ts';
 import {
   deriveSwarmRunMetrics,
+  describeSwarmEnginePolicy,
   groupSwarmStepsByWave,
   SWARM_ROLE_OPTIONS,
 } from '../../features/swarm/swarmApi.ts';
@@ -226,6 +227,40 @@ describe('Agent Swarms & Proactive Background Agents Contracts', () => {
     assert.match(swarmApiSrc, /swarm_launch/);
     assert.match(swarmApiSrc, /swarm_list_runs/);
     assert.match(swarmApiSrc, /swarm_cancel_run/);
+    assert.match(swarmApiSrc, /swarm_llm_status/);
+    assert.match(swarmViewSrc, /swarm-engine-policy-pill/);
+    assert.match(swarmViewSrc, /swarm-mode-\$\{opt\.id\}/);
+
+    const cloudPolicy = describeSwarmEnginePolicy({
+      requested_reasoning_mode: 'auto',
+      reasoning_mode: 'deep',
+      requested_provider: 'auto',
+      resolved_provider: 'gemini',
+      resolved_model: 'gemini-2.5-flash',
+      llm_concurrency: 4,
+      vram_guard_active: false,
+      gemini_configured: true,
+      gemini_model: 'gemini-2.5-flash',
+      ollama_model: 'qwen3.5:9b',
+    });
+    assert.equal(cloudPolicy.tone, 'cloud');
+    assert.ok(cloudPolicy.label.includes('Paralelo 4x'));
+
+    const localPolicy = describeSwarmEnginePolicy({
+      requested_reasoning_mode: 'auto',
+      reasoning_mode: 'fast',
+      requested_provider: 'ollama',
+      resolved_provider: 'ollama',
+      resolved_model: 'qwen3.5:9b',
+      llm_concurrency: 1,
+      vram_guard_active: true,
+      gemini_configured: false,
+      gemini_model: 'gemini-2.5-flash',
+      ollama_model: 'qwen3.5:9b',
+    });
+    assert.equal(localPolicy.tone, 'local');
+    assert.ok(localPolicy.label.includes('Proteção VRAM 1x'));
+    assert.equal(describeSwarmEnginePolicy(null).tone, 'muted');
     assert.match(proactiveApiSrc, /proactive_get_state/);
     assert.match(proactiveApiSrc, /proactive_run_agent_now/);
     assert.match(proactiveApiSrc, /proactive_set_settings/);
