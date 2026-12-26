@@ -9,6 +9,7 @@ export type UnifiedDomain =
   | 'project'
   | 'swarm'
   | 'proactive'
+  | 'mcp'
   | 'computer'
   | 'obsidian'
   | 'workflow'
@@ -32,6 +33,7 @@ export type UnifiedTabType =
   | 'lectures'
   | 'swarms'
   | 'proactive'
+  | 'mcp'
   | 'computer'
   | 'sentinel'
   | 'workflows';
@@ -72,6 +74,13 @@ export const RAIL_DOMAINS: readonly RailDomainSpec[] = [
     shortLabel: 'Proativos',
     title: 'Agentes Proativos em Segundo Plano, System Tray & Briefings (Alt+Space)',
     defaultTab: 'proactive',
+  },
+  {
+    id: 'mcp',
+    label: 'Conectores',
+    shortLabel: 'MCP',
+    title: 'Ecossistema MCP (Canva, GitHub, Notion, Figma, Google Workspace) & UI Generativa',
+    defaultTab: 'mcp',
   },
   {
     id: 'computer',
@@ -188,6 +197,8 @@ export function resolveInitialWorkspaceTab(domain?: UnifiedDomain | null): Unifi
       return 'swarms';
     case 'proactive':
       return 'proactive';
+    case 'mcp':
+      return 'mcp';
     case 'computer':
       return 'computer';
     case 'obsidian':
@@ -218,6 +229,8 @@ export function resolveDomainFromTab(tab: UnifiedTabType): UnifiedDomain {
       return 'swarm';
     case 'proactive':
       return 'proactive';
+    case 'mcp':
+      return 'mcp';
     case 'computer':
       return 'computer';
     case 'knowledge':
@@ -372,6 +385,24 @@ export function buildDomainContextSummary(snapshot: DomainContextSnapshot): Doma
           {
             label: 'Auditar alertas (Quinn)',
             prompt: 'Quinn, revê eventuais avisos de memória ou alterações detetadas em segundo plano.',
+            preferredAgent: 'quinn',
+          },
+        ],
+      };
+    case 'mcp':
+      return {
+        domainLabel: 'Conectores MCP',
+        activeEntityLabel: 'Canva, GitHub, Notion, Figma & UI Generativa',
+        contextHint: 'Servidores Model Context Protocol (stdio / Streamable HTTP) com validação SSRF e aprovação HITL',
+        quickPrompts: [
+          {
+            label: 'Criar checklist interativa',
+            prompt: 'Cria um plano estruturado com um bloco ```jarvis-widget do tipo checklist interativa para organizar os meus conectores MCP.',
+            preferredAgent: 'clara',
+          },
+          {
+            label: 'Auditar permissões MCP (Quinn)',
+            prompt: 'Quinn, explica que ferramentas MCP exigem aprovação HITL no PermissionGateway e como validar conectores com segurança.',
             preferredAgent: 'quinn',
           },
         ],

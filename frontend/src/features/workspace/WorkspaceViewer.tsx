@@ -24,6 +24,7 @@ import {
   PanelBottomClose,
   PanelBottomOpen,
   Play,
+  Plug,
   Plus,
   Radio,
   RefreshCw,
@@ -51,6 +52,7 @@ import { WorkflowStudioView } from '../workflows';
 import { ComputerAgentView } from '../computer';
 import { AgentSwarmView } from '../swarm/AgentSwarmView';
 import { ProactiveAgentsView } from '../proactive/ProactiveAgentsView';
+import { ConnectorsMcpView } from '../mcp/ConnectorsMcpView';
 import { OllamaOnboardingPanel, useOllamaOnboarding } from '../ollama';
 import { Modal } from '../../components/Modal';
 import { ResizableHandle, usePersistedPaneSize } from '../../components/ui';
@@ -735,6 +737,7 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
       activeDomain === 'study' ||
       activeDomain === 'swarm' ||
       activeDomain === 'proactive' ||
+      activeDomain === 'mcp' ||
       activeDomain === 'workflow' ||
       activeDomain === 'computer' ||
       activeDomain === 'sentinel' ||
@@ -1133,6 +1136,7 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     activeDomain === 'study' ||
     activeDomain === 'swarm' ||
     activeDomain === 'proactive' ||
+    activeDomain === 'mcp' ||
     activeDomain === 'workflow' ||
     activeDomain === 'computer' ||
     activeDomain === 'sentinel' ||
@@ -1148,6 +1152,7 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     project: Code2,
     swarm: Layers,
     proactive: Radio,
+    mcp: Plug,
     computer: Monitor,
     obsidian: Database,
     workflow: Workflow,
@@ -2479,6 +2484,12 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
           {activeTab === 'proactive' && (
             <ViewFrame key="proactive" className="h-full">
               <ProactiveAgentsView />
+            </ViewFrame>
+          )}
+
+          {activeTab === 'mcp' && (
+            <ViewFrame key="mcp" className="h-full">
+              <ConnectorsMcpView />
             </ViewFrame>
           )}
 

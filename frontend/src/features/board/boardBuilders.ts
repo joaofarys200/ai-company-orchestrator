@@ -13,6 +13,7 @@ export type SpatialBoardDomain =
   | 'project'
   | 'swarm'
   | 'proactive'
+  | 'mcp'
   | 'computer'
   | 'sentinel'
   | 'workflow'
@@ -233,6 +234,20 @@ export function buildProactiveSpatialBoard(): SpatialBoardData {
     cards: [
       { id: 'card_proactive_agents', title: 'Agentes Agendados & Watchers', kind: 'stat', type: 'stat' },
       { id: 'card_proactive_briefings', title: 'Inbox de Briefings Reais', kind: 'insight', type: 'insight' },
+    ],
+  };
+}
+
+export function buildMcpSpatialBoard(): SpatialBoardData {
+  return {
+    boardId: 'board_mcp_connectors',
+    domain: 'mcp',
+    title: 'Conectores MCP & UI Generativa',
+    subtitle: 'Canva, GitHub, Notion, Google Workspace, Figma e servidores MCP personalizados sob PermissionGateway',
+    statusBadge: 'MCP Nativo',
+    cards: [
+      { id: 'card_mcp_catalog', title: 'Catálogo & Servidores Ligados', kind: 'stat', type: 'stat' },
+      { id: 'card_mcp_genui', title: 'Playground & Widgets Interativos', kind: 'insight', type: 'insight' },
     ],
   };
 }
