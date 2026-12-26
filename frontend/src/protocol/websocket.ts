@@ -1739,8 +1739,15 @@ export interface OrchestrationStepData {
   authorizer?: string | null;
   executor?: string | null;
   verification?: Record<string, unknown> | null;
+  output?: Record<string, unknown> | null;
+  outputs?: Record<string, unknown> | null;
   error?: string | null;
   recovery_note?: string | null;
+  wave_index?: number;
+  subagent_id?: string | null;
+  context_scope?: string | null;
+  live_logs?: Array<string | { timestamp?: string; level?: string; message?: string }>;
+  duration_ms?: number | null;
 }
 
 export interface OrchestrationRunData {
@@ -1754,6 +1761,18 @@ export interface OrchestrationRunData {
   };
   status: string;
   progress_percentage: number;
+  execution_mode?: 'sequential' | 'parallel_swarm' | string;
+  max_concurrency?: number;
+  active_wave?: number;
+  total_waves?: number;
+  active_subagents?: number;
+  final_summary?: string | null;
+  reasoning_mode?: 'auto' | 'fast' | 'deep' | 'off' | string;
+  llm_provider?: 'auto' | 'gemini' | 'ollama' | string;
+  resolved_provider?: 'gemini' | 'ollama' | 'none' | string | null;
+  resolved_model?: string | null;
+  llm_concurrency?: number;
+  vram_guard_active?: boolean;
   proposer?: string;
   caller_role?: string;
   steps: OrchestrationStepData[];

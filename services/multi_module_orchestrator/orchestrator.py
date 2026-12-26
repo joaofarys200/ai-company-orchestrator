@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from datetime import datetime, timezone
 import hashlib
 import json
+import time
 from typing import Any, Awaitable, Callable
 import uuid
 
@@ -15,10 +17,18 @@ from services.computer_agent.backends import classify_computer_action_risk
 from services.multi_module_orchestrator.contracts import (
     AGENT_SPECIALISTS,
     MAX_RECOVERY_ATTEMPTS_PER_RUN,
+    SWARM_ROLE_PRESETS,
     CompositePlanSpec,
     PlanStepSpec,
     PlanValidationError,
+    compute_execution_waves,
+    decompose_goal_to_swarm_steps,
     validate_composite_plan,
+)
+from services.multi_module_orchestrator.llm_swarm import (
+    SwarmLlmPolicy,
+    SwarmReasoningService,
+    resolve_swarm_llm_policy,
 )
 from services.multi_module_orchestrator.persistence import (
     OrchestrationRunStore,
@@ -74,6 +84,8 @@ class MultiModuleOrchestrator:
         specialist_executor: Callable[[PlanStepSpec, dict[str, Any]], dict[str, Any] | Awaitable[dict[str, Any]]] | None = None,
         event_emitter: Callable[[dict[str, Any]], Any] | None = None,
         capabilities: dict[str, dict[str, Any]] | None = None,
+        swarm_reasoning_service: SwarmReasoningService | None = None,
+        project_root: Any | None = None,
     ) -> None:
         self.store = store or OrchestrationRunStore()
         self.event_emitter = event_emitter
@@ -82,7 +94,13 @@ class MultiModuleOrchestrator:
         self._action_bus = action_bus_client
         self._permission_evaluator = permission_evaluator
         self._specialist_executor = specialist_executor
+        self._project_root = project_root
+        self._swarm_reasoning = swarm_reasoning_service or SwarmReasoningService(
+            project_root=project_root
+        )
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._active_subagent_tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
+        self._run_locks: dict[str, asyncio.Lock] = {}
         self._consumed_step_grants: dict[str, str] = {}
 
         if computer_agent is not None:
@@ -146,6 +164,10 @@ class MultiModuleOrchestrator:
         caller_role: str = "mission",
         operation_id: str | None = None,
         run_id: str | None = None,
+        execution_mode: str = "sequential",
+        max_concurrency: int = 4,
+        reasoning_mode: str = "auto",
+        llm_provider: str = "auto",
     ) -> RunRecord:
         """Build, validate, and persist an explicit multi-module plan without guessing missing structure."""
         clean_goal = str(goal or "").strip()
@@ -171,10 +193,11 @@ class MultiModuleOrchestrator:
             steps=parsed_steps,
             proposer=proposer,
         )
-        topo = validate_composite_plan(
+        waves = compute_execution_waves(
             plan,
             available_capabilities=set(self.capabilities.keys()),
         )
+        topo = [sid for wave in waves for sid in wave]
 
         # Enforce authoritative risk floors during plan creation (prevent risk downgrade at plan level).
         for step in plan.steps:
@@ -188,6 +211,14 @@ class MultiModuleOrchestrator:
                 )
 
         resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:12]}"
+        norm_mode = "parallel_swarm" if str(execution_mode).strip().lower() == "parallel_swarm" else "sequential"
+        bounded_conc = max(1, min(int(max_concurrency or 4), 6))
+        llm_policy = resolve_swarm_llm_policy(
+            reasoning_mode=reasoning_mode,
+            llm_provider=llm_provider,
+            max_concurrency=bounded_conc,
+            project_root=self._swarm_reasoning.project_root,
+        )
         ordered_steps = {
             sid: StepRuntimeRecord(
                 step_id=st.step_id,
@@ -198,6 +229,9 @@ class MultiModuleOrchestrator:
                 depends_on=list(st.depends_on),
                 mutating=st.mutating,
                 risk_level=st.risk_level,
+                wave_index=st.wave_index,
+                subagent_id=f"sub_{resolved_run_id[-6:]}_{st.step_id}",
+                context_scope=st.context_scope or f"isolated:{st.module}",
             )
             for sid in topo
             for st in (next(x for x in plan.steps if x.step_id == sid),)
@@ -217,16 +251,64 @@ class MultiModuleOrchestrator:
                     "proposer": proposer,
                     "caller_role": caller_role,
                     "topo_order": topo,
+                    "waves": waves,
+                    "execution_mode": norm_mode,
+                    "max_concurrency": bounded_conc,
                 },
             },
             environment_snapshot=self.computer_agent.context.to_dict(),
+            execution_mode=norm_mode,
+            max_concurrency=bounded_conc,
+            active_wave=0,
+            total_waves=max(1, len(waves)),
+            reasoning_mode=llm_policy.reasoning_mode,
+            llm_provider=llm_policy.requested_provider,
+            resolved_provider=llm_policy.resolved_provider,
+            resolved_model=llm_policy.resolved_model,
+            llm_concurrency=llm_policy.llm_concurrency,
+            vram_guard_active=llm_policy.vram_guard_active,
         )
         self.store.create_checkpoint(
             record,
-            reason="Plano multi-módulo validado",
+            reason="Plano paralelo Agent Swarm validado" if norm_mode == "parallel_swarm" else "Plano multi-módulo validado",
             environment_snapshot=record.environment_snapshot,
         )
         return record
+
+    def create_swarm_plan(
+        self,
+        *,
+        goal: str,
+        roles: list[str] | None = None,
+        include_browser_qa: bool = True,
+        include_document_synthesis: bool = True,
+        max_concurrency: int = 4,
+        reasoning_mode: str = "auto",
+        llm_provider: str = "auto",
+        proposer: str = "alex",
+        caller_role: str = "mission",
+        operation_id: str | None = None,
+        run_id: str | None = None,
+    ) -> RunRecord:
+        """Decompose a large request into parallel isolated subagent waves and persist a swarm plan."""
+        steps = decompose_goal_to_swarm_steps(
+            goal,
+            roles=roles,
+            include_browser_qa=include_browser_qa,
+            include_document_synthesis=include_document_synthesis,
+        )
+        return self.create_plan(
+            goal=goal,
+            steps=steps,
+            proposer=proposer,
+            caller_role=caller_role,
+            operation_id=operation_id,
+            run_id=run_id,
+            execution_mode="parallel_swarm",
+            max_concurrency=max_concurrency,
+            reasoning_mode=reasoning_mode,
+            llm_provider=llm_provider,
+        )
 
     async def _authorize_step(
         self,
@@ -381,22 +463,39 @@ class MultiModuleOrchestrator:
             }
         return dict(out)
 
-    def _resolve_inputs(self, step: PlanStepSpec, shared_outputs: dict[str, Any]) -> dict[str, Any]:
+    def _resolve_inputs(
+        self,
+        step: PlanStepSpec,
+        shared_outputs: dict[str, Any],
+        *,
+        subagent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Build an isolated, deep-copied input payload for a subagent (no sibling state leak)."""
         resolved: dict[str, Any] = {}
-        upstream_allowed = {dep: shared_outputs[dep] for dep in step.depends_on if dep in shared_outputs}
+        upstream_allowed = {
+            dep: copy.deepcopy(shared_outputs[dep])
+            for dep in step.depends_on
+            if dep in shared_outputs
+        }
         for k, v in step.inputs.items():
             if isinstance(v, str) and v.startswith("$step."):
                 parts = v[len("$step."):].split(".", 1)
                 dep_id = parts[0]
                 if dep_id in upstream_allowed:
                     if len(parts) == 2 and isinstance(upstream_allowed[dep_id], dict):
-                        resolved[k] = upstream_allowed[dep_id].get(parts[1])
+                        resolved[k] = copy.deepcopy(upstream_allowed[dep_id].get(parts[1]))
                     else:
-                        resolved[k] = upstream_allowed[dep_id]
+                        resolved[k] = copy.deepcopy(upstream_allowed[dep_id])
                     continue
-            resolved[k] = v
+            resolved[k] = copy.deepcopy(v)
         if upstream_allowed:
             resolved.setdefault("upstream_outputs", upstream_allowed)
+        resolved["subagent_context"] = {
+            "subagent_id": subagent_id or f"sub_{step.step_id}",
+            "context_scope": step.context_scope or f"isolated:{step.module}",
+            "wave_index": step.wave_index,
+            "allowed_dependencies": list(step.depends_on),
+        }
         return resolved
 
     def _verify_step_postconditions(
@@ -450,6 +549,8 @@ class MultiModuleOrchestrator:
         step_rec.status = "RUNNING"
         step_rec.started_at = _utc_iso()
         step_rec.executor = f"{step.owner_agent}:{step.module}"
+        step_rec.live_logs.append(f"Subagente iniciado em contexto isolado ({step_rec.context_scope})")
+        t0 = time.monotonic()
         await self._emit_run_status(run)
 
         allowed, grant_id, auth_err_code, auth_msg, authorizer = await self._authorize_step(
@@ -462,7 +563,9 @@ class MultiModuleOrchestrator:
             step_rec.permission_request_id = grant_id
             step_rec.status = "WAITING_APPROVAL" if auth_err_code == "PERMISSION_APPROVAL_REQUIRED" else "FAILED"
             step_rec.finished_at = _utc_iso()
+            step_rec.duration_ms = int((time.monotonic() - t0) * 1000)
             step_rec.error = f"{auth_err_code}: {auth_msg}"
+            step_rec.live_logs.append(f"Bloqueado pelo PermissionGateway: {auth_err_code}")
             run.status = "WAITING_APPROVAL" if step_rec.status == "WAITING_APPROVAL" else "FAILED"
             return False
 
@@ -475,14 +578,21 @@ class MultiModuleOrchestrator:
                 divs = "; ".join(env_ctx["expected_state"].get("divergences") or [])
                 step_rec.status = "FAILED"
                 step_rec.finished_at = _utc_iso()
+                step_rec.duration_ms = int((time.monotonic() - t0) * 1000)
                 step_rec.verification = env_ctx["expected_state"]
                 step_rec.error = f"PRECONDITION_FAILED: {divs}"
                 return False
 
         step_rec.attempt_count += 1
-        resolved_inputs = self._resolve_inputs(step, run.shared_context.get("outputs") or {})
+        outputs_snapshot = copy.deepcopy(run.shared_context.get("outputs") or {})
+        resolved_inputs = self._resolve_inputs(
+            step,
+            outputs_snapshot,
+            subagent_id=step_rec.subagent_id,
+        )
         cap_meta = self.capabilities.get(step.action) or {}
         dispatch_kind = str(cap_meta.get("dispatch") or "specialist")
+        step_rec.live_logs.append(f"A executar `{step.action}` via `{dispatch_kind}`")
 
         try:
             if dispatch_kind == "computer":
@@ -537,7 +647,35 @@ class MultiModuleOrchestrator:
                 else:
                     output = await self._run_specialist_fallback(step, resolved_inputs)
             else:
-                output = await self._run_specialist_fallback(step, resolved_inputs)
+                # For parallel Agent Swarms with explicit subagent roles, use the adaptive hybrid
+                # SwarmReasoningService (real local evidence + Gemini parallel / Ollama VRAM-safe LLM)
+                # unless an explicit custom specialist_executor was injected (e.g., deterministic tests).
+                use_hybrid_swarm_llm = (
+                    run.execution_mode == "parallel_swarm"
+                    and bool(step.subagent_role)
+                    and (self._specialist_executor is None or getattr(self._specialist_executor, "_jarvis_default_runner", False))
+                )
+                if use_hybrid_swarm_llm:
+                    policy = resolve_swarm_llm_policy(
+                        reasoning_mode=run.reasoning_mode,
+                        llm_provider=run.llm_provider,
+                        max_concurrency=run.max_concurrency,
+                        project_root=self._swarm_reasoning.project_root,
+                    )
+                    run.resolved_provider = policy.resolved_provider
+                    run.resolved_model = policy.resolved_model
+                    run.llm_concurrency = policy.llm_concurrency
+                    run.vram_guard_active = policy.vram_guard_active
+                    output = await self._swarm_reasoning.run_swarm_subagent(
+                        role_key=str(step.subagent_role),
+                        goal=run.plan.goal,
+                        inputs=resolved_inputs,
+                        policy=policy,
+                        computer_context=run.environment_snapshot,
+                        log_fn=step_rec.live_logs.append,
+                    )
+                else:
+                    output = await self._run_specialist_fallback(step, resolved_inputs)
 
             if not isinstance(output, dict) or output.get("ok") is False or str(output.get("status") or "").upper() in {"FAILED", "REJECTED", "UNAVAILABLE", "ERROR"}:
                 step_rec.outputs = dict(output) if isinstance(output, dict) else {"ok": False}
@@ -552,19 +690,25 @@ class MultiModuleOrchestrator:
 
             step_rec.status = "SUCCEEDED"
             step_rec.finished_at = _utc_iso()
-            step_rec.outputs = dict(output)
-            run.shared_context.setdefault("outputs", {})[step.step_id] = dict(output)
+            step_rec.duration_ms = int((time.monotonic() - t0) * 1000)
+            step_rec.outputs = copy.deepcopy(output)
+            step_rec.live_logs.append(f"Concluído em {step_rec.duration_ms} ms")
+            run.shared_context.setdefault("outputs", {})[step.step_id] = copy.deepcopy(output)
             return True
 
         except asyncio.CancelledError:
             step_rec.status = "CANCELLED"
             step_rec.finished_at = _utc_iso()
+            step_rec.duration_ms = int((time.monotonic() - t0) * 1000)
             step_rec.error = "Cancelado durante execução."
+            step_rec.live_logs.append("Subagente cancelado cooperativamente.")
             raise
         except Exception as exc:
             step_rec.status = "FAILED"
             step_rec.finished_at = _utc_iso()
+            step_rec.duration_ms = int((time.monotonic() - t0) * 1000)
             step_rec.error = str(exc)
+            step_rec.live_logs.append(f"Falha: {step_rec.error[:140]}")
             return False
 
     async def _apply_controlled_recovery(
@@ -672,6 +816,29 @@ class MultiModuleOrchestrator:
         )
         return False
 
+    def _build_final_summary(self, run: RunRecord) -> str:
+        outputs = run.shared_context.get("outputs") or {}
+        if "sub_document" in outputs and isinstance(outputs["sub_document"], dict):
+            doc = outputs["sub_document"]
+            for key in ("final_document", "analysis_markdown", "executive_summary", "summary", "raw_text", "content", "output"):
+                val = doc.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()[:8000]
+        parts: list[str] = []
+        for sid, rec in run.step_records.items():
+            if rec.status == "SUCCEEDED":
+                out_text = ""
+                if isinstance(rec.outputs, dict):
+                    for key in ("final_document", "analysis_markdown", "summary", "executive_summary", "raw_text", "output", "content", "result"):
+                        v = rec.outputs.get(key)
+                        if isinstance(v, str) and v.strip():
+                            out_text = v.strip()[:900]
+                            break
+                parts.append(f"### [{rec.owner_agent.upper()}] {rec.title}\n{out_text}" if out_text else f"- [{rec.owner_agent.upper()}] {rec.title} (concluído)")
+            elif rec.status in {"FAILED", "WAITING_APPROVAL", "CANCELLED"}:
+                parts.append(f"- [{rec.owner_agent.upper()}] {rec.title}: {rec.status}" + (f" ({rec.error})" if rec.error else ""))
+        return "\n\n".join(parts) if parts else f"Execução concluída com estado {run.status}."
+
     async def execute_run(
         self,
         run_id: str,
@@ -680,8 +847,12 @@ class MultiModuleOrchestrator:
         rpc_server: Any | None = None,
         start_continuous_perception: bool = False,
         perception_interval_ms: int = 1000,
+        parallel_waves: bool | None = None,
+        max_concurrency: int | None = None,
+        reasoning_mode: str | None = None,
+        llm_provider: str | None = None,
     ) -> RunRecord:
-        """Execute a validated composite plan in topological order respecting dependencies and fail-closed safety."""
+        """Execute a validated composite plan sequentially or in parallel DAG waves with isolated subagents."""
         run = self.store.load(run_id)
         if run is None:
             raise ValueError(f"Run `{run_id}` não encontrado.")
@@ -691,11 +862,36 @@ class MultiModuleOrchestrator:
             self._active_tasks[run.run_id] = current_task
 
         step_specs = {s.step_id: s for s in run.plan.steps}
-        topo_order = validate_composite_plan(
+        waves = compute_execution_waves(
             run.plan,
             available_capabilities=set(self.capabilities.keys()),
         )
+        topo_order = [sid for wave in waves for sid in wave]
+        use_parallel = (
+            parallel_waves
+            if parallel_waves is not None
+            else (run.execution_mode == "parallel_swarm")
+        )
+        effective_concurrency = max(1, min(int(max_concurrency or run.max_concurrency or 4), 6))
+        run.total_waves = max(1, len(waves))
+        run.max_concurrency = effective_concurrency
+        if use_parallel:
+            run.execution_mode = "parallel_swarm"
+        if reasoning_mode is not None or llm_provider is not None:
+            updated_policy = resolve_swarm_llm_policy(
+                reasoning_mode=reasoning_mode or run.reasoning_mode,
+                llm_provider=llm_provider or run.llm_provider,
+                max_concurrency=effective_concurrency,
+                project_root=self._swarm_reasoning.project_root,
+            )
+            run.reasoning_mode = updated_policy.reasoning_mode
+            run.llm_provider = updated_policy.requested_provider
+            run.resolved_provider = updated_policy.resolved_provider
+            run.resolved_model = updated_policy.resolved_model
+            run.llm_concurrency = updated_policy.llm_concurrency
+            run.vram_guard_active = updated_policy.vram_guard_active
 
+        run_lock = self._run_locks.setdefault(run.run_id, asyncio.Lock())
         run.status = "RUNNING"
         self.store.save(run)
         await self._emit_run_status(run)
@@ -704,67 +900,163 @@ class MultiModuleOrchestrator:
             await self.computer_agent.start_continuous_perception(interval_ms=perception_interval_ms)
 
         try:
-            for sid in topo_order:
-                step = step_specs[sid]
-                rec = run.step_records[sid]
-                if rec.status == "SUCCEEDED":
-                    continue
-                if rec.status == "NEEDS_REVERIFICATION":
-                    run.status = "FAILED"
-                    run.error = (
-                        f"Etapa mutável `{sid}` estava em execução antes de uma interrupção; "
-                        "re-verificação humana explícita obrigatória antes de repetir mutação."
-                    )
-                    break
+            if use_parallel:
+                sem = asyncio.Semaphore(effective_concurrency)
+                for wave_idx, wave_step_ids in enumerate(waves):
+                    run.active_wave = wave_idx
+                    runnable: list[str] = []
+                    abort_run = False
+                    for sid in wave_step_ids:
+                        step = step_specs[sid]
+                        rec = run.step_records[sid]
+                        rec.wave_index = wave_idx
+                        if rec.status == "SUCCEEDED":
+                            continue
+                        if rec.status == "NEEDS_REVERIFICATION":
+                            run.status = "FAILED"
+                            run.error = (
+                                f"Etapa mutável `{sid}` estava em execução antes de uma interrupção; "
+                                "re-verificação humana explícita obrigatória antes de repetir mutação."
+                            )
+                            abort_run = True
+                            break
+                        if run.cancel_requested:
+                            rec.status = "CANCELLED"
+                            rec.finished_at = _utc_iso()
+                            rec.error = run.cancel_reason or "Execução cancelada."
+                            continue
+                        dep_failed = [
+                            dep
+                            for dep in step.depends_on
+                            if run.step_records[dep].status != "SUCCEEDED"
+                        ]
+                        if dep_failed:
+                            rec.status = "SKIPPED_UPSTREAM_FAILED"
+                            rec.finished_at = _utc_iso()
+                            rec.error = f"Dependência(s) não concluída(s): {', '.join(dep_failed)}"
+                            continue
+                        runnable.append(sid)
 
-                if run.cancel_requested:
-                    rec.status = "CANCELLED"
-                    rec.finished_at = _utc_iso()
-                    rec.error = run.cancel_reason or "Execução cancelada."
-                    continue
+                    if abort_run:
+                        break
+                    if not runnable:
+                        continue
 
-                dep_failed = [
-                    dep
-                    for dep in step.depends_on
-                    if run.step_records[dep].status != "SUCCEEDED"
-                ]
-                if dep_failed:
-                    rec.status = "SKIPPED_UPSTREAM_FAILED"
-                    rec.finished_at = _utc_iso()
-                    rec.error = f"Dependência(s) não concluída(s): {', '.join(dep_failed)}"
-                    continue
+                    async def _run_wave_member(member_sid: str) -> None:
+                        step = step_specs[member_sid]
+                        rec = run.step_records[member_sid]
+                        async with sem:
+                            ok = await self._execute_single_step(
+                                run=run,
+                                step=step,
+                                step_rec=rec,
+                                permission_grants=permission_grants,
+                                rpc_server=rpc_server,
+                            )
+                            if not ok and rec.status == "FAILED":
+                                recovered = await self._apply_controlled_recovery(
+                                    run=run,
+                                    failed_step=step,
+                                    failed_rec=rec,
+                                    permission_grants=permission_grants,
+                                    rpc_server=rpc_server,
+                                )
+                                if not recovered and not run.error:
+                                    run.error = rec.error
+                            async with run_lock:
+                                run.environment_snapshot = self.computer_agent.context.to_dict()
+                                self.store.create_checkpoint(
+                                    run,
+                                    reason=f"Onda {wave_idx + 1} · subagente `{member_sid}` ({rec.status})",
+                                    environment_snapshot=run.environment_snapshot,
+                                )
+                                await self._emit_run_status(run)
 
-                ok = await self._execute_single_step(
-                    run=run,
-                    step=step,
-                    step_rec=rec,
-                    permission_grants=permission_grants,
-                    rpc_server=rpc_server,
-                )
-                if not ok and rec.status == "FAILED":
-                    recovered = await self._apply_controlled_recovery(
+                    wave_tasks: list[asyncio.Task[Any]] = []
+                    for sid in runnable:
+                        task = asyncio.create_task(_run_wave_member(sid))
+                        self._active_subagent_tasks[(run.run_id, sid)] = task
+                        wave_tasks.append(task)
+                    try:
+                        await asyncio.gather(*wave_tasks, return_exceptions=False)
+                    except asyncio.CancelledError:
+                        for t in wave_tasks:
+                            if not t.done():
+                                t.cancel()
+                        await asyncio.gather(*wave_tasks, return_exceptions=True)
+                        raise
+                    finally:
+                        for sid in runnable:
+                            self._active_subagent_tasks.pop((run.run_id, sid), None)
+
+                    if any(run.step_records[sid].status == "WAITING_APPROVAL" for sid in runnable):
+                        run.status = "WAITING_APPROVAL"
+                        self.store.save(run)
+                        await self._emit_run_status(run)
+                        return run
+            else:
+                for sid in topo_order:
+                    step = step_specs[sid]
+                    rec = run.step_records[sid]
+                    run.active_wave = rec.wave_index
+                    if rec.status == "SUCCEEDED":
+                        continue
+                    if rec.status == "NEEDS_REVERIFICATION":
+                        run.status = "FAILED"
+                        run.error = (
+                            f"Etapa mutável `{sid}` estava em execução antes de uma interrupção; "
+                            "re-verificação humana explícita obrigatória antes de repetir mutação."
+                        )
+                        break
+
+                    if run.cancel_requested:
+                        rec.status = "CANCELLED"
+                        rec.finished_at = _utc_iso()
+                        rec.error = run.cancel_reason or "Execução cancelada."
+                        continue
+
+                    dep_failed = [
+                        dep
+                        for dep in step.depends_on
+                        if run.step_records[dep].status != "SUCCEEDED"
+                    ]
+                    if dep_failed:
+                        rec.status = "SKIPPED_UPSTREAM_FAILED"
+                        rec.finished_at = _utc_iso()
+                        rec.error = f"Dependência(s) não concluída(s): {', '.join(dep_failed)}"
+                        continue
+
+                    ok = await self._execute_single_step(
                         run=run,
-                        failed_step=step,
-                        failed_rec=rec,
+                        step=step,
+                        step_rec=rec,
                         permission_grants=permission_grants,
                         rpc_server=rpc_server,
                     )
-                    if not recovered:
-                        run.error = rec.error
+                    if not ok and rec.status == "FAILED":
+                        recovered = await self._apply_controlled_recovery(
+                            run=run,
+                            failed_step=step,
+                            failed_rec=rec,
+                            permission_grants=permission_grants,
+                            rpc_server=rpc_server,
+                        )
+                        if not recovered:
+                            run.error = rec.error
 
-                run.environment_snapshot = self.computer_agent.context.to_dict()
-                self.store.create_checkpoint(
-                    run,
-                    reason=f"Após etapa `{sid}` ({rec.status})",
-                    environment_snapshot=run.environment_snapshot,
-                )
-                await self._emit_run_status(run)
-
-                if rec.status == "WAITING_APPROVAL":
-                    run.status = "WAITING_APPROVAL"
-                    self.store.save(run)
+                    run.environment_snapshot = self.computer_agent.context.to_dict()
+                    self.store.create_checkpoint(
+                        run,
+                        reason=f"Após etapa `{sid}` ({rec.status})",
+                        environment_snapshot=run.environment_snapshot,
+                    )
                     await self._emit_run_status(run)
-                    return run
+
+                    if rec.status == "WAITING_APPROVAL":
+                        run.status = "WAITING_APPROVAL"
+                        self.store.save(run)
+                        await self._emit_run_status(run)
+                        return run
 
             if run.cancel_requested:
                 for rec in run.step_records.values():
@@ -782,6 +1074,7 @@ class MultiModuleOrchestrator:
             else:
                 run.status = "SUCCEEDED"
 
+            run.final_summary = self._build_final_summary(run)
             run.environment_snapshot = self.computer_agent.context.to_dict()
             self.store.create_checkpoint(
                 run,
@@ -802,8 +1095,34 @@ class MultiModuleOrchestrator:
             raise
         finally:
             self._active_tasks.pop(run.run_id, None)
+            self._run_locks.pop(run.run_id, None)
             if start_continuous_perception:
                 await self.computer_agent.stop_continuous_perception()
+
+    async def cancel_subagent(
+        self,
+        run_id: str,
+        step_id: str,
+        reason: str = "Subagente cancelado pelo operador.",
+    ) -> RunRecord:
+        """Cooperatively cancel an individual subagent step inside an active parallel swarm."""
+        run = self.store.load(run_id)
+        if run is None:
+            raise ValueError(f"Run `{run_id}` não encontrado.")
+        rec = run.step_records.get(step_id)
+        if rec is None:
+            raise ValueError(f"Subagente `{step_id}` não encontrado em `{run_id}`.")
+        sub_task = self._active_subagent_tasks.get((run_id, step_id))
+        if sub_task is not None and not sub_task.done():
+            sub_task.cancel()
+        if rec.status in {"PENDING", "RUNNING", "WAITING_APPROVAL"}:
+            rec.status = "CANCELLED"
+            rec.finished_at = _utc_iso()
+            rec.error = reason
+            rec.live_logs.append(f"Cancelado individualmente: {reason}")
+            self.store.create_checkpoint(run, reason=f"Subagente `{step_id}` cancelado")
+            await self._emit_run_status(run)
+        return run
 
     async def resume_run(
         self,
@@ -873,8 +1192,24 @@ class MultiModuleOrchestrator:
     def list_runs(self, *, limit: int = 20) -> list[dict[str, Any]]:
         return self.store.list_runs(limit=limit)
 
+    def get_llm_status(
+        self,
+        *,
+        reasoning_mode: str = "auto",
+        llm_provider: str = "auto",
+        max_concurrency: int = 4,
+    ) -> dict[str, Any]:
+        policy = resolve_swarm_llm_policy(
+            reasoning_mode=reasoning_mode,
+            llm_provider=llm_provider,
+            max_concurrency=max_concurrency,
+            project_root=self._swarm_reasoning.project_root,
+        )
+        return policy.to_dict()
+
     def list_capabilities(self) -> dict[str, Any]:
         return {
             "agents": AGENT_SPECIALISTS,
             "capabilities": dict(self.capabilities),
+            "swarm_llm": self.get_llm_status(),
         }

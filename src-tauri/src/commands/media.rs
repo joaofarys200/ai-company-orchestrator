@@ -96,6 +96,7 @@ pub struct RuntimeServices {
     pub action_bus: Arc<crate::workers::action_bus::ActionBus>,
     pub study_imports: Arc<crate::commands::study_import::StudyImportRegistry>,
     pub ollama: Arc<crate::process::ollama_manager::OllamaManager>,
+    pub proactive: Arc<crate::commands::proactive::ProactiveRuntimeState>,
     pub active_dispatches: Arc<Mutex<HashMap<String, ActiveDispatch>>>,
 }
 

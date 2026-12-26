@@ -18,6 +18,39 @@ use tokio::sync::Mutex;
 pub const SHELL_NAME: &str = "tauri";
 pub const APP_DISPLAY_NAME: &str = "JARVIS OS";
 pub const JARVIS_GLOBAL_SHORTCUT_EVENT: &str = "jarvis:global_shortcut";
+pub const JARVIS_TRAY_ACTION_EVENT: &str = "jarvis:tray_action";
+
+#[cfg(desktop)]
+pub fn refresh_tray_tooltip(
+    app: &tauri::AppHandle,
+    active_agents: usize,
+    unread_briefings: usize,
+    paused: bool,
+) {
+    if let Some(tray) = app.tray_by_id("jarvis-tray") {
+        let tooltip = if paused {
+            format!(
+                "{APP_DISPLAY_NAME} — Agentes proativos em pausa · {unread_briefings} briefings por ler"
+            )
+        } else if unread_briefings > 0 {
+            format!(
+                "{APP_DISPLAY_NAME} — {active_agents} agentes ativos · {unread_briefings} briefings por ler"
+            )
+        } else {
+            format!("{APP_DISPLAY_NAME} — {active_agents} agentes proativos ativos")
+        };
+        let _ = tray.set_tooltip(Some(&tooltip));
+    }
+}
+
+#[cfg(not(desktop))]
+pub fn refresh_tray_tooltip(
+    _app: &tauri::AppHandle,
+    _active_agents: usize,
+    _unread_briefings: usize,
+    _paused: bool,
+) {
+}
 
 fn focus_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -33,17 +66,98 @@ fn setup_desktop_tray_and_shortcuts(app: &mut tauri::App) {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-    if let (Ok(open_item), Ok(quit_item)) = (
+    if let (
+        Ok(open_item),
+        Ok(quick_hub_item),
+        Ok(proactive_item),
+        Ok(toggle_pause_item),
+        Ok(quit_item),
+    ) = (
         MenuItem::with_id(app, "tray_open", "Abrir JARVIS OS", true, None::<&str>),
+        MenuItem::with_id(
+            app,
+            "tray_quick_palette",
+            "Paleta Rápida & Briefings (Alt+Space)",
+            true,
+            None::<&str>,
+        ),
+        MenuItem::with_id(
+            app,
+            "tray_open_proactive",
+            "Agentes Proativos",
+            true,
+            None::<&str>,
+        ),
+        MenuItem::with_id(
+            app,
+            "tray_toggle_pause",
+            "Pausar / Retomar Agentes Proativos",
+            true,
+            None::<&str>,
+        ),
         MenuItem::with_id(app, "tray_quit", "Sair", true, None::<&str>),
     ) {
-        if let Ok(menu) = Menu::with_items(app, &[&open_item, &quit_item]) {
+        if let Ok(menu) = Menu::with_items(
+            app,
+            &[
+                &open_item,
+                &quick_hub_item,
+                &proactive_item,
+                &toggle_pause_item,
+                &quit_item,
+            ],
+        ) {
             let mut tray_builder = TrayIconBuilder::with_id("jarvis-tray")
                 .menu(&menu)
                 .tooltip(APP_DISPLAY_NAME)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app_handle, event| match event.id.as_ref() {
                     "tray_open" => focus_main_window(app_handle),
+                    "tray_quick_palette" => {
+                        focus_main_window(app_handle);
+                        let _ = app_handle.emit(
+                            JARVIS_GLOBAL_SHORTCUT_EVENT,
+                            serde_json::json!({
+                                "action": "quick_hub",
+                                "shortcut": "Alt+Space",
+                            }),
+                        );
+                    }
+                    "tray_open_proactive" => {
+                        focus_main_window(app_handle);
+                        let _ = app_handle.emit(
+                            JARVIS_TRAY_ACTION_EVENT,
+                            serde_json::json!({
+                                "action": "navigate",
+                                "domain": "proactive",
+                            }),
+                        );
+                    }
+                    "tray_toggle_pause" => {
+                        let handle = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(services) =
+                                handle.try_state::<commands::media::RuntimeServices>()
+                            {
+                                if services.proactive.toggle_pause().await.is_ok() {
+                                    if let Ok(payload) =
+                                        services.proactive.get_state_payload(40).await
+                                    {
+                                        refresh_tray_tooltip(
+                                            &handle,
+                                            payload.active_agents_count,
+                                            payload.unread_briefings_count,
+                                            payload.paused,
+                                        );
+                                        let _ = handle.emit(
+                                            commands::proactive::JARVIS_PROACTIVE_STATE_EVENT,
+                                            &payload,
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                    }
                     "tray_quit" => app_handle.exit(0),
                     _ => {}
                 })
@@ -75,7 +189,7 @@ fn setup_desktop_tray_and_shortcuts(app: &mut tauri::App) {
                     let _ = app_handle.emit(
                         JARVIS_GLOBAL_SHORTCUT_EVENT,
                         serde_json::json!({
-                            "action": "quick_invoke",
+                            "action": "quick_hub",
                             "shortcut": "Alt+Space",
                         }),
                     );
@@ -263,6 +377,19 @@ pub fn run() {
             let ollama_manager = Arc::new(process::ollama_manager::OllamaManager::new(
                 process::ollama_manager::OllamaManagerConfig::from_env(&project_root),
             ));
+            let proactive_runtime = commands::proactive::ProactiveRuntimeState::open(
+                project_root.clone(),
+                Arc::clone(&db),
+                Arc::clone(&study_store),
+                Arc::clone(&sentinel_scheduler),
+                Arc::clone(&sentinel_watchdog),
+            );
+            if !headless_worker_verify {
+                commands::proactive::spawn_proactive_scheduler(
+                    Arc::clone(&proactive_runtime),
+                    app.handle().clone(),
+                );
+            }
             app.manage(commands::media::RuntimeServices {
                 project_root,
                 resource_root,
@@ -278,6 +405,7 @@ pub fn run() {
                 action_bus: action_bus_ref,
                 study_imports,
                 ollama: ollama_manager,
+                proactive: proactive_runtime,
                 active_dispatches: Arc::new(Mutex::new(HashMap::new())),
             });
             if let Some(report_path) = std::env::var_os("JARVIS_VERIFY_BUNDLED_WORKERS_REPORT") {
@@ -345,16 +473,29 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             if window.label() == "main" {
-                if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
-                    event
-                {
-                    if let Some(services) =
-                        window.try_state::<commands::media::RuntimeServices>()
-                    {
-                        services.study_imports.record_native_drop(paths);
+                match event {
+                    tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                        if let Some(services) =
+                            window.try_state::<commands::media::RuntimeServices>()
+                        {
+                            services.study_imports.record_native_drop(paths);
+                        }
                     }
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        if !headless_worker_verify {
+                            if let Some(services) =
+                                window.try_state::<commands::media::RuntimeServices>()
+                            {
+                                if services.proactive.is_close_to_tray() {
+                                    api.prevent_close();
+                                    let _ = window.hide();
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
@@ -408,6 +549,18 @@ pub fn run() {
             commands::dispatch::dispatch_client_message,
             commands::dispatch::cancel_client_request,
             commands::dispatch::trigger_initial_sync,
+            commands::swarm::swarm_launch,
+            commands::swarm::swarm_list_runs,
+            commands::swarm::swarm_get_run,
+            commands::swarm::swarm_cancel_run,
+            commands::swarm::swarm_llm_status,
+            commands::proactive::proactive_get_state,
+            commands::proactive::proactive_toggle_agent,
+            commands::proactive::proactive_run_agent_now,
+            commands::proactive::proactive_list_briefings,
+            commands::proactive::proactive_mark_briefing_read,
+            commands::proactive::proactive_mark_all_briefings_read,
+            commands::proactive::proactive_set_settings,
             commands::system::ollama_diagnose_status,
             commands::system::ollama_start_service,
             commands::system::ollama_open_official_download,
@@ -421,6 +574,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(services) = app_handle.try_state::<commands::media::RuntimeServices>() {
+                services.proactive.shutdown();
                 services.workflows.shutdown();
                 services.preview.shutdown();
                 tauri::async_runtime::block_on(services.workers.shutdown_all());

@@ -17,6 +17,7 @@ import {
   GitPullRequest,
   History,
   KanbanSquare,
+  Layers,
   Loader2,
   MessageSquare,
   Monitor,
@@ -24,6 +25,7 @@ import {
   PanelBottomOpen,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Rocket,
   Search,
@@ -47,6 +49,8 @@ import { StudyContainer } from '../study';
 import { SentinelDashboard } from '../sentinel/SentinelDashboard';
 import { WorkflowStudioView } from '../workflows';
 import { ComputerAgentView } from '../computer';
+import { AgentSwarmView } from '../swarm/AgentSwarmView';
+import { ProactiveAgentsView } from '../proactive/ProactiveAgentsView';
 import { OllamaOnboardingPanel, useOllamaOnboarding } from '../ollama';
 import { Modal } from '../../components/Modal';
 import { ResizableHandle, usePersistedPaneSize } from '../../components/ui';
@@ -729,6 +733,8 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
     // Spaces with their own dedicated single 52px Apple glass-bar omit the outer header completely
     if (
       activeDomain === 'study' ||
+      activeDomain === 'swarm' ||
+      activeDomain === 'proactive' ||
       activeDomain === 'workflow' ||
       activeDomain === 'computer' ||
       activeDomain === 'sentinel' ||
@@ -1125,6 +1131,8 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
   const fullBleedCanvas =
     activeDomain === 'dashboard' ||
     activeDomain === 'study' ||
+    activeDomain === 'swarm' ||
+    activeDomain === 'proactive' ||
     activeDomain === 'workflow' ||
     activeDomain === 'computer' ||
     activeDomain === 'sentinel' ||
@@ -1138,6 +1146,8 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
   const domainIconMap: Record<Exclude<UnifiedDomain, 'dashboard'>, LucideIcon> = {
     study: BookOpen,
     project: Code2,
+    swarm: Layers,
+    proactive: Radio,
     computer: Monitor,
     obsidian: Database,
     workflow: Workflow,
@@ -2457,6 +2467,18 @@ export const WorkspaceViewer: React.FC<WorkspaceViewerProps> = ({ onClose }) => 
                 globalAssistantOpen={chatPanelOpen}
                 onToggleGlobalAssistant={() => setChatPanelOpen(!chatPanelOpen)}
               />
+            </ViewFrame>
+          )}
+
+          {activeTab === 'swarms' && (
+            <ViewFrame key="swarms" className="h-full">
+              <AgentSwarmView />
+            </ViewFrame>
+          )}
+
+          {activeTab === 'proactive' && (
+            <ViewFrame key="proactive" className="h-full">
+              <ProactiveAgentsView />
             </ViewFrame>
           )}
 

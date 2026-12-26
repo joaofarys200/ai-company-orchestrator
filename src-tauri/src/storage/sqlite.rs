@@ -132,6 +132,18 @@ pub struct EventLogRecord {
     pub timestamp: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProactiveBriefingRecord {
+    pub id: String,
+    pub agent_id: String,
+    pub title: String,
+    pub summary: String,
+    pub details_json: String,
+    pub severity: String,
+    pub read: bool,
+    pub created_at: String,
+}
+
 /// Normalizes sender aliases identically to `backend/message_protocol.py`.
 pub fn normalize_canonical_sender(sender: &str) -> String {
     let trimmed = sender.trim();
@@ -1327,6 +1339,122 @@ impl SqliteDatabase {
                 .execute("DELETE FROM app_settings WHERE key = ?1", params![key])
                 .map_err(|e| format!("delete_app_setting failed: {e}"))?;
             Ok(changed > 0)
+        })
+        .await
+    }
+
+    pub async fn insert_proactive_briefing(
+        &self,
+        id: impl Into<String>,
+        agent_id: impl Into<String>,
+        title: impl Into<String>,
+        summary: impl Into<String>,
+        details_json: impl Into<String>,
+        severity: impl Into<String>,
+    ) -> Result<ProactiveBriefingRecord, String> {
+        let id = id.into();
+        let agent_id = agent_id.into();
+        let title = title.into();
+        let summary = summary.into();
+        let details_json = details_json.into();
+        let severity = severity.into();
+        let created_at = utc_now_iso();
+        let record = ProactiveBriefingRecord {
+            id: id.clone(),
+            agent_id: agent_id.clone(),
+            title: title.clone(),
+            summary: summary.clone(),
+            details_json: details_json.clone(),
+            severity: severity.clone(),
+            read: false,
+            created_at: created_at.clone(),
+        };
+        self.write_with(move |conn| {
+            conn.execute(
+                "INSERT INTO proactive_briefings (id, agent_id, title, summary, details_json, severity, read, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+                params![id, agent_id, title, summary, details_json, severity, created_at],
+            )
+            .map_err(|e| format!("insert_proactive_briefing failed: {e}"))?;
+            Ok(())
+        })
+        .await?;
+        Ok(record)
+    }
+
+    pub async fn list_proactive_briefings(
+        &self,
+        limit: i64,
+        unread_only: bool,
+    ) -> Result<Vec<ProactiveBriefingRecord>, String> {
+        let clamped = limit.clamp(1, 200);
+        self.read_with(move |conn| {
+            let sql = if unread_only {
+                "SELECT id, agent_id, title, summary, details_json, severity, read, created_at
+                 FROM proactive_briefings WHERE read = 0 ORDER BY created_at DESC LIMIT ?1"
+            } else {
+                "SELECT id, agent_id, title, summary, details_json, severity, read, created_at
+                 FROM proactive_briefings ORDER BY created_at DESC LIMIT ?1"
+            };
+            let mut stmt = conn
+                .prepare(sql)
+                .map_err(|e| format!("list_proactive_briefings prepare failed: {e}"))?;
+            let rows = stmt
+                .query_map(params![clamped], |row| {
+                    let read_int: i64 = row.get(6)?;
+                    Ok(ProactiveBriefingRecord {
+                        id: row.get(0)?,
+                        agent_id: row.get(1)?,
+                        title: row.get(2)?,
+                        summary: row.get(3)?,
+                        details_json: row.get(4)?,
+                        severity: row.get(5)?,
+                        read: read_int != 0,
+                        created_at: row.get(7)?,
+                    })
+                })
+                .map_err(|e| format!("list_proactive_briefings query failed: {e}"))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("list_proactive_briefings collect failed: {e}"))
+        })
+        .await
+    }
+
+    pub async fn count_unread_proactive_briefings(&self) -> Result<i64, String> {
+        self.read_with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM proactive_briefings WHERE read = 0",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("count_unread_proactive_briefings failed: {e}"))
+        })
+        .await
+    }
+
+    pub async fn mark_proactive_briefing_read(
+        &self,
+        briefing_id: impl Into<String>,
+    ) -> Result<bool, String> {
+        let briefing_id = briefing_id.into();
+        self.write_with(move |conn| {
+            let updated = conn
+                .execute(
+                    "UPDATE proactive_briefings SET read = 1 WHERE id = ?1",
+                    params![briefing_id],
+                )
+                .map_err(|e| format!("mark_proactive_briefing_read failed: {e}"))?;
+            Ok(updated > 0)
+        })
+        .await
+    }
+
+    pub async fn mark_all_proactive_briefings_read(&self) -> Result<usize, String> {
+        self.write_with(|conn| {
+            let updated = conn
+                .execute("UPDATE proactive_briefings SET read = 1 WHERE read = 0", [])
+                .map_err(|e| format!("mark_all_proactive_briefings_read failed: {e}"))?;
+            Ok(updated)
         })
         .await
     }

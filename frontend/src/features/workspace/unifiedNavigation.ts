@@ -7,6 +7,8 @@ export type UnifiedDomain =
   | 'dashboard'
   | 'study'
   | 'project'
+  | 'swarm'
+  | 'proactive'
   | 'computer'
   | 'obsidian'
   | 'workflow'
@@ -28,6 +30,8 @@ export type UnifiedTabType =
   | 'planner'
   | 'study'
   | 'lectures'
+  | 'swarms'
+  | 'proactive'
   | 'computer'
   | 'sentinel'
   | 'workflows';
@@ -54,6 +58,20 @@ export const RAIL_DOMAINS: readonly RailDomainSpec[] = [
     shortLabel: 'Código',
     title: 'Código, Editor Monaco, Arquitetura & Live Preview',
     defaultTab: 'files',
+  },
+  {
+    id: 'swarm',
+    label: 'Swarms',
+    shortLabel: 'Swarms',
+    title: 'Agent Swarms — Orquestração Paralela de Subagentes em Contextos Isolados',
+    defaultTab: 'swarms',
+  },
+  {
+    id: 'proactive',
+    label: 'Proativos',
+    shortLabel: 'Proativos',
+    title: 'Agentes Proativos em Segundo Plano, System Tray & Briefings (Alt+Space)',
+    defaultTab: 'proactive',
   },
   {
     id: 'computer',
@@ -166,6 +184,10 @@ export function resolveInitialWorkspaceTab(domain?: UnifiedDomain | null): Unifi
       return 'dashboard';
     case 'study':
       return 'study';
+    case 'swarm':
+      return 'swarms';
+    case 'proactive':
+      return 'proactive';
     case 'computer':
       return 'computer';
     case 'obsidian':
@@ -192,6 +214,10 @@ export function resolveDomainFromTab(tab: UnifiedTabType): UnifiedDomain {
     case 'study':
     case 'lectures':
       return 'study';
+    case 'swarms':
+      return 'swarm';
+    case 'proactive':
+      return 'proactive';
     case 'computer':
       return 'computer';
     case 'knowledge':
@@ -311,6 +337,42 @@ export function buildDomainContextSummary(snapshot: DomainContextSnapshot): Doma
               ? `Devon, propõe uma melhoria estrutural limpa em "${snapshot.activeFile}" preservando o comportamento.`
               : 'Devon, analisa a estrutura do projeto e sugere melhorias de implementação.',
             preferredAgent: 'devon',
+          },
+        ],
+      };
+    case 'swarm':
+      return {
+        domainLabel: 'Agent Swarms',
+        activeEntityLabel: 'Orquestração Paralela de Subagentes',
+        contextHint: 'Ondas paralelas isoladas (Pesquisa, Código, Browser QA e Síntese Final)',
+        quickPrompts: [
+          {
+            label: 'Decompor objetivo (Alex)',
+            prompt: 'Alex, ajuda-me a decompor um pedido complexo em subagentes paralelos com critérios claros.',
+            preferredAgent: 'alex',
+          },
+          {
+            label: 'Validar isolamento (Quinn)',
+            prompt: 'Quinn, analisa os riscos e aprovações necessárias para o próximo Agent Swarm.',
+            preferredAgent: 'quinn',
+          },
+        ],
+      };
+    case 'proactive':
+      return {
+        domainLabel: 'Agentes Proativos',
+        activeEntityLabel: 'Daemon System Tray & Briefings (Alt+Space)',
+        contextHint: 'Briefings diários, síntese de aulas, monitor de projetos e patrulha Sentinel em segundo plano',
+        quickPrompts: [
+          {
+            label: 'Resumir briefings',
+            prompt: 'Faz um resumo executivo dos briefings mais recentes produzidos pelos agentes proativos.',
+            preferredAgent: 'alex',
+          },
+          {
+            label: 'Auditar alertas (Quinn)',
+            prompt: 'Quinn, revê eventuais avisos de memória ou alterações detetadas em segundo plano.',
+            preferredAgent: 'quinn',
           },
         ],
       };

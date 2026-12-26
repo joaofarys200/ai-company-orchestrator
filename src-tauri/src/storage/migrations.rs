@@ -5,7 +5,7 @@
 
 use rusqlite::{Connection, TransactionBehavior};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 /// Applies WAL durability and concurrency pragmas on the single exclusive writer connection.
 pub fn configure_writer_connection(conn: &Connection) -> Result<(), String> {
@@ -452,6 +452,43 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<i64, String> {
 
         tx.commit()
             .map_err(|e| format!("Failed to commit v4 app_settings migration: {e}"))?;
+    }
+
+    let post_v4_version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| format!("Failed to read SQLite user_version after v4: {e}"))?;
+
+    if post_v4_version < 5 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Failed to begin v5 proactive_briefings migration transaction: {e}"))?;
+
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS proactive_briefings (
+                id TEXT PRIMARY KEY,
+                agent_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                details_json TEXT NOT NULL DEFAULT '{}',
+                severity TEXT NOT NULL DEFAULT 'info',
+                read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_proactive_briefings_read_created
+            ON proactive_briefings (read, created_at DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_proactive_briefings_agent_created
+            ON proactive_briefings (agent_id, created_at DESC);
+
+            PRAGMA user_version = 5;
+            ",
+        )
+        .map_err(|e| format!("Failed to apply v5 proactive_briefings migration: {e}"))?;
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit v5 proactive_briefings migration: {e}"))?;
     }
 
     let final_version: i64 = conn

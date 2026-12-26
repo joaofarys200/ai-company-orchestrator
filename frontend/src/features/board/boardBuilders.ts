@@ -11,6 +11,8 @@ export type SpatialBoardDomain =
   | 'study'
   | 'obsidian'
   | 'project'
+  | 'swarm'
+  | 'proactive'
   | 'computer'
   | 'sentinel'
   | 'workflow'
@@ -203,6 +205,34 @@ export function buildComputerSpatialBoard(): SpatialBoardData {
     cards: [
       { id: 'card_computer_live', title: 'Observação de Ecrã & Alvos UIA', kind: 'video', type: 'video' },
       { id: 'card_computer_plan', title: 'Plano de Ação Verificado', kind: 'insight', type: 'insight' },
+    ],
+  };
+}
+
+export function buildSwarmSpatialBoard(): SpatialBoardData {
+  return {
+    boardId: 'board_agent_swarms',
+    domain: 'swarm',
+    title: 'Agent Swarms — Orquestração Paralela',
+    subtitle: 'Decomposição automática em ondas paralelas de subagentes com contextos isolados',
+    statusBadge: 'Swarm Paralelo',
+    cards: [
+      { id: 'card_swarm_waves', title: 'Ondas Paralelas ao Vivo', kind: 'stat', type: 'stat' },
+      { id: 'card_swarm_deliverable', title: 'Síntese & Entregável Final', kind: 'insight', type: 'insight' },
+    ],
+  };
+}
+
+export function buildProactiveSpatialBoard(): SpatialBoardData {
+  return {
+    boardId: 'board_proactive_agents',
+    domain: 'proactive',
+    title: 'Agentes Proativos em Segundo Plano',
+    subtitle: 'Daemon discreto na System Tray, monitorização contínua e briefings acessíveis por Alt+Space',
+    statusBadge: 'System Tray Ativo',
+    cards: [
+      { id: 'card_proactive_agents', title: 'Agentes Agendados & Watchers', kind: 'stat', type: 'stat' },
+      { id: 'card_proactive_briefings', title: 'Inbox de Briefings Reais', kind: 'insight', type: 'insight' },
     ],
   };
 }
