@@ -226,6 +226,7 @@ class DomainWorkerRuntime:
             server.register("workflow.ai_propose_node", self.rpc_workflow_ai_propose_node)
             server.register("workflow.agent_step", self.rpc_workflow_agent_step)
             server.register("workflow.http_request", self.rpc_workflow_http_request)
+            server.register("mcp.http_rpc", self.rpc_mcp_http_rpc)
         elif self.worker_type == "study":
             server.register("study.refresh_catalog", self.rpc_study_refresh_catalog)
         elif self.worker_type == "voice":
@@ -1129,6 +1130,37 @@ class DomainWorkerRuntime:
     ) -> dict[str, Any]:
         ctx.raise_if_cancelled()
         return await self._workflow_ai_service().execute_ssrf_safe_http(params)
+
+    async def rpc_mcp_http_rpc(
+        self,
+        ctx: WorkerContext,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Execute SSRF-validated MCP Streamable HTTP discovery or tool call."""
+        from services.mcp_bridge import call_mcp_http_tool, discover_mcp_http_server
+
+        ctx.raise_if_cancelled()
+        op = str(params.get("operation") or "").strip().lower()
+        url = str(params.get("url") or "").strip()
+        headers = params.get("headers") if isinstance(params.get("headers"), dict) else {}
+        timeout = float(params.get("timeout_seconds") or 25.0)
+        if op == "discover":
+            return await discover_mcp_http_server(
+                url=url,
+                headers=headers,
+                timeout_seconds=timeout,
+            )
+        if op == "call_tool":
+            tool_name = str(params.get("tool_name") or "").strip()
+            arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            return await call_mcp_http_tool(
+                url=url,
+                tool_name=tool_name,
+                arguments=arguments,
+                headers=headers,
+                timeout_seconds=timeout,
+            )
+        raise ValueError(f"Operação mcp.http_rpc desconhecida: {op}")
 
     async def rpc_study_refresh_catalog(
         self,

@@ -336,12 +336,45 @@ def _collect_research_evidence_sync(project_root: Path, goal: str) -> dict[str, 
         except Exception:
             pass
 
+    mcp_connectors: list[dict[str, Any]] = []
+    db_path = project_root / "database.db"
+    if db_path.is_file():
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+            try:
+                row = conn.execute(
+                    "SELECT value FROM app_settings WHERE key = 'mcp.connectors_v1'"
+                ).fetchone()
+                if row and row[0]:
+                    raw_mcp = json.loads(str(row[0]))
+                    if isinstance(raw_mcp, dict):
+                        for cid, cdata in raw_mcp.items():
+                            if isinstance(cdata, dict) and cdata.get("enabled"):
+                                tools = cdata.get("tools") if isinstance(cdata.get("tools"), list) else []
+                                mcp_connectors.append(
+                                    {
+                                        "id": str(cid),
+                                        "name": str(cdata.get("name") or cid),
+                                        "status": str(cdata.get("status") or "configured"),
+                                        "tools": [
+                                            str(t.get("name"))
+                                            for t in tools[:12]
+                                            if isinstance(t, dict) and t.get("name")
+                                        ],
+                                    }
+                                )
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
     return {
         "scope": "isolated:research",
         "vault_available": vault_root is not None,
         "notes_matched": notes_hits,
         "study_documents": study_hits,
-        "evidence_count": len(notes_hits) + len(study_hits),
+        "mcp_connectors": mcp_connectors,
+        "evidence_count": len(notes_hits) + len(study_hits) + len(mcp_connectors),
     }
 
 

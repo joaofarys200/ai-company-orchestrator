@@ -113,6 +113,7 @@ pub const AUTHORIZED_HIGH_RISK_TOOLS: &[&str] = &[
     "write_file",
     "obsidian_write_note",
     "composio_execute_action",
+    "mcp.call_tool",
 ];
 
 pub const READ_ONLY_STUDY_TOOLS: &[&str] = &[
@@ -382,7 +383,7 @@ pub fn authoritative_floor_risk(tool_or_action: &str, params_opt: Option<&Value>
         "mission.execute" | "workflow.create" => PermissionRiskLevel::LowRiskMutation,
         "workflow.execute" => PermissionRiskLevel::HighRiskMutation,
         "fs.delete" | "process.exec" | "execute_command" => PermissionRiskLevel::HighRiskMutation,
-        "fs.write" | "write_file" | "obsidian_write_note" | "composio_execute_action" => {
+        "fs.write" | "write_file" | "obsidian_write_note" | "composio_execute_action" | "mcp.call_tool" => {
             PermissionRiskLevel::LowRiskMutation
         }
         "rm" | "format" | "mkfs" | "cipher" | "diskpart" => PermissionRiskLevel::CriticalMutation,
@@ -483,6 +484,7 @@ pub fn evaluate_action_policy(
             | "orchestration.query"
             | "orchestration.execute"
             | "orchestration.cancel"
+            | "mcp.call_tool"
     );
     if !known_action {
         return ActionPolicyEvaluation {

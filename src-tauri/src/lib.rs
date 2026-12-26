@@ -2,6 +2,7 @@ pub mod commands;
 pub mod error;
 pub mod knowledge;
 pub mod logging;
+pub mod mcp;
 pub mod permissions;
 pub mod process;
 pub mod protocol;
@@ -384,6 +385,11 @@ pub fn run() {
                 Arc::clone(&sentinel_scheduler),
                 Arc::clone(&sentinel_watchdog),
             );
+            let mcp_hub = mcp::registry::McpHubState::open(
+                Arc::clone(&db),
+                Arc::clone(&permission_gateway),
+                Arc::clone(&worker_supervisor),
+            );
             if !headless_worker_verify {
                 commands::proactive::spawn_proactive_scheduler(
                     Arc::clone(&proactive_runtime),
@@ -406,6 +412,7 @@ pub fn run() {
                 study_imports,
                 ollama: ollama_manager,
                 proactive: proactive_runtime,
+                mcp: mcp_hub,
                 active_dispatches: Arc::new(Mutex::new(HashMap::new())),
             });
             if let Some(report_path) = std::env::var_os("JARVIS_VERIFY_BUNDLED_WORKERS_REPORT") {
@@ -561,6 +568,14 @@ pub fn run() {
             commands::proactive::proactive_mark_briefing_read,
             commands::proactive::proactive_mark_all_briefings_read,
             commands::proactive::proactive_set_settings,
+            commands::mcp::mcp_list_catalog,
+            commands::mcp::mcp_list_connectors,
+            commands::mcp::mcp_upsert_connector,
+            commands::mcp::mcp_remove_connector,
+            commands::mcp::mcp_toggle_connector,
+            commands::mcp::mcp_test_and_discover,
+            commands::mcp::mcp_call_tool,
+            commands::mcp::mcp_list_all_tools,
             commands::system::ollama_diagnose_status,
             commands::system::ollama_start_service,
             commands::system::ollama_open_official_download,
