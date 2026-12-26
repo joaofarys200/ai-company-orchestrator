@@ -1568,11 +1568,30 @@ class GeminiLiveService:
             "Se a captura ou superfície estiver indisponível (`UNAVAILABLE`), reporta essa limitação explicitamente sem inventar estado visual."
         )
 
+        memory_and_mcp_prompt = (
+            "## MEMÓRIA PESSOAL CONTÍNUA E CONECTORES MCP\n"
+            "Tens acesso à memória pessoal local do utilizador via `memory_recall` e `memory_save` "
+            "(guarda automaticamente quando o utilizador pedir 'lembra-te que...', 'guarda que...' ou partilhar exames/preferências duradouras).\n"
+            "Tens também acesso aos conectores MCP ativos (Canva, GitHub, Notion, Figma, Google Workspace, Filesystem) "
+            "através de `mcp_list_tools` e `mcp_call_tool` (ferramentas mutáveis criam pedido HITL no PermissionGateway — "
+            "se devolver `WAITING_APPROVAL`, pede confirmação ao utilizador sem fingir conclusão)."
+        )
+        try:
+            from services.personal_memory import recall_for_chat
+
+            mem_ctx = recall_for_chat("", limit=5)
+            # Respect user cloud privacy setting before injecting personal memories into cloud Gemini Live.
+            if mem_ctx.get("cloud_block"):
+                memory_and_mcp_prompt = f"{memory_and_mcp_prompt}\n\n{mem_ctx['cloud_block']}"
+        except Exception:
+            pass
+
         sections = [
             identity_prompt,
             communication_prompt,
             execution_prompt,
             visual_prompt,
+            memory_and_mcp_prompt,
             project_intelligence,
             runtime_awareness,
         ]

@@ -227,6 +227,8 @@ class DomainWorkerRuntime:
             server.register("workflow.agent_step", self.rpc_workflow_agent_step)
             server.register("workflow.http_request", self.rpc_workflow_http_request)
             server.register("mcp.http_rpc", self.rpc_mcp_http_rpc)
+            server.register("mcp.oauth_discover", self.rpc_mcp_oauth_discover)
+            server.register("mcp.oauth_exchange", self.rpc_mcp_oauth_exchange)
         elif self.worker_type == "study":
             server.register("study.refresh_catalog", self.rpc_study_refresh_catalog)
         elif self.worker_type == "voice":
@@ -1161,6 +1163,45 @@ class DomainWorkerRuntime:
                 timeout_seconds=timeout,
             )
         raise ValueError(f"Operação mcp.http_rpc desconhecida: {op}")
+
+    async def rpc_mcp_oauth_discover(
+        self,
+        ctx: WorkerContext,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Discover OAuth 2.0 metadata (RFC 9728 / RFC 8414 / DCR) for an SSRF-validated MCP origin."""
+        from services.mcp_bridge import discover_oauth_metadata
+
+        ctx.raise_if_cancelled()
+        return await discover_oauth_metadata(
+            mcp_url=str(params.get("mcp_url") or "").strip(),
+            connector_id=str(params.get("connector_id") or "").strip(),
+            preset_id=str(params.get("preset_id") or "").strip() or None,
+            redirect_uri=str(params.get("redirect_uri") or "").strip(),
+            client_name=str(params.get("client_name") or "JARVIS OS Desktop").strip(),
+            client_id=str(params.get("client_id") or "").strip() or None,
+            scopes=str(params.get("scopes") or "").strip() or None,
+            timeout_seconds=float(params.get("timeout_seconds") or 15.0),
+        )
+
+    async def rpc_mcp_oauth_exchange(
+        self,
+        ctx: WorkerContext,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Exchange an OAuth 2.0 PKCE authorization code for an access token."""
+        from services.mcp_bridge import exchange_oauth_code
+
+        ctx.raise_if_cancelled()
+        return await exchange_oauth_code(
+            token_endpoint=str(params.get("token_endpoint") or "").strip(),
+            code=str(params.get("code") or "").strip(),
+            redirect_uri=str(params.get("redirect_uri") or "").strip(),
+            client_id=str(params.get("client_id") or "").strip(),
+            client_secret=str(params.get("client_secret") or "").strip() or None,
+            code_verifier=str(params.get("code_verifier") or "").strip(),
+            timeout_seconds=float(params.get("timeout_seconds") or 20.0),
+        )
 
     async def rpc_study_refresh_catalog(
         self,

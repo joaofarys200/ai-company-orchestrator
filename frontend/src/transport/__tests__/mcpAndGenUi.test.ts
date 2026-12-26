@@ -146,5 +146,26 @@ describe('MCP Ecosystem & Generative UI Contracts', () => {
     assert.match(mcpApiSrc, /mcp_call_tool/);
     assert.match(chatSrc, /extractGenerativeWidgets/);
     assert.match(chatSrc, /GenerativeWidgetRenderer/);
+    assert.match(chatSrc, /PersonalMemoryDrawer/);
+    assert.match(mcpApiSrc, /mcp_oauth_start/);
+    assert.match(mcpViewSrc, /jarvis:mcp_oauth_completed/);
+    assert.match(mcpViewSrc, /Entrar \(OAuth\)/);
+
+    const memoryApiSrc = fs.readFileSync(path.join(SRC_ROOT, 'features/memory/memoryApi.ts'), 'utf8');
+    const memoryDrawerSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'features/memory/PersonalMemoryDrawer.tsx'),
+      'utf8'
+    );
+    for (const cmd of [
+      'memory_list',
+      'memory_upsert',
+      'memory_delete',
+      'memory_toggle_pin',
+      'memory_get_settings',
+      'memory_set_settings',
+    ]) {
+      assert.match(memoryApiSrc, new RegExp(cmd));
+    }
+    assert.doesNotMatch(memoryDrawerSrc, /dangerouslySetInnerHTML|127\.0\.0\.1:8000/);
   });
 });

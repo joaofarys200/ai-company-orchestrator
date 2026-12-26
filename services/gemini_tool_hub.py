@@ -19,7 +19,9 @@ from workers.common.permission_client import PermissionBridgeClient
 logger = logging.getLogger("jarvis.gemini_tool_hub")
 
 CANONICAL_HUB_STATUSES = frozenset({"OK", "RUNNING", "WAITING_APPROVAL", "DENIED", "ERROR"})
-VALID_DOMAINS = frozenset({"system", "ai", "missions", "study", "workflows", "computer", "orchestration"})
+VALID_DOMAINS = frozenset(
+    {"system", "ai", "missions", "study", "workflows", "computer", "orchestration", "mcp", "memory"}
+)
 
 # Focused local 9B tool budgets (4-6 tools per active mode) to prevent prompt saturation on qwen3.5:9b.
 LOCAL_DOMAIN_TOOL_BUDGETS: dict[str, tuple[str, ...]] = {
@@ -144,6 +146,10 @@ _HUB_TOOL_TO_ACTION_MAP: dict[str, tuple[str, dict[str, Any]]] = {
     "orchestration_status": ("orchestration.query", {}),
     "orchestration_execute": ("orchestration.execute", {}),
     "orchestration_cancel": ("orchestration.cancel", {}),
+    "mcp_list_tools": ("mcp.list_tools", {}),
+    "mcp_call_tool": ("mcp.call_tool", {}),
+    "memory_recall": ("memory.recall", {}),
+    "memory_save": ("memory.save", {}),
 }
 
 
@@ -1199,6 +1205,180 @@ def _build_default_tool_specs() -> tuple[ToolSpec, ...]:
                 for k, v in {
                     "run_id": a["run_id"].strip(),
                     "reason": a.get("reason"),
+                }.items()
+                if v is not None
+            },
+        ),
+        # ── MCP EXTERNAL CONNECTORS (CANVA, GITHUB, NOTION, FIGMA, ETC.) ──────
+        ToolSpec(
+            name="mcp_list_tools",
+            domain="mcp",
+            action="mcp.list_tools",
+            description=(
+                "Lista os conectores MCP ativos (Canva, GitHub, Notion, Figma, Google Workspace, Filesystem) "
+                "e respetivas ferramentas descobertas, indicando quais são read-only ou exigem aprovação HITL."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "connector_id": {
+                        "type": "string",
+                        "description": "ID opcional do conector (ex: 'canva', 'github', 'notion').",
+                        "maxLength": 128,
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Filtro opcional por nome ou descrição da ferramenta.",
+                        "maxLength": 256,
+                    },
+                },
+            },
+            risk_level="READ_ONLY",
+            requires_human_approval=False,
+            async_capable=False,
+            build_action_params=lambda a: {
+                k: v
+                for k, v in {
+                    "connector_id": a.get("connector_id"),
+                    "query": a.get("query"),
+                }.items()
+                if v is not None and str(v).strip()
+            },
+        ),
+        ToolSpec(
+            name="mcp_call_tool",
+            domain="mcp",
+            action="mcp.call_tool",
+            description=(
+                "Invoca uma ferramenta num conector MCP ativo (ex: Canva, GitHub, Notion) através do Rust ActionBus. "
+                "Ferramentas de leitura executam imediatamente; qualquer ferramenta mutável cria pedido HITL no PermissionGateway."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "connector_id": {
+                        "type": "string",
+                        "description": "ID do conector MCP (ex: 'canva', 'github').",
+                        "minLength": 1,
+                        "maxLength": 128,
+                    },
+                    "tool_name": {
+                        "type": "string",
+                        "description": "Nome exato da ferramenta MCP descoberta.",
+                        "minLength": 1,
+                        "maxLength": 128,
+                    },
+                    "arguments": {
+                        "type": "object",
+                        "description": "Argumentos JSON para a ferramenta MCP.",
+                    },
+                },
+                "required": ["connector_id", "tool_name"],
+            },
+            risk_level="READ_ONLY",
+            requires_human_approval=False,
+            async_capable=False,
+            build_action_params=lambda a: {
+                "connector_id": str(a["connector_id"]).strip(),
+                "tool_name": str(a["tool_name"]).strip(),
+                "arguments": a.get("arguments") if isinstance(a.get("arguments"), dict) else {},
+            },
+        ),
+        # ── CONTINUOUS PERSONAL MEMORY (LOCAL SQLITE) ─────────────────────────
+        ToolSpec(
+            name="memory_recall",
+            domain="memory",
+            action="memory.recall",
+            description=(
+                "Consulta a memória pessoal contínua local do utilizador (preferências, exames, projetos, rotinas) "
+                "guardada entre sessões no SQLite local."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Termos ou contexto a pesquisar na memória pessoal.",
+                        "maxLength": 1024,
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Máximo de memórias a devolver (1 a 12).",
+                        "minimum": 1,
+                        "maximum": 12,
+                    },
+                },
+            },
+            risk_level="READ_ONLY",
+            requires_human_approval=False,
+            async_capable=False,
+            build_action_params=lambda a: {
+                k: v
+                for k, v in {
+                    "query": a.get("query", ""),
+                    "limit": a.get("limit"),
+                }.items()
+                if v is not None
+            },
+        ),
+        ToolSpec(
+            name="memory_save",
+            domain="memory",
+            action="memory.save",
+            description=(
+                "Guarda um facto, preferência, exame/cadeira ou projeto na memória pessoal contínua local "
+                "para o JARVIS se lembrar em sessões futuras."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Título curto e claro da memória.",
+                        "minLength": 2,
+                        "maxLength": 160,
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Detalhe completo a memorizar.",
+                        "minLength": 2,
+                        "maxLength": 2000,
+                    },
+                    "category": {
+                        "type": "string",
+                        "enum": ["preference", "project", "study", "workflow", "fact"],
+                        "description": "Categoria da memória.",
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Etiquetas opcionais (até 8).",
+                    },
+                    "importance": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5,
+                        "description": "Importância (1 a 5).",
+                    },
+                    "pinned": {
+                        "type": "boolean",
+                        "description": "Se true, fixa esta memória como contexto permanente.",
+                    },
+                },
+                "required": ["title", "content"],
+            },
+            risk_level="READ_ONLY",
+            requires_human_approval=False,
+            async_capable=False,
+            build_action_params=lambda a: {
+                k: v
+                for k, v in {
+                    "title": str(a["title"]).strip(),
+                    "content": str(a["content"]).strip(),
+                    "category": a.get("category"),
+                    "tags": a.get("tags"),
+                    "importance": a.get("importance"),
+                    "pinned": a.get("pinned"),
                 }.items()
                 if v is not None
             },
