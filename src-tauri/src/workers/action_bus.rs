@@ -193,6 +193,8 @@ impl ActionResult {
 enum ActionTarget {
     Worker(WorkerPoolRole),
     Workflow,
+    Mcp,
+    Memory,
     #[allow(dead_code)]
     NotImplemented {
         owner: &'static str,
@@ -804,6 +806,118 @@ fn validate_orchestration_plan(params: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_mcp_list_tools(params: &Value) -> Result<(), String> {
+    let Some(obj) = params.as_object() else {
+        return Err("'params' tem de ser um objeto JSON".to_string());
+    };
+    reject_unknown_keys(obj, &["connector_id", "query"])?;
+    let _ = check_optional_non_empty_str(obj, "connector_id", 128)?;
+    let _ = check_optional_non_empty_str(obj, "query", 256)?;
+    Ok(())
+}
+
+fn validate_mcp_call_tool(params: &Value) -> Result<(), String> {
+    let Some(obj) = params.as_object() else {
+        return Err("'params' tem de ser um objeto JSON".to_string());
+    };
+    reject_unknown_keys(
+        obj,
+        &["connector_id", "tool_name", "arguments", "permission_request_id"],
+    )?;
+    if check_optional_non_empty_str(obj, "connector_id", 128)?.is_none() {
+        return Err("'connector_id' é obrigatório para mcp.call_tool".to_string());
+    }
+    if check_optional_non_empty_str(obj, "tool_name", 128)?.is_none() {
+        return Err("'tool_name' é obrigatório para mcp.call_tool".to_string());
+    }
+    if let Some(args) = obj.get("arguments") {
+        if !args.is_object() {
+            return Err("'arguments' tem de ser um objeto JSON".to_string());
+        }
+    }
+    let _ = check_optional_non_empty_str(obj, "permission_request_id", 128)?;
+    Ok(())
+}
+
+fn validate_memory_recall(params: &Value) -> Result<(), String> {
+    let Some(obj) = params.as_object() else {
+        return Err("'params' tem de ser um objeto JSON".to_string());
+    };
+    reject_unknown_keys(obj, &["query", "limit", "force"])?;
+    if let Some(q) = obj.get("query") {
+        if !q.is_string() {
+            return Err("'query' tem de ser uma string".to_string());
+        }
+        if q.as_str().unwrap_or("").chars().count() > 1024 {
+            return Err("'query' excede 1024 caracteres".to_string());
+        }
+    }
+    if let Some(lim) = obj.get("limit") {
+        let Some(n) = lim.as_u64() else {
+            return Err("'limit' tem de ser inteiro positivo".to_string());
+        };
+        if !(1..=12).contains(&n) {
+            return Err("'limit' tem de estar entre 1 e 12".to_string());
+        }
+    }
+    if let Some(f) = obj.get("force") {
+        if !f.is_boolean() {
+            return Err("'force' tem de ser booleano".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn validate_memory_save(params: &Value) -> Result<(), String> {
+    let Some(obj) = params.as_object() else {
+        return Err("'params' tem de ser um objeto JSON".to_string());
+    };
+    reject_unknown_keys(
+        obj,
+        &[
+            "id",
+            "category",
+            "title",
+            "content",
+            "tags",
+            "source",
+            "importance",
+            "pinned",
+        ],
+    )?;
+    if check_optional_non_empty_str(obj, "title", 160)?.is_none() {
+        return Err("'title' é obrigatório para memory.save".to_string());
+    }
+    if check_optional_non_empty_str(obj, "content", 2000)?.is_none() {
+        return Err("'content' é obrigatório para memory.save".to_string());
+    }
+    let _ = check_optional_non_empty_str(obj, "id", 128)?;
+    let _ = check_optional_non_empty_str(obj, "category", 32)?;
+    let _ = check_optional_non_empty_str(obj, "source", 48)?;
+    if let Some(tags) = obj.get("tags") {
+        let Some(arr) = tags.as_array() else {
+            return Err("'tags' tem de ser array de strings".to_string());
+        };
+        if arr.len() > 8 || arr.iter().any(|v| v.as_str().is_none()) {
+            return Err("'tags' deve conter até 8 strings".to_string());
+        }
+    }
+    if let Some(imp) = obj.get("importance") {
+        let Some(n) = imp.as_i64() else {
+            return Err("'importance' tem de ser inteiro entre 1 e 5".to_string());
+        };
+        if !(1..=5).contains(&n) {
+            return Err("'importance' tem de estar entre 1 e 5".to_string());
+        }
+    }
+    if let Some(p) = obj.get("pinned") {
+        if !p.is_boolean() {
+            return Err("'pinned' tem de ser booleano".to_string());
+        }
+    }
+    Ok(())
+}
+
 fn validate_orchestration_query(params: &Value) -> Result<(), String> {
     let Some(obj) = params.as_object() else {
         return Err("'params' tem de ser um objeto JSON".to_string());
@@ -1065,6 +1179,46 @@ fn find_action_spec(name: &str) -> Option<&'static ActionSpec> {
             max_timeout_ms: 30_000,
             validate: validate_orchestration_cancel,
         },
+        ActionSpec {
+            name: "mcp.list_tools",
+            target: ActionTarget::Mcp,
+            allowed_callers: &["voice", "ai", "study", "mission", "workflow", "echo", "ui"],
+            allow_self_call: true,
+            async_capable: false,
+            default_timeout_ms: 10_000,
+            max_timeout_ms: 20_000,
+            validate: validate_mcp_list_tools,
+        },
+        ActionSpec {
+            name: "mcp.call_tool",
+            target: ActionTarget::Mcp,
+            allowed_callers: &["voice", "ai", "study", "mission", "workflow", "echo", "ui"],
+            allow_self_call: true,
+            async_capable: false,
+            default_timeout_ms: 35_000,
+            max_timeout_ms: 60_000,
+            validate: validate_mcp_call_tool,
+        },
+        ActionSpec {
+            name: "memory.recall",
+            target: ActionTarget::Memory,
+            allowed_callers: &["voice", "ai", "study", "mission", "workflow", "echo", "ui"],
+            allow_self_call: true,
+            async_capable: false,
+            default_timeout_ms: 10_000,
+            max_timeout_ms: 20_000,
+            validate: validate_memory_recall,
+        },
+        ActionSpec {
+            name: "memory.save",
+            target: ActionTarget::Memory,
+            allowed_callers: &["voice", "ai", "study", "mission", "workflow", "echo", "ui"],
+            allow_self_call: true,
+            async_capable: false,
+            default_timeout_ms: 10_000,
+            max_timeout_ms: 20_000,
+            validate: validate_memory_save,
+        },
     ];
 
     SPECS.iter().find(|spec| spec.name == name)
@@ -1130,6 +1284,7 @@ pub struct ActionBus {
     permissions: Option<Arc<PermissionGateway>>,
     event_sink: Option<WorkerEventHandler>,
     workflow_engine: OnceLock<Weak<WorkflowEngine>>,
+    mcp_hub: OnceLock<Weak<crate::mcp::registry::McpHubState>>,
     state: Arc<Mutex<ActionRegistryState>>,
 }
 
@@ -1152,12 +1307,17 @@ impl ActionBus {
             permissions,
             event_sink,
             workflow_engine: OnceLock::new(),
+            mcp_hub: OnceLock::new(),
             state: Arc::new(Mutex::new(ActionRegistryState::new())),
         })
     }
 
     pub fn set_workflow_engine(&self, engine: &Arc<WorkflowEngine>) {
         let _ = self.workflow_engine.set(Arc::downgrade(engine));
+    }
+
+    pub fn set_mcp_hub(&self, hub: &Arc<crate::mcp::registry::McpHubState>) {
+        let _ = self.mcp_hub.set(Arc::downgrade(hub));
     }
 
     fn emit_action_status(&self, snapshot: &ActionResult) {
@@ -1419,6 +1579,8 @@ impl ActionBus {
             let target_str = match spec.target {
                 ActionTarget::Worker(role) => Some(role.as_str().to_string()),
                 ActionTarget::Workflow => Some("workflow".to_string()),
+                ActionTarget::Mcp => Some("mcp".to_string()),
+                ActionTarget::Memory => Some("memory".to_string()),
                 ActionTarget::NotImplemented { owner, .. } => Some(owner.to_string()),
             };
             return ActionResult::rejected(
@@ -1457,6 +1619,8 @@ impl ActionBus {
             }
             ActionTarget::Worker(role) => (role.as_str().to_string(), Some(role)),
             ActionTarget::Workflow => ("workflow".to_string(), None),
+            ActionTarget::Mcp => ("mcp".to_string(), None),
+            ActionTarget::Memory => ("memory".to_string(), None),
         };
 
         // 5. Block WorkerPoolRole::Voice as an arbitrary action target.
@@ -1572,7 +1736,8 @@ impl ActionBus {
             return unavail;
         };
 
-        let auth_grant = match permissions
+        let mut auth_grant_opt = None;
+        match permissions
             .authorize_action_dispatch(
                 &caller_role,
                 spec.name,
@@ -1582,20 +1747,31 @@ impl ActionBus {
             )
             .await
         {
-            Ok(grant) => grant,
+            Ok(grant) => {
+                auth_grant_opt = Some(grant);
+            }
             Err(auth_err) => {
-                let rej = ActionResult::rejected(
-                    request_id,
-                    spec.name,
-                    Some(caller_role),
-                    Some(target_str),
-                    auth_err.code,
-                    auth_err.message,
-                    next_hop_count,
-                    visited_roles,
-                );
-                self.emit_action_status(&rej);
-                return rej;
+                // For `mcp.call_tool`, missing human approval (`PERMISSION_REQUIRED`) is delegated
+                // to `McpHubState::call_tool_for_caller` so it creates a real scoped HITL request
+                // in `PermissionGateway` and returns `WAITING_APPROVAL` with `permission_request_id`.
+                // Policy blocks (destructive patterns) STILL reject immediately fail-closed.
+                let delegate_mcp_hitl = matches!(spec.target, ActionTarget::Mcp)
+                    && spec.name == "mcp.call_tool"
+                    && auth_err.code == "PERMISSION_REQUIRED";
+                if !delegate_mcp_hitl {
+                    let rej = ActionResult::rejected(
+                        request_id,
+                        spec.name,
+                        Some(caller_role),
+                        Some(target_str),
+                        auth_err.code,
+                        auth_err.message,
+                        next_hop_count,
+                        visited_roles,
+                    );
+                    self.emit_action_status(&rej);
+                    return rej;
+                }
             }
         };
 
@@ -1612,24 +1788,59 @@ impl ActionBus {
             );
         }
 
-        // Dispatch native Rust workflow actions directly into WorkflowEngine without worker bypass.
-        if target_worker_opt.is_none() {
-            return self
-                .dispatch_workflow_action(
-                    spec.name,
-                    action_params,
-                    caller_role,
-                    target_str,
-                    request_id,
-                    operation_id,
-                    async_mode,
-                    bounded_timeout,
-                    next_hop_count,
-                    visited_roles,
-                    auth_grant.request_id,
-                )
-                .await;
+        // Dispatch native Rust MCP, Memory, and Workflow actions directly without worker bypass.
+        match spec.target {
+            ActionTarget::Mcp => {
+                return self
+                    .dispatch_mcp_action(
+                        spec.name,
+                        action_params,
+                        caller_role,
+                        target_str,
+                        request_id,
+                        operation_id,
+                        next_hop_count,
+                        visited_roles,
+                        permission_request_id.map(ToOwned::to_owned),
+                        auth_grant_opt.is_some(),
+                    )
+                    .await;
+            }
+            ActionTarget::Memory => {
+                return self
+                    .dispatch_memory_action(
+                        spec.name,
+                        action_params,
+                        caller_role,
+                        target_str,
+                        request_id,
+                        operation_id,
+                        next_hop_count,
+                        visited_roles,
+                    )
+                    .await;
+            }
+            ActionTarget::Workflow => {
+                return self
+                    .dispatch_workflow_action(
+                        spec.name,
+                        action_params,
+                        caller_role,
+                        target_str,
+                        request_id,
+                        operation_id,
+                        async_mode,
+                        bounded_timeout,
+                        next_hop_count,
+                        visited_roles,
+                        auth_grant_opt.and_then(|g| g.request_id),
+                    )
+                    .await;
+            }
+            ActionTarget::Worker(_) | ActionTarget::NotImplemented { .. } => {}
         }
+
+        let auth_grant = auth_grant_opt.expect("worker action requires authorized grant");
 
         let target_role = target_worker_opt.expect("worker role verified above");
         let Some(supervisor) = self.supervisor.upgrade() else {
@@ -1744,6 +1955,372 @@ impl ActionBus {
             cancel_rx,
         )
         .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_mcp_action(
+        self: &Arc<Self>,
+        action_name: &str,
+        params: Value,
+        caller_role: String,
+        target_str: String,
+        request_id: String,
+        operation_id: String,
+        hop_count: u8,
+        visited_roles: Vec<String>,
+        permission_request_id: Option<String>,
+        already_authorized_by_bus: bool,
+    ) -> ActionResult {
+        let Some(hub) = self.mcp_hub.get().and_then(Weak::upgrade) else {
+            let unavail = ActionResult::unavailable(
+                request_id,
+                action_name,
+                Some(caller_role),
+                Some(target_str),
+                "MCP_HUB_UNAVAILABLE",
+                "McpHubState não está ligado ao ActionBus.",
+                hop_count,
+                visited_roles,
+                Some(operation_id),
+            );
+            self.emit_action_status(&unavail);
+            return unavail;
+        };
+
+        match action_name {
+            "mcp.list_tools" => {
+                let conn_filter = params
+                    .get("connector_id")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let query_filter = params
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let mut tools = hub.list_all_enabled_tools().await;
+                if let Some(ref cf) = conn_filter {
+                    tools.retain(|item| item.connector_id.to_ascii_lowercase() == *cf);
+                }
+                if let Some(ref qf) = query_filter {
+                    tools.retain(|item| {
+                        item.tool.name.to_ascii_lowercase().contains(qf)
+                            || item.tool.description.to_ascii_lowercase().contains(qf)
+                            || item.connector_name.to_ascii_lowercase().contains(qf)
+                    });
+                }
+                let res = ActionResult::new(
+                    request_id,
+                    action_name,
+                    ActionState::Succeeded,
+                    Some(target_str),
+                    Some(caller_role),
+                    Some(json!({
+                        "count": tools.len(),
+                        "tools": tools,
+                    })),
+                    None,
+                    Some(operation_id),
+                    hop_count,
+                    visited_roles,
+                );
+                self.emit_action_status(&res);
+                res
+            }
+            "mcp.call_tool" => {
+                let connector_id = params
+                    .get("connector_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let tool_name = params
+                    .get("tool_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let arguments = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let effective_perm_id = params
+                    .get("permission_request_id")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .or(permission_request_id);
+
+                // If ActionBus already consumed the single-use permission grant for this exact
+                // mutating tool call, execute directly; otherwise `call_tool_for_caller` checks
+                // read_only vs HITL and creates a scoped PermissionGateway prompt if needed.
+                let call_outcome = if already_authorized_by_bus && effective_perm_id.is_some() {
+                    hub.call_tool_preauthorized(
+                        connector_id,
+                        tool_name,
+                        arguments,
+                        effective_perm_id.as_deref(),
+                    )
+                    .await
+                } else {
+                    hub.call_tool_for_caller(
+                        &caller_role,
+                        connector_id,
+                        tool_name,
+                        arguments,
+                        effective_perm_id.as_deref(),
+                    )
+                    .await
+                };
+
+                match call_outcome {
+                    Ok(resp) if resp.awaiting_approval => {
+                        let wait = ActionResult::new(
+                            request_id,
+                            action_name,
+                            ActionState::WaitingApproval,
+                            Some(target_str),
+                            Some(caller_role),
+                            Some(serde_json::to_value(&resp).unwrap_or_else(|_| json!({}))),
+                            Some(ActionError {
+                                code: "PERMISSION_REQUIRED".to_string(),
+                                message: resp.message.unwrap_or_else(|| {
+                                    "Ferramenta MCP mutável aguarda aprovação humana.".to_string()
+                                }),
+                                details: Some(json!({
+                                    "permission_request_id": resp.permission_request_id,
+                                    "connector_id": resp.connector_id,
+                                    "tool_name": resp.tool_name,
+                                    "risk_level": resp.risk_level,
+                                })),
+                            }),
+                            Some(operation_id),
+                            hop_count,
+                            visited_roles,
+                        );
+                        self.emit_action_status(&wait);
+                        wait
+                    }
+                    Ok(resp) => {
+                        let ok = ActionResult::new(
+                            request_id,
+                            action_name,
+                            ActionState::Succeeded,
+                            Some(target_str),
+                            Some(caller_role),
+                            Some(serde_json::to_value(&resp).unwrap_or_else(|_| json!({}))),
+                            None,
+                            Some(operation_id),
+                            hop_count,
+                            visited_roles,
+                        );
+                        self.emit_action_status(&ok);
+                        ok
+                    }
+                    Err(err) => {
+                        let fail = ActionResult::new(
+                            request_id,
+                            action_name,
+                            ActionState::Failed,
+                            Some(target_str),
+                            Some(caller_role),
+                            None,
+                            Some(ActionError {
+                                code: err.code,
+                                message: err.message,
+                                details: None,
+                            }),
+                            Some(operation_id),
+                            hop_count,
+                            visited_roles,
+                        );
+                        self.emit_action_status(&fail);
+                        fail
+                    }
+                }
+            }
+            _ => ActionResult::rejected(
+                request_id,
+                action_name,
+                Some(caller_role),
+                Some(target_str),
+                "UNKNOWN_ACTION",
+                "Ação MCP desconhecida.",
+                hop_count,
+                visited_roles,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_memory_action(
+        self: &Arc<Self>,
+        action_name: &str,
+        params: Value,
+        caller_role: String,
+        target_str: String,
+        request_id: String,
+        operation_id: String,
+        hop_count: u8,
+        visited_roles: Vec<String>,
+    ) -> ActionResult {
+        match action_name {
+            "memory.recall" => {
+                let query = params
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let limit = params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(6)
+                    .clamp(1, 12) as usize;
+                let force = params
+                    .get("force")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let settings = self
+                    .db
+                    .get_personal_memory_settings()
+                    .await
+                    .unwrap_or_default();
+                if !settings.auto_recall_enabled && !force {
+                    let ok = ActionResult::new(
+                        request_id,
+                        action_name,
+                        ActionState::Succeeded,
+                        Some(target_str),
+                        Some(caller_role),
+                        Some(json!({ "enabled": false, "memories": [], "settings": settings })),
+                        None,
+                        Some(operation_id),
+                        hop_count,
+                        visited_roles,
+                    );
+                    self.emit_action_status(&ok);
+                    return ok;
+                }
+                match self.db.recall_personal_memories(query, limit, true).await {
+                    Ok(memories) => {
+                        let ok = ActionResult::new(
+                            request_id,
+                            action_name,
+                            ActionState::Succeeded,
+                            Some(target_str),
+                            Some(caller_role),
+                            Some(json!({
+                                "enabled": true,
+                                "count": memories.len(),
+                                "memories": memories,
+                                "settings": settings,
+                            })),
+                            None,
+                            Some(operation_id),
+                            hop_count,
+                            visited_roles,
+                        );
+                        self.emit_action_status(&ok);
+                        ok
+                    }
+                    Err(err) => ActionResult::new(
+                        request_id,
+                        action_name,
+                        ActionState::Failed,
+                        Some(target_str),
+                        Some(caller_role),
+                        None,
+                        Some(ActionError {
+                            code: "MEMORY_RECALL_FAILED".to_string(),
+                            message: err,
+                            details: None,
+                        }),
+                        Some(operation_id),
+                        hop_count,
+                        visited_roles,
+                    ),
+                }
+            }
+            "memory.save" => {
+                let upsert = crate::storage::sqlite::PersonalMemoryUpsert {
+                    id: params
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    category: params
+                        .get("category")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    title: params
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    content: params
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    tags: params
+                        .get("tags")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(ToOwned::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    source: params
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .or_else(|| Some(format!("tool:{caller_role}"))),
+                    importance: params.get("importance").and_then(Value::as_i64),
+                    pinned: params.get("pinned").and_then(Value::as_bool),
+                };
+                match self.db.upsert_personal_memory(upsert).await {
+                    Ok(rec) => {
+                        let ok = ActionResult::new(
+                            request_id,
+                            action_name,
+                            ActionState::Succeeded,
+                            Some(target_str),
+                            Some(caller_role),
+                            Some(json!({ "memory": rec })),
+                            None,
+                            Some(operation_id),
+                            hop_count,
+                            visited_roles,
+                        );
+                        self.emit_action_status(&ok);
+                        ok
+                    }
+                    Err(err) => ActionResult::new(
+                        request_id,
+                        action_name,
+                        ActionState::Failed,
+                        Some(target_str),
+                        Some(caller_role),
+                        None,
+                        Some(ActionError {
+                            code: "MEMORY_SAVE_FAILED".to_string(),
+                            message: err,
+                            details: None,
+                        }),
+                        Some(operation_id),
+                        hop_count,
+                        visited_roles,
+                    ),
+                }
+            }
+            _ => ActionResult::rejected(
+                request_id,
+                action_name,
+                Some(caller_role),
+                Some(target_str),
+                "UNKNOWN_ACTION",
+                "Ação de memória desconhecida.",
+                hop_count,
+                visited_roles,
+            ),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

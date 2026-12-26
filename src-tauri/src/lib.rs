@@ -390,6 +390,27 @@ pub fn run() {
                 Arc::clone(&permission_gateway),
                 Arc::clone(&worker_supervisor),
             );
+            action_bus_ref.set_mcp_hub(&mcp_hub);
+            let mcp_oauth = mcp::oauth::McpOAuthState::new(Arc::clone(&mcp_hub));
+            let app_handle_for_oauth = app.handle().clone();
+            let mcp_for_oauth_state = Arc::clone(&mcp_hub);
+            tauri::async_runtime::block_on(mcp_oauth.set_notifier(Arc::new(move |ev| {
+                let _ = app_handle_for_oauth.emit(commands::mcp::JARVIS_MCP_OAUTH_EVENT, &ev);
+                let h = app_handle_for_oauth.clone();
+                let hub_ref = Arc::clone(&mcp_for_oauth_state);
+                tauri::async_runtime::spawn(async move {
+                    let connectors = hub_ref.list_connectors().await;
+                    let _ = h.emit(
+                        commands::mcp::JARVIS_MCP_STATE_EVENT,
+                        serde_json::json!({ "connectors": connectors }),
+                    );
+                });
+            })));
+            let oauth_for_loopback = Arc::clone(&mcp_oauth);
+            loopback.set_oauth_callback_handler(Arc::new(move |query| {
+                let state_ref = Arc::clone(&oauth_for_loopback);
+                Box::pin(async move { state_ref.handle_callback_query(&query).await })
+            }));
             if !headless_worker_verify {
                 commands::proactive::spawn_proactive_scheduler(
                     Arc::clone(&proactive_runtime),
@@ -413,6 +434,7 @@ pub fn run() {
                 ollama: ollama_manager,
                 proactive: proactive_runtime,
                 mcp: mcp_hub,
+                mcp_oauth,
                 active_dispatches: Arc::new(Mutex::new(HashMap::new())),
             });
             if let Some(report_path) = std::env::var_os("JARVIS_VERIFY_BUNDLED_WORKERS_REPORT") {
@@ -576,6 +598,16 @@ pub fn run() {
             commands::mcp::mcp_test_and_discover,
             commands::mcp::mcp_call_tool,
             commands::mcp::mcp_list_all_tools,
+            commands::mcp::mcp_oauth_redirect_uri,
+            commands::mcp::mcp_oauth_start,
+            commands::memory::memory_list,
+            commands::memory::memory_upsert,
+            commands::memory::memory_delete,
+            commands::memory::memory_toggle_pin,
+            commands::memory::memory_recall,
+            commands::memory::memory_get_settings,
+            commands::memory::memory_set_settings,
+            commands::memory::memory_clear_all,
             commands::system::ollama_diagnose_status,
             commands::system::ollama_start_service,
             commands::system::ollama_open_official_download,

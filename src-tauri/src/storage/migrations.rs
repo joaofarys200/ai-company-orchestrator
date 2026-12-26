@@ -5,7 +5,7 @@
 
 use rusqlite::{Connection, TransactionBehavior};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 /// Applies WAL durability and concurrency pragmas on the single exclusive writer connection.
 pub fn configure_writer_connection(conn: &Connection) -> Result<(), String> {
@@ -489,6 +489,47 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<i64, String> {
 
         tx.commit()
             .map_err(|e| format!("Failed to commit v5 proactive_briefings migration: {e}"))?;
+    }
+
+    let post_v5_version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| format!("Failed to read SQLite user_version after v5: {e}"))?;
+
+    if post_v5_version < 6 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Failed to begin v6 personal_memories migration transaction: {e}"))?;
+
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS personal_memories (
+                id TEXT PRIMARY KEY,
+                category TEXT NOT NULL DEFAULT 'fact',
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                source TEXT NOT NULL DEFAULT 'manual',
+                importance INTEGER NOT NULL DEFAULT 3,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                recall_count INTEGER NOT NULL DEFAULT 0,
+                last_recalled_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_personal_memories_pinned_updated
+            ON personal_memories (pinned DESC, importance DESC, updated_at DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_personal_memories_category
+            ON personal_memories (category, updated_at DESC);
+
+            PRAGMA user_version = 6;
+            ",
+        )
+        .map_err(|e| format!("Failed to apply v6 personal_memories migration: {e}"))?;
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit v6 personal_memories migration: {e}"))?;
     }
 
     let final_version: i64 = conn

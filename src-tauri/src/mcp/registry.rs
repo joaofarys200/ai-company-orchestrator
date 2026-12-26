@@ -64,6 +64,8 @@ pub struct McpConnectorStored {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct McpSecretEntry {
     auth_token: Option<String>,
+    #[serde(default)]
+    refresh_token: Option<String>,
     env_vars: BTreeMap<String, String>,
 }
 
@@ -187,6 +189,65 @@ impl McpHubState {
 
     pub fn catalog(&self) -> Vec<McpCatalogPreset> {
         default_connector_catalog()
+    }
+
+    pub fn workers(&self) -> &Arc<WorkerSupervisor> {
+        &self.workers
+    }
+
+    pub async fn get_connector_for_oauth(
+        &self,
+        connector_id: &str,
+    ) -> Result<McpConnectorStored, AppError> {
+        let conns = self.connectors.lock().await;
+        conns.get(connector_id).cloned().ok_or_else(|| {
+            AppError::new(
+                "MCP_CONNECTOR_NOT_FOUND",
+                format!("Conector MCP não encontrado: {connector_id}"),
+            )
+        })
+    }
+
+    pub async fn set_connector_oauth_token(
+        &self,
+        connector_id: &str,
+        access_token: &str,
+        refresh_token: Option<&str>,
+    ) -> Result<McpConnectorSummary, AppError> {
+        let clean_token = access_token.trim();
+        if clean_token.is_empty() {
+            return Err(AppError::new(
+                "MCP_INVALID_TOKEN",
+                "Token OAuth vazio não pode ser guardado.",
+            ));
+        }
+        let mut conns = self.connectors.lock().await;
+        let mut secs = self.secrets.lock().await;
+        let Some(conn) = conns.get_mut(connector_id) else {
+            return Err(AppError::new(
+                "MCP_CONNECTOR_NOT_FOUND",
+                format!("Conector MCP não encontrado: {connector_id}"),
+            ));
+        };
+        if conn.auth_header_name.as_deref().unwrap_or("").trim().is_empty() {
+            conn.auth_header_name = Some("Authorization".to_string());
+        }
+        conn.enabled = true;
+        let entry = secs.entry(connector_id.to_string()).or_default();
+        entry.auth_token = Some(clean_token.to_string());
+        if let Some(rt) = refresh_token.map(str::trim).filter(|s| !s.is_empty()) {
+            entry.refresh_token = Some(rt.to_string());
+        }
+        self.persist_locked(&conns, &secs).await?;
+        let summary = Self::to_summary(&conns[connector_id], secs.get(connector_id));
+        let _ = self
+            .db
+            .append_event_log(
+                "mcp.oauth_token_saved",
+                Some(format!("connector={connector_id}")),
+            )
+            .await;
+        Ok(summary)
     }
 
     fn to_summary(
@@ -582,6 +643,29 @@ impl McpHubState {
         arguments: Value,
         permission_request_id: Option<&str>,
     ) -> Result<McpToolExecutionResponse, AppError> {
+        self.call_tool_for_caller(
+            "ui",
+            connector_id,
+            tool_name,
+            arguments,
+            permission_request_id,
+        )
+        .await
+    }
+
+    pub async fn call_tool_for_caller(
+        &self,
+        caller_role: &str,
+        connector_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        permission_request_id: Option<&str>,
+    ) -> Result<McpToolExecutionResponse, AppError> {
+        let caller = if caller_role.trim().is_empty() {
+            "ui"
+        } else {
+            caller_role.trim()
+        };
         let (conn, secret) = {
             let conns = self.connectors.lock().await;
             let secs = self.secrets.lock().await;
@@ -622,7 +706,7 @@ impl McpHubState {
                 if self
                     .permissions
                     .authorize_action_dispatch(
-                        "ui",
+                        caller,
                         "mcp.call_tool",
                         &bound_params,
                         Some(req_id),
@@ -642,15 +726,15 @@ impl McpHubState {
                         "mcp.call_tool",
                         format!("{connector_id}:{tool_name}"),
                         format!(
-                            "Executar ferramenta MCP mutável `{tool_name}` no conector `{}`.",
+                            "Executar ferramenta MCP mutável `{tool_name}` no conector `{}` (origem: {caller}).",
                             conn.name
                         ),
                         risk_level.as_str(),
                         vec![format!("mcp:{connector_id}:{tool_name}")],
                         None,
                         None,
-                        Some("ui".to_string()),
-                        Some("ui".to_string()),
+                        Some(caller.to_string()),
+                        Some(caller.to_string()),
                         Some("mcp.call_tool".to_string()),
                         None,
                         None,
@@ -688,6 +772,78 @@ impl McpHubState {
             }
         }
 
+        self.execute_verified_tool_call(
+            &conn,
+            &secret,
+            connector_id,
+            tool_name,
+            arguments,
+            risk_level,
+            read_only,
+            permission_request_id,
+        )
+        .await
+    }
+
+    /// Executes an MCP tool call whose single-use PermissionGateway grant was already verified and
+    /// consumed by `ActionBus` on the exact same call path.
+    pub async fn call_tool_preauthorized(
+        &self,
+        connector_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        permission_request_id: Option<&str>,
+    ) -> Result<McpToolExecutionResponse, AppError> {
+        let (conn, secret) = {
+            let conns = self.connectors.lock().await;
+            let secs = self.secrets.lock().await;
+            let Some(c) = conns.get(connector_id).cloned() else {
+                return Err(AppError::new(
+                    "MCP_CONNECTOR_NOT_FOUND",
+                    format!("Conector MCP não encontrado: {connector_id}"),
+                ));
+            };
+            if !c.enabled {
+                return Err(AppError::new(
+                    "MCP_CONNECTOR_DISABLED",
+                    format!("O conector `{}` está desativado.", c.name),
+                ));
+            }
+            (c, secs.get(connector_id).cloned().unwrap_or_default())
+        };
+        let cached_tool = conn.tools.iter().find(|t| t.name == tool_name);
+        let (risk_level, read_only) = if let Some(t) = cached_tool {
+            let parsed = PermissionRiskLevel::parse_lossy(&t.risk_level)
+                .unwrap_or(PermissionRiskLevel::LowRiskMutation);
+            (parsed, t.read_only && parsed == PermissionRiskLevel::ReadOnly)
+        } else {
+            classify_mcp_tool_risk(tool_name, None)
+        };
+        self.execute_verified_tool_call(
+            &conn,
+            &secret,
+            connector_id,
+            tool_name,
+            arguments,
+            risk_level,
+            read_only,
+            permission_request_id,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_verified_tool_call(
+        &self,
+        conn: &McpConnectorStored,
+        secret: &McpSecretEntry,
+        connector_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        risk_level: PermissionRiskLevel,
+        read_only: bool,
+        permission_request_id: Option<&str>,
+    ) -> Result<McpToolExecutionResponse, AppError> {
         let call_res: McpToolCallResult = match conn.transport {
             McpTransportKind::Stdio => {
                 let cmd = conn.command.as_deref().unwrap_or("");

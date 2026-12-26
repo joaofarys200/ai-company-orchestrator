@@ -326,7 +326,23 @@ pub fn authoritative_floor_risk(tool_or_action: &str, params_opt: Option<&Value>
         | "workflow.query"
         | "computer.perceive"
         | "orchestration.plan"
-        | "orchestration.query" => PermissionRiskLevel::ReadOnly,
+        | "orchestration.query"
+        | "mcp.list_tools"
+        | "memory.recall"
+        | "memory.save" => PermissionRiskLevel::ReadOnly,
+        "mcp.call_tool" => {
+            let tool_name = params_opt
+                .and_then(|v| v.get("tool_name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let (risk, is_ro) = crate::mcp::classify_mcp_tool_risk(tool_name, None);
+            if is_ro {
+                PermissionRiskLevel::ReadOnly
+            } else {
+                risk
+            }
+        }
         // Security invariant for `computer.run_task`:
         // Destructive or command-blocklisted goals fail closed as `CRITICAL_MUTATION`.
         // Safe goals dispatch the planning/perception loop at `READ_ONLY` (preventing redundant
@@ -383,7 +399,7 @@ pub fn authoritative_floor_risk(tool_or_action: &str, params_opt: Option<&Value>
         "mission.execute" | "workflow.create" => PermissionRiskLevel::LowRiskMutation,
         "workflow.execute" => PermissionRiskLevel::HighRiskMutation,
         "fs.delete" | "process.exec" | "execute_command" => PermissionRiskLevel::HighRiskMutation,
-        "fs.write" | "write_file" | "obsidian_write_note" | "composio_execute_action" | "mcp.call_tool" => {
+        "fs.write" | "write_file" | "obsidian_write_note" | "composio_execute_action" => {
             PermissionRiskLevel::LowRiskMutation
         }
         "rm" | "format" | "mkfs" | "cipher" | "diskpart" => PermissionRiskLevel::CriticalMutation,
@@ -484,7 +500,10 @@ pub fn evaluate_action_policy(
             | "orchestration.query"
             | "orchestration.execute"
             | "orchestration.cancel"
+            | "mcp.list_tools"
             | "mcp.call_tool"
+            | "memory.recall"
+            | "memory.save"
     );
     if !known_action {
         return ActionPolicyEvaluation {
@@ -553,7 +572,11 @@ pub fn evaluate_action_policy(
     let allow_read_only_prompt_grant = action_norm == "ai.orchestrate";
     let requires_human_approval = matches!(
         action_norm,
-        "app.open_local" | "workflow.execute" | "computer.interact" | "orchestration.execute"
+        "app.open_local"
+            | "workflow.execute"
+            | "computer.interact"
+            | "orchestration.execute"
+            | "mcp.call_tool"
     ) || effective_risk == PermissionRiskLevel::HighRiskMutation;
 
     ActionPolicyEvaluation {

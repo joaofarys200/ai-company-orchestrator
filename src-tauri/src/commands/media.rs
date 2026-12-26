@@ -98,6 +98,7 @@ pub struct RuntimeServices {
     pub ollama: Arc<crate::process::ollama_manager::OllamaManager>,
     pub proactive: Arc<crate::commands::proactive::ProactiveRuntimeState>,
     pub mcp: Arc<crate::mcp::registry::McpHubState>,
+    pub mcp_oauth: Arc<crate::mcp::oauth::McpOAuthState>,
     pub active_dispatches: Arc<Mutex<HashMap<String, ActiveDispatch>>>,
 }
 

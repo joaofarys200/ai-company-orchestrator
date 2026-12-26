@@ -322,6 +322,79 @@ pub async fn handle_composite_reverse_request_with_bus(
             let metrics = db.runtime_db_metrics().await.map_err(sqlite_failed)?;
             to_json(metrics)
         }
+        "memory.recall" => {
+            let settings = db
+                .get_personal_memory_settings()
+                .await
+                .map_err(sqlite_failed)?;
+            let force = p.get("force").and_then(Value::as_bool).unwrap_or(false);
+            if !settings.auto_recall_enabled && !force {
+                return Ok(json!({
+                    "memories": [],
+                    "settings": settings,
+                    "enabled": false,
+                }));
+            }
+            let query = opt_str(p, "query").unwrap_or_default();
+            let limit = opt_i64(p, "limit").unwrap_or(6).clamp(1, 12) as usize;
+            let record_hits = p.get("record_hits").and_then(Value::as_bool).unwrap_or(true);
+            let memories = db
+                .recall_personal_memories(query, limit, record_hits)
+                .await
+                .map_err(sqlite_failed)?;
+            Ok(json!({
+                "memories": memories,
+                "settings": settings,
+                "enabled": true,
+            }))
+        }
+        "memory.save" => {
+            let title = req_str(p, "title")?;
+            let content = req_str(p, "content")?;
+            let category = opt_str(p, "category");
+            let source = opt_str(p, "source").or_else(|| Some(format!("worker:{}", req.caller_role)));
+            let importance = opt_i64(p, "importance");
+            let pinned = p.get("pinned").and_then(Value::as_bool);
+            let tags: Vec<String> = p
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rec = db
+                .upsert_personal_memory(crate::storage::sqlite::PersonalMemoryUpsert {
+                    id: opt_str(p, "id"),
+                    category,
+                    title,
+                    content,
+                    tags,
+                    source,
+                    importance,
+                    pinned,
+                })
+                .await
+                .map_err(sqlite_failed)?;
+            to_json(rec)
+        }
+        "memory.list" => {
+            let category = opt_str(p, "category");
+            let query = opt_str(p, "query");
+            let limit = opt_i64(p, "limit").unwrap_or(50);
+            let list = db
+                .list_personal_memories(category, query, limit)
+                .await
+                .map_err(sqlite_failed)?;
+            to_json(list)
+        }
+        "memory.delete" => {
+            let id = req_str(p, "id")?;
+            let deleted = db.delete_personal_memory(id).await.map_err(sqlite_failed)?;
+            Ok(json!({ "deleted": deleted }))
+        }
         _ => Err(RpcRemoteError {
             code: -32601,
             message: format!("Unsupported reverse RPC method: {}", req.method),
