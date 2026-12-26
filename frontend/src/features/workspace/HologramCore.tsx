@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAppSession } from '../../context/AppSessionContext';
 import { motion } from 'framer-motion';
-import { MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Layers, Monitor, Radio, Shield, Workflow, Square } from 'lucide-react';
+import { MessageSquare, Mic, MicOff, BookOpen, Code2, Database, Layers, Monitor, Plug, Radio, Shield, Workflow, Square } from 'lucide-react';
 import { getVoiceVisualMeta, shouldTriggerOrbVoiceShortcut } from './voiceUi';
 import { useOllamaOnboarding } from '../ollama';
 import { isTauriRuntime } from '../../transport/JarvisTransport';
@@ -658,6 +658,17 @@ export const HologramCore: React.FC<HologramCoreProps> = ({
           >
             <Radio className="w-[15px] h-[15px]" />
             <span>Proativos</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="dock-domain-mcp"
+            onClick={() => openSpatialBoard('mcp')}
+            className={`dock-btn ${activeBoard?.domain === 'mcp' ? 'primary-glow' : ''}`}
+            title="Conectores MCP (Canva, GitHub, Notion, Figma) & UI Generativa"
+          >
+            <Plug className="w-[15px] h-[15px]" />
+            <span>MCP</span>
           </button>
 
           <button

@@ -8,6 +8,7 @@ import {
   Mic,
   MicOff,
   Monitor,
+  Plug,
   Radio,
   Send,
   Shield,
@@ -123,7 +124,7 @@ export const GlobalQuickHubModal: React.FC<GlobalQuickHubModalProps> = ({
     }
   };
 
-  const handleJump = (domain: 'swarm' | 'proactive' | 'study' | 'project' | 'computer' | 'sentinel') => {
+  const handleJump = (domain: 'swarm' | 'proactive' | 'mcp' | 'study' | 'project' | 'computer' | 'sentinel') => {
     openSpatialBoard(domain);
     onClose();
   };
@@ -300,6 +301,7 @@ export const GlobalQuickHubModal: React.FC<GlobalQuickHubModalProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
+                  { id: 'mcp', label: 'Conectores MCP', Icon: Plug },
                   { id: 'study', label: 'Estudos', Icon: BookOpen },
                   { id: 'project', label: 'Código', Icon: Code2 },
                   { id: 'computer', label: 'Ecrã', Icon: Monitor },

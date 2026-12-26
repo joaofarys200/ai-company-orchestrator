@@ -38,6 +38,18 @@ A ideia é simples: em vez de teres um chatbot preso numa aba do browser, o JARV
     </td>
   </tr>
   <tr>
+    <td width="50%">
+      <strong>Conectores &amp; Ecossistema MCP</strong><br />
+      Liga o JARVIS ao Canva, GitHub, Notion, Figma, Google Workspace ou servidores MCP locais com descoberta de ferramentas e aprovação HITL.<br /><br />
+      <img src="./docs/assets/ui/07_mcp_connectors.png" alt="JARVIS OS — Conectores e Ecossistema MCP" />
+    </td>
+    <td width="50%">
+      <strong>UI Generativa &amp; Mini-Apps na Conversa</strong><br />
+      Widgets React interativos (gráficos, tabelas filtráveis/CSV, checklists, pré-visualizações de design e diffs) dentro da conversa, sem HTML inseguro.<br /><br />
+      <img src="./docs/assets/ui/08_generative_ui.png" alt="JARVIS OS — UI Generativa e Mini-Apps na Conversa" />
+    </td>
+  </tr>
+  <tr>
     <td colspan="2">
       <strong>Workflow Studio</strong><br />
       Automações visuais em grafo (DAG) com gatilhos agendados, geração assistida por IA e aprovações Human-in-the-Loop.<br /><br />
@@ -50,7 +62,9 @@ A ideia é simples: em vez de teres um chatbot preso numa aba do browser, o JARV
 
 ## O que o JARVIS já faz hoje
 
-- **Orquestração Paralela de Subagentes (*Agent Swarms*):** Decompõe objetivos grandes em ondas paralelas de subagentes em contextos isolados (pesquisa no Vault, inspeção de código, validação de browser/QA e consolidação final), com visualização ao vivo por onda e cancelamento granular sob o `PermissionGateway`.
+- **Ecossistema MCP Nativo (*Model Context Protocol*):** Cliente nativo em Rust (`stdio` JSON-RPC 2.0 + *Streamable HTTP* protegido contra SSRF) com catálogo pronto para **Canva**, **GitHub**, **Notion**, **Figma**, **Google Workspace** e **MCP Filesystem Local**, descoberta automática de ferramentas, segredos isolados e aprovação *Human-in-the-Loop* no `PermissionGateway`.
+- **UI Generativa & Mini-Apps Interativas na Conversa:** Renderização nativa em React de widgets interativos (`kpi_grid`, gráficos de barras/linhas, tabelas filtráveis com exportação CSV, checklists vivas, pré-visualizações de design Canva/Figma e diffs de código) diretamente nas respostas do Assistente e nos resultados de ferramentas MCP — sem `eval` nem HTML inseguro.
+- **Orquestração Paralela de Subagentes (*Agent Swarms*):** Decompõe objetivos grandes em ondas paralelas de subagentes em contextos isolados (pesquisa no Vault + MCP, inspeção de código, validação de browser/QA e consolidação final), com raciocínio híbrido adaptativo (**Gemini 2.5 Flash** em paralelo ou **Ollama `qwen3.5:9b`** local com proteção de VRAM) e cancelamento granular sob o `PermissionGateway`.
 - **Agentes Proativos em Segundo Plano & System Tray:** Corre discretamente na bandeja do sistema (*close-to-tray*) com 4 coletores reais (Briefing Diário Matinal, Síntese Automática de Aulas, Monitor de Projetos e Patrulha Sentinel read-only), inbox persistente em SQLite e **Paleta Rápida Global** acessível em qualquer ecrã por `Alt+Space`.
 - **Ambiente de Estudo Local:** Importa PDFs, apresentações, documentos Word e gravações de aulas (áudio/vídeo) para gerar resumos estruturados, notas Cornell, flashcards (SM-2) e questionários inteiramente no teu PC com `qwen3.5:9b`.
 - **Ligação ao Obsidian:** Associa um vault Obsidian existente para pesquisa semântica (RAG), organização e melhoria controlada de notas com snapshots de segurança.
@@ -66,9 +80,9 @@ A ideia é simples: em vez de teres um chatbot preso numa aba do browser, o JARV
 O objetivo do JARVIS OS é evoluir de uma aplicação de produtividade para um verdadeiro **co-piloto de sistema operativo**, combinando privacidade local com o melhor da nova geração de agentes de IA:
 
 - **Co-Piloto de Ecrã em Tempo Real (estilo Skydive):** Passar de capturas isoladas para perceção contínua do ecrã em baixa latência com voz em direto e **overlays transparentes sobre o Windows**. O JARVIS poderá tanto apontar e guiar-te passo a passo por cima de qualquer aplicação como executar tarefas por ti — devolvendo o controlo no instante em que falares ou mexeres o rato.
-- **Ecossistema MCP, Plugins e Conectores Externos:** Suporte nativo ao *Model Context Protocol* (MCP) e a *skills* instaláveis para ligar o JARVIS às ferramentas que usas todos os dias — como **Canva** (gerar e editar apresentações ou flyers a partir das tuas notas/estudo), **Google Workspace** (Docs, Drive, Calendar, Gmail), **Notion**, **Figma** e **GitHub**.
-- **UI Generativa e Mini-Apps Interativas na Conversa:** Em vez de respostas presas a blocos de texto, permitir que o assistente e os conectores MCP renderizem **widgets e interfaces interativas diretamente no painel** (pré-visualização editável de designs, gráficos interativos, agendas, diffs visuais e controlos em tempo real).
-- **Subagentes Especializados com Edição em Worktrees e Ferramentas Externas:** Expandir os *Agent Swarms* para delegação paralela com branches/worktrees isolados em Git, ligação direta a conectores MCP e auto-avaliação iterativa.
+- **OAuth Nativo de 1 Clique & Skills Instaláveis (Marketplace Local):** Evoluir o Hub MCP com fluxos OAuth automáticos no browser para Canva, Google Workspace e Notion, mais um diretório de *skills* instaláveis que ensinam receitas completas ao JARVIS.
+- **Subagentes Especializados com Edição em Git Worktrees:** Expandir os *Agent Swarms* para delegação paralela de programação em branches/worktrees isolados em Git, revisão cruzada automática e testes independentes antes de propor o diff final.
+- **Memória Episódica de Longo Prazo & Grafo Pessoal:** Correlacionar automaticamente aulas, notas do Obsidian, projetos e briefings proativos num grafo temporal local pesquisável por voz ou atalho rápido.
 - **Distribuição Desktop Assinada & Auto-Updater:** Atualizações automáticas via GitHub Releases (`tauri-plugin-updater`) e instaladores Windows assinados com Authenticode para instalação imediata sem avisos do SmartScreen.
 
 ---

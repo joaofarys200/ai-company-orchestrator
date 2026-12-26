@@ -28,6 +28,8 @@ import { ChatAttachmentBar } from './ChatAttachmentBar';
 import { ChatStudyResultCard } from './ChatStudyResultCard';
 import { ChatVaultSourcesCard } from './ChatVaultSourcesCard';
 import { ChatWebSourcesCard } from './ChatWebSourcesCard';
+import { GenerativeWidgetRenderer } from '../genui/GenerativeWidgetRenderer';
+import { extractGenerativeWidgets } from '../genui/widgetSchema';
 import { AgentLibrary } from '../settings/AgentLibrary';
 import type { ChatMessage } from '../../protocol/websocket';
 import type { ChatAttachment } from './types';
@@ -178,7 +180,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   };
 
   const renderMessageContent = (msg: ChatMessage) => {
-    let text = escapeHtml(msg.content);
+    const { cleanText, widgets } = extractGenerativeWidgets(msg.content || '');
+    let text = escapeHtml(cleanText);
     // Format markdown bold, italics, code, and newlines
     text = text
       .replace(/\*\*(.*?)\*\*/g, '<strong class="text-white font-semibold">$1</strong>')
@@ -189,7 +192,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       )
       .replace(/\n/g, '<br />');
 
-    return <span dangerouslySetInnerHTML={{ __html: text }} />;
+    return (
+      <>
+        {cleanText && <span dangerouslySetInnerHTML={{ __html: text }} />}
+        {widgets.length > 0 && (
+          <GenerativeWidgetRenderer
+            widgets={widgets}
+            onOpenUrl={
+              transportSystem.isNativeDesktop()
+                ? (url) => transportSystem.openPath(url)
+                : undefined
+            }
+          />
+        )}
+      </>
+    );
   };
 
   return (

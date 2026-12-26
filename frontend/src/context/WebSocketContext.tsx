@@ -95,6 +95,7 @@ import {
   buildComputerSpatialBoard,
   buildSwarmSpatialBoard,
   buildProactiveSpatialBoard,
+  buildMcpSpatialBoard,
   buildDashboardSpatialBoard,
   buildMissionsSpatialBoard,
   buildStudySpatialBoard,
@@ -4166,6 +4167,11 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       if (domain === 'proactive') {
         setActiveBoard(buildProactiveSpatialBoard());
+        return;
+      }
+
+      if (domain === 'mcp') {
+        setActiveBoard(buildMcpSpatialBoard());
         return;
       }
 
