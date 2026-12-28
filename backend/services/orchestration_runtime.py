@@ -451,8 +451,70 @@ class OrchestrationService:
                 "- **Comparação / Novidades:** o que mudou ou complementa o que já estava documentado."
             )
 
-        local_sections = [p for p in (local_obsidian_block, web_context_block, synthesis_epistemic_guide) if p]
-        cloud_sections = [p for p in (cloud_obsidian_block, web_context_block, synthesis_epistemic_guide if cloud_obsidian_block and web_context_block else "") if p]
+        # Memória Pessoal Contínua (SQLite local via Rust Reverse-RPC; respeita toggles de privacidade)
+        local_memory_block = ""
+        cloud_memory_block = ""
+        saved_personal_memory: dict[str, Any] | None = None
+        try:
+            from services.personal_memory import (
+                capture_explicit_memory_if_applicable,
+                recall_for_chat,
+            )
+
+            mem_ctx = await asyncio.to_thread(recall_for_chat, prompt, limit=5)
+            local_memory_block = str(mem_ctx.get("local_block") or "")
+            cloud_memory_block = str(mem_ctx.get("cloud_block") or "")
+            if mem_ctx.get("auto_capture_enabled", True):
+                saved_personal_memory = await asyncio.to_thread(
+                    capture_explicit_memory_if_applicable,
+                    prompt,
+                    auto_capture_enabled=True,
+                )
+        except Exception as mem_err:
+            log_event(self.logger, "casual_chat.personal_memory_error", error=str(mem_err))
+
+        # Conectores MCP ativos + guia de UI Generativa (`jarvis-widget`)
+        mcp_tools_available: list[dict[str, Any]] = []
+        mcp_prompt_block = ""
+        genui_guide_block = ""
+        try:
+            from services.mcp_chat_bridge import (
+                GENERATIVE_UI_CHAT_GUIDE,
+                build_mcp_prompt_section,
+                fetch_enabled_mcp_tools,
+            )
+
+            genui_guide_block = GENERATIVE_UI_CHAT_GUIDE
+            mcp_tools_available = await asyncio.to_thread(fetch_enabled_mcp_tools, caller_role="ai")
+            if mcp_tools_available:
+                mcp_prompt_block = build_mcp_prompt_section(mcp_tools_available, prompt)
+        except Exception as mcp_err:
+            log_event(self.logger, "casual_chat.mcp_discovery_error", error=str(mcp_err))
+
+        local_sections = [
+            p
+            for p in (
+                local_memory_block,
+                local_obsidian_block,
+                web_context_block,
+                synthesis_epistemic_guide,
+                mcp_prompt_block,
+                genui_guide_block,
+            )
+            if p
+        ]
+        cloud_sections = [
+            p
+            for p in (
+                cloud_memory_block,
+                cloud_obsidian_block,
+                web_context_block,
+                synthesis_epistemic_guide if cloud_obsidian_block and web_context_block else "",
+                mcp_prompt_block,
+                genui_guide_block,
+            )
+            if p
+        ]
         local_system_prompt = system_prompt + ("\n\n" + "\n\n".join(local_sections) if local_sections else "")
         cloud_system_prompt = system_prompt + ("\n\n" + "\n\n".join(cloud_sections) if cloud_sections else "")
 
@@ -558,11 +620,113 @@ class OrchestrationService:
                 else:
                     response_text = f"Erro no modelo local: {model_error}. O fallback para fornecedores externos está desativado por política de privacidade."
 
+        # Loop seguro de ferramentas MCP reais (máx. 2 invocações por turno; HITL via Rust PermissionGateway)
+        mcp_tools_executed = 0
+        if response_text and mcp_tools_available:
+            try:
+                from services.mcp_chat_bridge import (
+                    derive_jarvis_widget_block_from_mcp,
+                    execute_mcp_tool_via_action_bus,
+                    extract_mcp_tool_calls,
+                    strip_mcp_tool_call_markers,
+                )
+
+                requested_calls = extract_mcp_tool_calls(response_text)[:2]
+                if requested_calls:
+                    tool_summaries: list[str] = []
+                    auto_widgets: list[str] = []
+                    waiting_approvals: list[dict[str, Any]] = []
+                    for call in requested_calls:
+                        outcome = await asyncio.to_thread(
+                            execute_mcp_tool_via_action_bus,
+                            connector_id=call["connector_id"],
+                            tool_name=call["tool_name"],
+                            arguments=call["arguments"],
+                            caller_role="ai",
+                        )
+                        mcp_tools_executed += 1
+                        if outcome.get("status") == "WAITING_APPROVAL":
+                            waiting_approvals.append(outcome)
+                        elif outcome.get("status") == "OK":
+                            serialized = json.dumps(
+                                outcome.get("result"), ensure_ascii=False
+                            )[:3500]
+                            tool_summaries.append(
+                                f"- Conector `{call['connector_id']}` / ferramenta `{call['tool_name']}` (OK): {serialized}"
+                            )
+                            w_block = derive_jarvis_widget_block_from_mcp(
+                                call["connector_id"], call["tool_name"], outcome
+                            )
+                            if w_block:
+                                auto_widgets.append(w_block)
+                        else:
+                            tool_summaries.append(
+                                f"- Conector `{call['connector_id']}` / ferramenta `{call['tool_name']}` ({outcome.get('status')}): {outcome.get('message')}"
+                            )
+
+                    if waiting_approvals and not tool_summaries:
+                        approval_lines = [
+                            "🔒 **Aprovação humana necessária (`PermissionGateway`)**"
+                        ]
+                        for wa in waiting_approvals:
+                            req_id = wa.get("permission_request_id") or "pendente"
+                            approval_lines.append(
+                                f"- A ferramenta MCP mutável `{wa['tool_name']}` em `{wa['connector_id']}` aguarda a tua confirmação na interface (pedido `{req_id}`)."
+                            )
+                        approval_lines.append(
+                            "Nenhuma alteração externa foi executada ainda. Aprova o pedido no cartão de segurança quando quiseres prosseguir."
+                        )
+                        response_text = "\n".join(approval_lines)
+                    elif tool_summaries:
+                        synth_prompt = (
+                            f"Pedido original do utilizador:\n{prompt}\n\n"
+                            "Resultados reais das ferramentas MCP executadas:\n"
+                            + "\n".join(tool_summaries)
+                            + (
+                                "\n\nNota: também ficaram pendentes aprovações HITL para: "
+                                + ", ".join(
+                                    f"{w['connector_id']}.{w['tool_name']} ({w.get('permission_request_id')})"
+                                    for w in waiting_approvals
+                                )
+                                if waiting_approvals
+                                else ""
+                            )
+                            + "\n\nSintetiza uma resposta clara em Português de Portugal baseada APENAS nestes dados reais."
+                        )
+                        try:
+                            synth_res = await self.models.execute_local(
+                                operation="casual_chat_mcp_synthesis",
+                                system_prompt=local_system_prompt,
+                                user_prompt=synth_prompt,
+                                temperature=0.1,
+                                max_output_tokens=chat_max_tokens,
+                                timeout_seconds=float(os.getenv("OLLAMA_CHAT_TIMEOUT", "60.0")),
+                                cancellation_check=_is_chat_cancelled,
+                            )
+                            response_text = strip_mcp_tool_call_markers(synth_res.raw_text)
+                        except Exception:
+                            response_text = strip_mcp_tool_call_markers(response_text) or (
+                                "Resultados MCP obtidos:\n" + "\n".join(tool_summaries)
+                            )
+                        if auto_widgets and "```jarvis-widget" not in response_text:
+                            response_text = response_text + "".join(auto_widgets[:2])
+                    else:
+                        response_text = strip_mcp_tool_call_markers(response_text)
+            except Exception as mcp_loop_err:
+                log_event(self.logger, "casual_chat.mcp_tool_loop_error", error=str(mcp_loop_err))
+
+        if saved_personal_memory and response_text:
+            mem_title = str(saved_personal_memory.get("title") or "").strip()
+            if mem_title:
+                response_text = (
+                    f"🧠 *Memória pessoal guardada:* **{mem_title}**\n\n{response_text}"
+                )
+
         # Fiscalização da Verdade de Execução: proibir afirmações de alterações/pesquisa sem ferramentas reais
         from security.delivery_governance.decision_model import ExecutionTruthEnforcer, ExecutionTruthState
         _, response_text = ExecutionTruthEnforcer.audit_response_truth(
             response_text,
-            tools_called_count=1 if (used_rag_citations or used_web_citations) else 0,
+            tools_called_count=mcp_tools_executed + (1 if (used_rag_citations or used_web_citations) else 0),
             files_modified_count=0,
             execution_state=ExecutionTruthState.REQUEST_RECEIVED,
         )

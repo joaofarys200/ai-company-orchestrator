@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Globe,
   KeyRound,
   Loader2,
@@ -35,6 +38,7 @@ import {
   invokeMcpCallTool,
   invokeMcpListCatalog,
   invokeMcpListConnectors,
+  invokeMcpOAuthStart,
   invokeMcpRemoveConnector,
   invokeMcpTestAndDiscover,
   invokeMcpToggleConnector,
@@ -42,9 +46,11 @@ import {
   type McpCatalogPreset,
   type McpConnectorSummary,
   type McpDiscoveredTool,
+  type McpOAuthCompletedEvent,
   type McpToolExecutionResponse,
   type McpTransportKind,
 } from './mcpApi';
+import { isTauriRuntime } from '../../transport/JarvisTransport';
 
 type McpSectionTab = 'connectors' | 'playground' | 'genui';
 
@@ -158,6 +164,19 @@ export const ConnectorsMcpView: React.FC = () => {
   const [runningTool, setRunningTool] = useState(false);
   const [lastExecution, setLastExecution] = useState<McpToolExecutionResponse | null>(null);
 
+  // 1-Click OAuth 2.0 PKCE State
+  const [oauthBusyId, setOauthBusyId] = useState<string | null>(null);
+  const [oauthPrompt, setOauthPrompt] = useState<{
+    connectorId: string;
+    providerName: string;
+    redirectUri: string;
+    scopes: string;
+    message: string;
+  } | null>(null);
+  const [oauthClientId, setOauthClientId] = useState('');
+  const [oauthClientSecret, setOauthClientSecret] = useState('');
+  const [copiedRedirect, setCopiedRedirect] = useState(false);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     const [catRes, connRes] = await Promise.all([
@@ -178,6 +197,70 @@ export const ConnectorsMcpView: React.FC = () => {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+      if (!active) return;
+      unlisten = await listen<McpOAuthCompletedEvent>('jarvis:mcp_oauth_completed', (ev) => {
+        if (!active || !ev.payload) return;
+        setOauthBusyId(null);
+        setOauthPrompt(null);
+        setBanner({
+          tone: ev.payload.ok ? 'info' : 'error',
+          text: ev.payload.message,
+        });
+        void loadAll();
+      });
+    });
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [loadAll]);
+
+  const handleStartOAuth = async (
+    connectorId: string,
+    opts?: { clientId?: string; clientSecret?: string; scopes?: string }
+  ) => {
+    setOauthBusyId(connectorId);
+    setBanner(null);
+    const res = await invokeMcpOAuthStart({
+      connectorId,
+      clientId: opts?.clientId?.trim() || null,
+      clientSecret: opts?.clientSecret?.trim() || null,
+      scopes: opts?.scopes?.trim() || null,
+      openBrowser: true,
+    });
+    setOauthBusyId(null);
+    if (!res.ok || !res.response) {
+      setBanner({ tone: 'error', text: res.error || 'Falha ao iniciar autenticação OAuth.' });
+      return;
+    }
+    if (res.response.status === 'needs_client_id') {
+      setOauthClientId(opts?.clientId || '');
+      setOauthClientSecret(opts?.clientSecret || '');
+      setOauthPrompt({
+        connectorId: res.response.connector_id,
+        providerName: res.response.provider_name,
+        redirectUri: res.response.redirect_uri,
+        scopes: res.response.scopes || '',
+        message:
+          res.response.message ||
+          'Indica o Client ID da tua aplicação OAuth com este Redirect URI local.',
+      });
+      return;
+    }
+    setOauthPrompt(null);
+    setBanner({
+      tone: 'info',
+      text:
+        res.response.message ||
+        'Browser aberto para OAuth 2.0 PKCE. Conclui o login no browser para ligar automaticamente.',
+    });
+  };
 
   const allDiscoveredTools = useMemo(() => {
     const q = toolSearch.trim().toLowerCase();
@@ -593,7 +676,7 @@ export const ConnectorsMcpView: React.FC = () => {
                         )}
 
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               disabled={isBusy}
@@ -607,6 +690,23 @@ export const ConnectorsMcpView: React.FC = () => {
                               )}
                               <span>Testar & Descobrir</span>
                             </button>
+                            {conn.transport === 'http' && (
+                              <button
+                                type="button"
+                                data-testid={`mcp-oauth-btn-${conn.id}`}
+                                disabled={oauthBusyId === conn.id}
+                                onClick={() => void handleStartOAuth(conn.id)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#38bdf8]/35 bg-[#38bdf8]/12 px-2.5 py-1 text-[11px] font-semibold text-[#bae6fd] hover:bg-[#38bdf8]/20 cursor-pointer disabled:opacity-45"
+                                title="Autenticar no browser via OAuth 2.0 PKCE com callback local em Rust"
+                              >
+                                {oauthBusyId === conn.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <ExternalLink className="h-3 w-3" />
+                                )}
+                                <span>Entrar (OAuth)</span>
+                              </button>
+                            )}
                             {conn.tools_count > 0 && (
                               <button
                                 type="button"
@@ -1102,6 +1202,107 @@ export const ConnectorsMcpView: React.FC = () => {
               >
                 {savingForm && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <span>Guardar Conector</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* OAuth 2.0 PKCE Client ID Sheet (shown only when provider does not support anonymous DCR) */}
+      {oauthPrompt && (
+        <div
+          data-testid="mcp-oauth-modal"
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setOauthPrompt(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!oauthClientId.trim()) return;
+              void handleStartOAuth(oauthPrompt.connectorId, {
+                clientId: oauthClientId,
+                clientSecret: oauthClientSecret,
+                scopes: oauthPrompt.scopes,
+              });
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-white/[0.12] bg-[#101218] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[14px] font-semibold text-[#f5f5f7]">
+                OAuth 2.0 PKCE — {oauthPrompt.providerName}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setOauthPrompt(null)}
+                className="rounded-lg p-1 text-[#8e8e93] hover:bg-white/[0.08] hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-[12px] text-[#aeaeb2]">{oauthPrompt.message}</p>
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-[#8e8e93]">
+                Redirect URI local (regista este endereço na app OAuth)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  readOnly
+                  value={oauthPrompt.redirectUri}
+                  className="h-9 flex-1 rounded-lg border border-white/[0.09] bg-black/45 px-3 font-mono text-[11.5px] text-[#bae6fd] outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(oauthPrompt.redirectUri);
+                    setCopiedRedirect(true);
+                    window.setTimeout(() => setCopiedRedirect(false), 1600);
+                  }}
+                  className="inline-flex h-9 items-center gap-1 rounded-lg border border-white/[0.10] bg-white/[0.05] px-2.5 text-[11px] text-[#e5e5ea] hover:bg-white/[0.10] cursor-pointer"
+                >
+                  {copiedRedirect ? <Check className="h-3.5 w-3.5 text-[#30d158]" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copiedRedirect ? 'Copiado' : 'Copiar'}</span>
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[#aeaeb2]">
+                Client ID (obrigatório)
+              </label>
+              <input
+                required
+                value={oauthClientId}
+                onChange={(e) => setOauthClientId(e.target.value)}
+                placeholder="ex.: Ov23li... ou client_id da app"
+                className="h-9 w-full rounded-lg border border-white/[0.09] bg-black/40 px-3 font-mono text-[12px] text-[#f5f5f7] outline-none focus:border-[#38bdf8]/50"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[#aeaeb2]">
+                Client Secret (opcional — só se o fornecedor exigir)
+              </label>
+              <input
+                type="password"
+                value={oauthClientSecret}
+                onChange={(e) => setOauthClientSecret(e.target.value)}
+                placeholder="Opcional em apps PKCE públicas"
+                className="h-9 w-full rounded-lg border border-white/[0.09] bg-black/40 px-3 font-mono text-[12px] text-[#f5f5f7] outline-none focus:border-[#38bdf8]/50"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setOauthPrompt(null)}
+                className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-3.5 py-1.5 text-[12px] text-[#aeaeb2] hover:bg-white/[0.08] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#38bdf8] hover:bg-[#7dd3fc] px-4 py-1.5 text-[12px] font-semibold text-[#06111a] cursor-pointer"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Abrir Browser &amp; Autenticar</span>
               </button>
             </div>
           </form>

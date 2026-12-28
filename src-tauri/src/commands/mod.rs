@@ -1,6 +1,7 @@
 pub mod dispatch;
 pub mod mcp;
 pub mod media;
+pub mod memory;
 pub mod mission_dispatch;
 pub mod permission_dispatch;
 pub mod proactive;

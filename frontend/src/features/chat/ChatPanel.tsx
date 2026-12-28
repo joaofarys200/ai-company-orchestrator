@@ -3,6 +3,7 @@ import { useAppSession } from '../../context/AppSessionContext';
 import { useTransportSystem } from '../../transport';
 import {
   Bot,
+  Brain,
   User,
   Trash2,
   Sparkles,
@@ -30,6 +31,8 @@ import { ChatVaultSourcesCard } from './ChatVaultSourcesCard';
 import { ChatWebSourcesCard } from './ChatWebSourcesCard';
 import { GenerativeWidgetRenderer } from '../genui/GenerativeWidgetRenderer';
 import { extractGenerativeWidgets } from '../genui/widgetSchema';
+import { PersonalMemoryDrawer } from '../memory/PersonalMemoryDrawer';
+import { invokeMemoryList } from '../memory/memoryApi';
 import { AgentLibrary } from '../settings/AgentLibrary';
 import type { ChatMessage } from '../../protocol/websocket';
 import type { ChatAttachment } from './types';
@@ -102,6 +105,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [showSidebar, setShowSidebar] = useState(false);
   const [isWide, setIsWide] = useState(false);
   const [agentLibraryOpen, setAgentLibraryOpen] = useState<boolean>(false);
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState<boolean>(false);
+  const [memoryCount, setMemoryCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (!transportSystem.isNativeDesktop()) return;
+    let cancelled = false;
+    void invokeMemoryList({ limit: 200 })
+      .then((list) => {
+        if (!cancelled) setMemoryCount(list.length);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [transportSystem]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const handleCopy = (id: string, text: string) => {
@@ -342,6 +360,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 </span>
               </button>
             </div>
+
+            <button
+              type="button"
+              data-testid="chat-memory-btn"
+              onClick={() => setMemoryDrawerOpen(true)}
+              className="inline-flex h-7.5 items-center gap-1.5 rounded-md border border-slate-700/80 bg-[#0f1722] px-2 text-xs font-medium text-slate-200 hover:text-amber-200 hover:border-amber-400/40 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              title="Memória Pessoal Contínua (SQLite local)"
+            >
+              <Brain className="w-3.5 h-3.5 shrink-0 text-[#e2a878]" />
+              <span>Memória</span>
+              {memoryCount > 0 && (
+                <span className="rounded bg-[#e2a878]/20 px-1 text-[10px] font-mono text-[#fae1ca]">
+                  {memoryCount}
+                </span>
+              )}
+            </button>
 
             <button
               type="button"
@@ -666,6 +700,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       </div>
 
       <AgentLibrary isOpen={agentLibraryOpen} onClose={() => setAgentLibraryOpen(false)} />
+      <PersonalMemoryDrawer
+        open={memoryDrawerOpen}
+        onClose={() => setMemoryDrawerOpen(false)}
+        onCountChange={setMemoryCount}
+      />
     </div>
   );
 };

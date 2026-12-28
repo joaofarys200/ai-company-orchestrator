@@ -144,6 +144,133 @@ pub struct ProactiveBriefingRecord {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersonalMemoryRecord {
+    pub id: String,
+    pub category: String,
+    pub title: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub source: String,
+    pub importance: i64,
+    pub pinned: bool,
+    pub recall_count: i64,
+    pub last_recalled_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonalMemoryUpsert {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub importance: Option<i64>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersonalMemorySettings {
+    pub auto_recall_enabled: bool,
+    pub auto_capture_enabled: bool,
+    pub allow_cloud_context: bool,
+}
+
+impl Default for PersonalMemorySettings {
+    fn default() -> Self {
+        Self {
+            auto_recall_enabled: true,
+            auto_capture_enabled: true,
+            allow_cloud_context: false,
+        }
+    }
+}
+
+pub const SETTING_MEMORY_AUTO_RECALL: &str = "memory.auto_recall_enabled";
+pub const SETTING_MEMORY_AUTO_CAPTURE: &str = "memory.auto_capture_enabled";
+pub const SETTING_MEMORY_ALLOW_CLOUD: &str = "memory.allow_cloud_context";
+
+fn normalize_memory_category(raw: Option<&str>) -> String {
+    match raw
+        .unwrap_or("fact")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "preference" | "preferencia" | "preferência" => "preference".to_string(),
+        "project" | "projeto" | "codigo" | "código" => "project".to_string(),
+        "study" | "estudo" | "estudos" | "exame" | "cadeira" => "study".to_string(),
+        "workflow" | "rotina" | "ferramenta" => "workflow".to_string(),
+        _ => "fact".to_string(),
+    }
+}
+
+fn fold_pt_diacritics(input: &str) -> String {
+    input
+        .to_lowercase()
+        .chars()
+        .map(|ch| match ch {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+fn tokenize_memory_text(input: &str) -> BTreeSet<String> {
+    const STOPWORDS: &[&str] = &[
+        "para", "como", "esta", "este", "isso", "aqui", "onde", "sobre", "mais", "muito",
+        "com", "sem", "das", "dos", "que", "uma", "uns", "umas", "pelo", "pela", "the",
+        "and", "for", "with", "that", "this", "from", "have", "what", "when", "your",
+    ];
+    let folded = fold_pt_diacritics(input);
+    folded
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| tok.len() >= 3 && !STOPWORDS.contains(tok))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn parse_tags_json(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+fn sanitize_memory_tags(tags: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw in tags {
+        let clean = raw
+            .trim()
+            .trim_start_matches('#')
+            .chars()
+            .take(32)
+            .collect::<String>()
+            .trim()
+            .to_lowercase();
+        if !clean.is_empty() && seen.insert(clean.clone()) {
+            out.push(clean);
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// Normalizes sender aliases identically to `backend/message_protocol.py`.
 pub fn normalize_canonical_sender(sender: &str) -> String {
     let trimmed = sender.trim();
@@ -1458,6 +1585,419 @@ impl SqliteDatabase {
         })
         .await
     }
+
+    pub async fn upsert_personal_memory(
+        &self,
+        input: PersonalMemoryUpsert,
+    ) -> Result<PersonalMemoryRecord, String> {
+        let title = input.title.trim().chars().take(160).collect::<String>();
+        let content = input.content.trim().chars().take(2000).collect::<String>();
+        if title.is_empty() || content.is_empty() {
+            return Err("Título e conteúdo da memória pessoal são obrigatórios.".to_string());
+        }
+        let category = normalize_memory_category(input.category.as_deref());
+        let tags = sanitize_memory_tags(input.tags);
+        let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
+        let source = input
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("manual")
+            .chars()
+            .take(48)
+            .collect::<String>();
+        let importance = input.importance.unwrap_or(3).clamp(1, 5);
+        let pinned_opt = input.pinned;
+        let explicit_id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        self.write_with(move |conn| {
+            let now = utc_now_iso();
+            let existing_id: Option<String> = if let Some(ref eid) = explicit_id {
+                conn.query_row(
+                    "SELECT id FROM personal_memories WHERE id = ?1",
+                    params![eid],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("upsert_personal_memory lookup id failed: {e}"))?
+            } else {
+                conn.query_row(
+                    "SELECT id FROM personal_memories WHERE category = ?1 AND lower(title) = lower(?2) LIMIT 1",
+                    params![&category, &title],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("upsert_personal_memory dedup lookup failed: {e}"))?
+            };
+
+            let target_id = if let Some(eid) = existing_id {
+                let current_pinned: i64 = conn
+                    .query_row(
+                        "SELECT pinned FROM personal_memories WHERE id = ?1",
+                        params![&eid],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(0);
+                let next_pinned = pinned_opt
+                    .map(|b| if b { 1i64 } else { 0i64 })
+                    .unwrap_or(current_pinned);
+                conn.execute(
+                    "UPDATE personal_memories
+                     SET category = ?1, title = ?2, content = ?3, tags_json = ?4,
+                         source = ?5, importance = ?6, pinned = ?7, updated_at = ?8
+                     WHERE id = ?9",
+                    params![
+                        &category,
+                        &title,
+                        &content,
+                        &tags_json,
+                        &source,
+                        importance,
+                        next_pinned,
+                        &now,
+                        &eid
+                    ],
+                )
+                .map_err(|e| format!("upsert_personal_memory update failed: {e}"))?;
+                eid
+            } else {
+                let new_id = explicit_id
+                    .unwrap_or_else(|| format!("mem_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
+                let pin_val = if pinned_opt.unwrap_or(false) { 1i64 } else { 0i64 };
+                conn.execute(
+                    "INSERT INTO personal_memories
+                     (id, category, title, content, tags_json, source, importance, pinned, recall_count, last_recalled_at, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, NULL, ?9, ?9)",
+                    params![
+                        &new_id,
+                        &category,
+                        &title,
+                        &content,
+                        &tags_json,
+                        &source,
+                        importance,
+                        pin_val,
+                        &now
+                    ],
+                )
+                .map_err(|e| format!("upsert_personal_memory insert failed: {e}"))?;
+                new_id
+            };
+
+            conn.query_row(
+                "SELECT id, category, title, content, tags_json, source, importance, pinned, recall_count, last_recalled_at, created_at, updated_at
+                 FROM personal_memories WHERE id = ?1",
+                params![&target_id],
+                |row| {
+                    let tags_raw: String = row.get(4)?;
+                    let pinned_int: i64 = row.get(7)?;
+                    Ok(PersonalMemoryRecord {
+                        id: row.get(0)?,
+                        category: row.get(1)?,
+                        title: row.get(2)?,
+                        content: row.get(3)?,
+                        tags: parse_tags_json(&tags_raw),
+                        source: row.get(5)?,
+                        importance: row.get(6)?,
+                        pinned: pinned_int != 0,
+                        recall_count: row.get(8)?,
+                        last_recalled_at: row.get(9)?,
+                        created_at: row.get(10)?,
+                        updated_at: row.get(11)?,
+                    })
+                },
+            )
+            .map_err(|e| format!("upsert_personal_memory fetch failed: {e}"))
+        })
+        .await
+    }
+
+    pub async fn list_personal_memories(
+        &self,
+        category: Option<String>,
+        query: Option<String>,
+        limit: i64,
+    ) -> Result<Vec<PersonalMemoryRecord>, String> {
+        let clamped = limit.clamp(1, 300);
+        let category_filter = category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+            .map(|c| normalize_memory_category(Some(c)));
+        let query_folded = query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(fold_pt_diacritics);
+
+        self.read_with(move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, category, title, content, tags_json, source, importance, pinned, recall_count, last_recalled_at, created_at, updated_at
+                     FROM personal_memories
+                     ORDER BY pinned DESC, importance DESC, updated_at DESC
+                     LIMIT 500",
+                )
+                .map_err(|e| format!("list_personal_memories prepare failed: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let tags_raw: String = row.get(4)?;
+                    let pinned_int: i64 = row.get(7)?;
+                    Ok(PersonalMemoryRecord {
+                        id: row.get(0)?,
+                        category: row.get(1)?,
+                        title: row.get(2)?,
+                        content: row.get(3)?,
+                        tags: parse_tags_json(&tags_raw),
+                        source: row.get(5)?,
+                        importance: row.get(6)?,
+                        pinned: pinned_int != 0,
+                        recall_count: row.get(8)?,
+                        last_recalled_at: row.get(9)?,
+                        created_at: row.get(10)?,
+                        updated_at: row.get(11)?,
+                    })
+                })
+                .map_err(|e| format!("list_personal_memories query failed: {e}"))?;
+            let mut out = Vec::new();
+            for item in rows {
+                let rec = item.map_err(|e| format!("list_personal_memories row failed: {e}"))?;
+                if let Some(ref cat) = category_filter {
+                    if rec.category != *cat {
+                        continue;
+                    }
+                }
+                if let Some(ref qf) = query_folded {
+                    let hay = fold_pt_diacritics(&format!(
+                        "{} {} {} {}",
+                        rec.title,
+                        rec.content,
+                        rec.category,
+                        rec.tags.join(" ")
+                    ));
+                    if !hay.contains(qf) {
+                        continue;
+                    }
+                }
+                out.push(rec);
+                if out.len() >= clamped as usize {
+                    break;
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    pub async fn recall_personal_memories(
+        &self,
+        query: impl Into<String>,
+        limit: usize,
+        record_hits: bool,
+    ) -> Result<Vec<PersonalMemoryRecord>, String> {
+        let query_str = query.into();
+        let clamped = limit.clamp(1, 12);
+        let all = self.list_personal_memories(None, None, 300).await?;
+        if all.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let q_tokens = tokenize_memory_text(&query_str);
+        let q_folded = fold_pt_diacritics(&query_str);
+
+        let mut scored: Vec<(f64, usize, PersonalMemoryRecord)> = Vec::new();
+        for (idx, rec) in all.into_iter().enumerate() {
+            let title_tokens = tokenize_memory_text(&rec.title);
+            let body_tokens = tokenize_memory_text(&rec.content);
+            let tag_tokens: BTreeSet<String> = rec
+                .tags
+                .iter()
+                .flat_map(|t| tokenize_memory_text(t))
+                .collect();
+
+            let mut relevance = 0.0f64;
+            for qt in &q_tokens {
+                if title_tokens.contains(qt) {
+                    relevance += 4.5;
+                } else if title_tokens.iter().any(|t| t.starts_with(qt) || qt.starts_with(t)) {
+                    relevance += 2.5;
+                }
+                if tag_tokens.contains(qt) {
+                    relevance += 3.5;
+                }
+                if body_tokens.contains(qt) {
+                    relevance += 2.0;
+                }
+            }
+            if !q_folded.is_empty() && q_folded.len() >= 4 {
+                let title_folded = fold_pt_diacritics(&rec.title);
+                if title_folded.contains(&q_folded) || q_folded.contains(&title_folded) {
+                    relevance += 4.0;
+                }
+            }
+
+            // Always allow pinned or high-importance (4-5) preference/project memories as background context.
+            let pinned_bonus = if rec.pinned { 6.0 } else { 0.0 };
+            let importance_bonus = (rec.importance as f64) * 0.45;
+            let include = if q_tokens.is_empty() {
+                rec.pinned || rec.importance >= 3
+            } else {
+                relevance > 0.0 || rec.pinned
+            };
+            if include {
+                scored.push((relevance + pinned_bonus + importance_bonus, idx, rec));
+            }
+        }
+
+        scored.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
+
+        let selected: Vec<PersonalMemoryRecord> = scored
+            .into_iter()
+            .take(clamped)
+            .map(|(_, _, rec)| rec)
+            .collect();
+
+        if record_hits && !selected.is_empty() {
+            let hit_ids: Vec<String> = selected.iter().map(|m| m.id.clone()).collect();
+            let _ = self
+                .write_with(move |conn| {
+                    let now = utc_now_iso();
+                    for id in hit_ids {
+                        let _ = conn.execute(
+                            "UPDATE personal_memories SET recall_count = recall_count + 1, last_recalled_at = ?1 WHERE id = ?2",
+                            params![&now, &id],
+                        );
+                    }
+                    Ok(())
+                })
+                .await;
+        }
+
+        Ok(selected)
+    }
+
+    pub async fn delete_personal_memory(&self, id: impl Into<String>) -> Result<bool, String> {
+        let id = id.into();
+        self.write_with(move |conn| {
+            let removed = conn
+                .execute("DELETE FROM personal_memories WHERE id = ?1", params![id])
+                .map_err(|e| format!("delete_personal_memory failed: {e}"))?;
+            Ok(removed > 0)
+        })
+        .await
+    }
+
+    pub async fn toggle_personal_memory_pin(
+        &self,
+        id: impl Into<String>,
+        pinned: bool,
+    ) -> Result<Option<PersonalMemoryRecord>, String> {
+        let id = id.into();
+        self.write_with(move |conn| {
+            let now = utc_now_iso();
+            let pin_int = if pinned { 1i64 } else { 0i64 };
+            let updated = conn
+                .execute(
+                    "UPDATE personal_memories SET pinned = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![pin_int, &now, &id],
+                )
+                .map_err(|e| format!("toggle_personal_memory_pin failed: {e}"))?;
+            if updated == 0 {
+                return Ok(None);
+            }
+            conn.query_row(
+                "SELECT id, category, title, content, tags_json, source, importance, pinned, recall_count, last_recalled_at, created_at, updated_at
+                 FROM personal_memories WHERE id = ?1",
+                params![&id],
+                |row| {
+                    let tags_raw: String = row.get(4)?;
+                    let pinned_val: i64 = row.get(7)?;
+                    Ok(PersonalMemoryRecord {
+                        id: row.get(0)?,
+                        category: row.get(1)?,
+                        title: row.get(2)?,
+                        content: row.get(3)?,
+                        tags: parse_tags_json(&tags_raw),
+                        source: row.get(5)?,
+                        importance: row.get(6)?,
+                        pinned: pinned_val != 0,
+                        recall_count: row.get(8)?,
+                        last_recalled_at: row.get(9)?,
+                        created_at: row.get(10)?,
+                        updated_at: row.get(11)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("toggle_personal_memory_pin fetch failed: {e}"))
+        })
+        .await
+    }
+
+    pub async fn clear_personal_memories(&self) -> Result<usize, String> {
+        self.write_with(|conn| {
+            let removed = conn
+                .execute("DELETE FROM personal_memories", [])
+                .map_err(|e| format!("clear_personal_memories failed: {e}"))?;
+            Ok(removed)
+        })
+        .await
+    }
+
+    pub async fn get_personal_memory_settings(&self) -> Result<PersonalMemorySettings, String> {
+        let auto_recall = self
+            .get_app_setting(SETTING_MEMORY_AUTO_RECALL)
+            .await?
+            .map(|v| v.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(true);
+        let auto_capture = self
+            .get_app_setting(SETTING_MEMORY_AUTO_CAPTURE)
+            .await?
+            .map(|v| v.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(true);
+        let allow_cloud = self
+            .get_app_setting(SETTING_MEMORY_ALLOW_CLOUD)
+            .await?
+            .map(|v| v.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        Ok(PersonalMemorySettings {
+            auto_recall_enabled: auto_recall,
+            auto_capture_enabled: auto_capture,
+            allow_cloud_context: allow_cloud,
+        })
+    }
+
+    pub async fn set_personal_memory_settings(
+        &self,
+        settings: PersonalMemorySettings,
+    ) -> Result<PersonalMemorySettings, String> {
+        self.set_app_setting(
+            SETTING_MEMORY_AUTO_RECALL,
+            if settings.auto_recall_enabled { "true" } else { "false" },
+        )
+        .await?;
+        self.set_app_setting(
+            SETTING_MEMORY_AUTO_CAPTURE,
+            if settings.auto_capture_enabled { "true" } else { "false" },
+        )
+        .await?;
+        self.set_app_setting(
+            SETTING_MEMORY_ALLOW_CLOUD,
+            if settings.allow_cloud_context { "true" } else { "false" },
+        )
+        .await?;
+        Ok(settings)
+    }
 }
 
 #[cfg(test)]
@@ -1685,6 +2225,93 @@ mod tests {
         assert!(metrics.sqlite_online);
         assert_eq!(metrics.total_sessions, 0);
         assert_eq!(metrics.total_events_in_log, 0);
+    }
+
+    #[tokio::test]
+    async fn personal_memory_upsert_recall_pin_and_settings_lifecycle() {
+        let dir = tempdir().expect("create tempdir");
+        let db = SqliteDatabase::open(dir.path().join("memory.db")).expect("open sqlite");
+
+        let defaults = db.get_personal_memory_settings().await.unwrap();
+        assert!(defaults.auto_recall_enabled);
+        assert!(defaults.auto_capture_enabled);
+        assert!(!defaults.allow_cloud_context);
+
+        let m1 = db
+            .upsert_personal_memory(PersonalMemoryUpsert {
+                id: None,
+                category: Some("study".to_string()),
+                title: "Exame de Sistemas Distribuídos".to_string(),
+                content: "O exame final é no dia 14 de janeiro e foca consenso Raft e Paxos."
+                    .to_string(),
+                tags: vec!["#Exame".to_string(), "raft".to_string()],
+                source: Some("chat".to_string()),
+                importance: Some(5),
+                pinned: Some(false),
+            })
+            .await
+            .unwrap();
+        assert_eq!(m1.category, "study");
+        assert_eq!(m1.tags, vec!["exame".to_string(), "raft".to_string()]);
+
+        // Upsert with same category + title deduplicates cleanly in place.
+        let m1_updated = db
+            .upsert_personal_memory(PersonalMemoryUpsert {
+                id: None,
+                category: Some("study".to_string()),
+                title: "exame de sistemas distribuídos".to_string(),
+                content: "Exame dia 14 de janeiro — Raft, Paxos e replicação.".to_string(),
+                tags: vec!["exame".to_string(), "raft".to_string()],
+                source: Some("chat".to_string()),
+                importance: Some(5),
+                pinned: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(m1_updated.id, m1.id);
+
+        let m2 = db
+            .upsert_personal_memory(PersonalMemoryUpsert {
+                id: None,
+                category: Some("preference".to_string()),
+                title: "Idioma preferido".to_string(),
+                content: "Responder sempre em Português de Portugal direto e conciso.".to_string(),
+                tags: vec!["estilo".to_string()],
+                source: Some("manual".to_string()),
+                importance: Some(4),
+                pinned: Some(true),
+            })
+            .await
+            .unwrap();
+        assert!(m2.pinned);
+
+        // Accent-insensitive Portuguese recall matches "sistemas distribuidos" AND surfaces pinned memory.
+        let recalled = db
+            .recall_personal_memories("como preparo o exame de sistemas distribuidos?", 4, true)
+            .await
+            .unwrap();
+        assert_eq!(recalled.len(), 2);
+        assert!(recalled.iter().any(|r| r.id == m1.id));
+        assert!(recalled.iter().any(|r| r.id == m2.id));
+
+        // Verify recall_count incremented.
+        let listed = db.list_personal_memories(Some("study".into()), None, 10).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].recall_count, 1);
+
+        // Settings update & delete work cleanly.
+        let next_settings = db
+            .set_personal_memory_settings(PersonalMemorySettings {
+                auto_recall_enabled: true,
+                auto_capture_enabled: false,
+                allow_cloud_context: true,
+            })
+            .await
+            .unwrap();
+        assert!(!next_settings.auto_capture_enabled);
+        assert!(next_settings.allow_cloud_context);
+        assert!(db.delete_personal_memory(&m1.id).await.unwrap());
+        assert_eq!(db.list_personal_memories(None, None, 10).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

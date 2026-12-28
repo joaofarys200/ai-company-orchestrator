@@ -233,6 +233,10 @@ class ChatCommandService:
             await self._learn(arguments)
         elif name == "/forget":
             await self._forget(arguments)
+        elif name in ("/remember", "/lembra"):
+            await self._remember_personal(arguments)
+        elif name in ("/memory", "/memoria"):
+            await self._list_personal_memory(arguments)
         elif name == "/help":
             await self._help()
         else:
@@ -508,6 +512,74 @@ class ChatCommandService:
             self.callbacks.on_file_update(filename, content)
             refined.append(filename)
         return refined
+
+    async def _remember_personal(self, arguments: str) -> None:
+        from services.personal_memory import (
+            build_memory_title,
+            extract_memory_tags,
+            infer_memory_category,
+            save_personal_memory_sync,
+        )
+
+        text = (arguments or "").strip()
+        if not text:
+            await self._chat(
+                "JARVIS",
+                "Assistant",
+                "Uso: `/remember <facto, exame, projeto ou preferência a guardar na memória pessoal>`",
+            )
+            return
+        category = infer_memory_category(text)
+        saved = await asyncio.to_thread(
+            save_personal_memory_sync,
+            {
+                "category": category,
+                "title": build_memory_title(text, category),
+                "content": text,
+                "tags": extract_memory_tags(text, category),
+                "source": "slash_remember",
+                "importance": 4,
+                "pinned": category == "preference",
+            },
+        )
+        if saved:
+            await self._chat(
+                "JARVIS",
+                "Assistant",
+                f"🧠 Memória pessoal guardada (**{saved.get('title')}**, categoria `{saved.get('category')}`).",
+            )
+        else:
+            await self._chat(
+                "JARVIS",
+                "Assistant",
+                "Não foi possível guardar a memória pessoal porque o canal Rust Reverse-RPC está indisponível neste contexto.",
+            )
+
+    async def _list_personal_memory(self, arguments: str) -> None:
+        from services.personal_memory import recall_personal_memories_sync
+
+        query = (arguments or "").strip()
+        memories, _ = await asyncio.to_thread(
+            recall_personal_memories_sync,
+            query,
+            limit=8,
+            force=True,
+            record_hits=False,
+        )
+        if not memories:
+            await self._chat(
+                "JARVIS",
+                "Assistant",
+                "Ainda não existem memórias pessoais guardadas. Usa `/remember <nota>` ou diz *\"lembra-te que...\"*.",
+            )
+            return
+        lines = ["🧠 **Memória Pessoal Contínua (SQLite local):**"]
+        for m in memories:
+            pin = " 📌" if m.get("pinned") else ""
+            lines.append(
+                f"- `[{m.get('category')}]` **{m.get('title')}**{pin}: {m.get('content')}"
+            )
+        await self._chat("JARVIS", "Assistant", "\n".join(lines))
 
     async def _chat(
         self,

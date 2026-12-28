@@ -7,6 +7,7 @@
 //! - Persistent connector & redacted secret registry (`registry`) backed by SQLite `app_settings`.
 //! - Fail-closed tool risk classification integrated with Rust `PermissionGateway`.
 
+pub mod oauth;
 pub mod registry;
 pub mod stdio_client;
 

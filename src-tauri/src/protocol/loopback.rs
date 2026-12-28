@@ -72,6 +72,9 @@ pub type WebhookDispatchFuture = Pin<Box<dyn Future<Output = Result<usize, Strin
 pub type WebhookDispatchFn =
     Arc<dyn Fn(LoopbackWebhookRequest) -> WebhookDispatchFuture + Send + Sync>;
 
+pub type OAuthCallbackFuture = Pin<Box<dyn Future<Output = (u16, String)> + Send>>;
+pub type OAuthCallbackFn = Arc<dyn Fn(String) -> OAuthCallbackFuture + Send + Sync>;
+
 #[derive(Clone)]
 struct LoopbackState {
     project_root: PathBuf,
@@ -80,6 +83,7 @@ struct LoopbackState {
     token: String,
     hmac_key: [u8; 32],
     webhook_handler: Arc<RwLock<Option<WebhookDispatchFn>>>,
+    oauth_callback_handler: Arc<RwLock<Option<OAuthCallbackFn>>>,
 }
 
 /// Running handle for the authenticated Rust loopback media and static helper server.
@@ -137,6 +141,7 @@ impl LoopbackHandle {
             token,
             hmac_key,
             webhook_handler: Arc::new(RwLock::new(None)),
+            oauth_callback_handler: Arc::new(RwLock::new(None)),
         };
 
         let app = build_router(state.clone());
@@ -231,11 +236,19 @@ impl LoopbackHandle {
             *slot = Some(handler);
         }
     }
+
+    /// Registers the async RFC 8252 handler invoked for `GET /oauth/mcp/callback`.
+    pub fn set_oauth_callback_handler(&self, handler: OAuthCallbackFn) {
+        if let Ok(mut slot) = self.state.oauth_callback_handler.write() {
+            *slot = Some(handler);
+        }
+    }
 }
 
 fn build_router(state: LoopbackState) -> Router {
     Router::new()
         .route("/healthz", get(handle_healthz))
+        .route("/oauth/mcp/callback", get(handle_oauth_mcp_callback))
         .route("/pdf.worker.min.mjs", get(handle_pdf_worker))
         .route("/api/study/documents", get(handle_list_documents))
         .route("/api/study/document/{doc_id}/file", get(handle_doc_file))
@@ -265,9 +278,14 @@ async fn security_guard(State(state): State<LoopbackState>, req: Request, next: 
         return plain_error(StatusCode::FORBIDDEN, "Forbidden path");
     }
 
-    if let Some(sec_fetch) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-        if sec_fetch.trim().eq_ignore_ascii_case("cross-site") {
-            return plain_error(StatusCode::FORBIDDEN, "Cross-site request blocked");
+    let is_oauth_callback_get =
+        req.method() == Method::GET && raw_path == "/oauth/mcp/callback";
+
+    if !is_oauth_callback_get {
+        if let Some(sec_fetch) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+            if sec_fetch.trim().eq_ignore_ascii_case("cross-site") {
+                return plain_error(StatusCode::FORBIDDEN, "Cross-site request blocked");
+            }
         }
     }
 
@@ -311,6 +329,35 @@ async fn handle_healthz() -> Response {
         .header(header::CONTENT_LENGTH, payload.len().to_string())
         .header(header::CACHE_CONTROL, "no-store")
         .body(axum::body::Body::from(payload))
+        .unwrap_or_else(|_| Response::new(axum::body::Body::empty()))
+}
+
+async fn handle_oauth_mcp_callback(
+    State(state): State<LoopbackState>,
+    req_uri: http::Uri,
+) -> Response {
+    let handler = state
+        .oauth_callback_handler
+        .read()
+        .ok()
+        .and_then(|slot| slot.clone());
+    let (status_code, html) = match handler {
+        Some(cb) => cb(req_uri.query().unwrap_or("").to_string()).await,
+        None => (
+            503,
+            "<!doctype html><html><body><h3>OAuth callback indisponível.</h3></body></html>"
+                .to_string(),
+        ),
+    };
+    let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_LENGTH, html.len().to_string())
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Frame-Options", "DENY")
+        .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+        .body(axum::body::Body::from(html))
         .unwrap_or_else(|_| Response::new(axum::body::Body::empty()))
 }
 

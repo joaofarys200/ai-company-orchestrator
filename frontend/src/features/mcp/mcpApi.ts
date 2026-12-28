@@ -287,3 +287,62 @@ export async function invokeMcpListAllTools(): Promise<{
     return { ok: false, tools: [], error: extractError(err) };
   }
 }
+
+export interface McpOAuthStartResponse {
+  status: 'ready' | 'needs_client_id';
+  connector_id: string;
+  provider_name: string;
+  redirect_uri: string;
+  auth_url?: string;
+  authorization_endpoint?: string;
+  token_endpoint?: string;
+  scopes?: string;
+  message?: string;
+}
+
+export interface McpOAuthCompletedEvent {
+  connector_id: string;
+  ok: boolean;
+  message: string;
+  tools_count: number;
+}
+
+export async function invokeMcpOAuthRedirectUri(): Promise<{
+  ok: boolean;
+  redirectUri?: string;
+  error?: string;
+}> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: 'Runtime Tauri indisponível.' };
+  }
+  try {
+    const redirectUri = await tauriInvoke<string>('mcp_oauth_redirect_uri');
+    return { ok: true, redirectUri };
+  } catch (err) {
+    return { ok: false, error: extractError(err) };
+  }
+}
+
+export async function invokeMcpOAuthStart(params: {
+  connectorId: string;
+  clientId?: string | null;
+  clientSecret?: string | null;
+  scopes?: string | null;
+  openBrowser?: boolean;
+}): Promise<{ ok: boolean; response?: McpOAuthStartResponse; error?: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: 'Runtime Tauri indisponível.' };
+  }
+  try {
+    const response = await tauriInvoke<McpOAuthStartResponse>('mcp_oauth_start', {
+      connectorId: params.connectorId,
+      clientId: params.clientId ?? null,
+      clientSecret: params.clientSecret ?? null,
+      scopes: params.scopes ?? null,
+      openBrowser: params.openBrowser ?? true,
+    });
+    return { ok: true, response };
+  } catch (err) {
+    return { ok: false, error: extractError(err) };
+  }
+}

@@ -50,7 +50,12 @@ A ideia é simples: em vez de teres um chatbot preso numa aba do browser, o JARV
     </td>
   </tr>
   <tr>
-    <td colspan="2">
+    <td width="50%">
+      <strong>Memória Pessoal Contínua</strong><br />
+      Lembra-se das tuas preferências, exames e projetos entre sessões em SQLite 100% local, com controlo de privacidade e captura direta por Chat ou Voz.<br /><br />
+      <img src="./docs/assets/ui/09_personal_memory.png" alt="JARVIS OS — Memória Pessoal Contínua" />
+    </td>
+    <td width="50%">
       <strong>Workflow Studio</strong><br />
       Automações visuais em grafo (DAG) com gatilhos agendados, geração assistida por IA e aprovações Human-in-the-Loop.<br /><br />
       <img src="./docs/assets/ui/04_workflows_studio.png" alt="JARVIS OS — Workflow Studio" />
@@ -62,7 +67,8 @@ A ideia é simples: em vez de teres um chatbot preso numa aba do browser, o JARV
 
 ## O que o JARVIS já faz hoje
 
-- **Ecossistema MCP Nativo (*Model Context Protocol*):** Cliente nativo em Rust (`stdio` JSON-RPC 2.0 + *Streamable HTTP* protegido contra SSRF) com catálogo pronto para **Canva**, **GitHub**, **Notion**, **Figma**, **Google Workspace** e **MCP Filesystem Local**, descoberta automática de ferramentas, segredos isolados e aprovação *Human-in-the-Loop* no `PermissionGateway`.
+- **Ecossistema MCP Nativo + OAuth 2.0 PKCE de 1 Clique (*Model Context Protocol*):** Cliente nativo em Rust (`stdio` JSON-RPC 2.0 + *Streamable HTTP* protegido contra SSRF) ligado diretamente ao **Chat e à Voz (Gemini Live)** via `ActionBus`, com autenticação **OAuth 2.0 PKCE no browser** via callback loopback em Rust, catálogo pronto para **Canva**, **GitHub**, **Notion**, **Figma**, **Google Workspace** e **MCP Filesystem Local**, segredos isolados e aprovação *Human-in-the-Loop* no `PermissionGateway`.
+- **Memória Pessoal Contínua (SQLite Local):** Recorda preferências, cadeiras/exames, projetos e rotinas entre sessões com pesquisa insensível a acentos em português, captura explícita por Chat/Voz (*"lembra-te que…"* ou `/remember`), painel dedicado com fixação/edição/limpeza e controlo estrito de privacidade (local por defeito, envio para modelos cloud desligado até ativares).
 - **UI Generativa & Mini-Apps Interativas na Conversa:** Renderização nativa em React de widgets interativos (`kpi_grid`, gráficos de barras/linhas, tabelas filtráveis com exportação CSV, checklists vivas, pré-visualizações de design Canva/Figma e diffs de código) diretamente nas respostas do Assistente e nos resultados de ferramentas MCP — sem `eval` nem HTML inseguro.
 - **Orquestração Paralela de Subagentes (*Agent Swarms*):** Decompõe objetivos grandes em ondas paralelas de subagentes em contextos isolados (pesquisa no Vault + MCP, inspeção de código, validação de browser/QA e consolidação final), com raciocínio híbrido adaptativo (**Gemini 2.5 Flash** em paralelo ou **Ollama `qwen3.5:9b`** local com proteção de VRAM) e cancelamento granular sob o `PermissionGateway`.
 - **Agentes Proativos em Segundo Plano & System Tray:** Corre discretamente na bandeja do sistema (*close-to-tray*) com 4 coletores reais (Briefing Diário Matinal, Síntese Automática de Aulas, Monitor de Projetos e Patrulha Sentinel read-only), inbox persistente em SQLite e **Paleta Rápida Global** acessível em qualquer ecrã por `Alt+Space`.
@@ -80,9 +86,9 @@ A ideia é simples: em vez de teres um chatbot preso numa aba do browser, o JARV
 O objetivo do JARVIS OS é evoluir de uma aplicação de produtividade para um verdadeiro **co-piloto de sistema operativo**, combinando privacidade local com o melhor da nova geração de agentes de IA:
 
 - **Co-Piloto de Ecrã em Tempo Real (estilo Skydive):** Passar de capturas isoladas para perceção contínua do ecrã em baixa latência com voz em direto e **overlays transparentes sobre o Windows**. O JARVIS poderá tanto apontar e guiar-te passo a passo por cima de qualquer aplicação como executar tarefas por ti — devolvendo o controlo no instante em que falares ou mexeres o rato.
-- **OAuth Nativo de 1 Clique & Skills Instaláveis (Marketplace Local):** Evoluir o Hub MCP com fluxos OAuth automáticos no browser para Canva, Google Workspace e Notion, mais um diretório de *skills* instaláveis que ensinam receitas completas ao JARVIS.
-- **Subagentes Especializados com Edição em Git Worktrees:** Expandir os *Agent Swarms* para delegação paralela de programação em branches/worktrees isolados em Git, revisão cruzada automática e testes independentes antes de propor o diff final.
-- **Memória Episódica de Longo Prazo & Grafo Pessoal:** Correlacionar automaticamente aulas, notas do Obsidian, projetos e briefings proativos num grafo temporal local pesquisável por voz ou atalho rápido.
+- **Subagentes Especializados com Edição em Git Worktrees:** Expandir os *Agent Swarms* para delegação paralela de programação em branches/worktrees isolados em Git, execução automática de testes e entrega via diff interativo antes de tocar na pasta principal.
+- **Ponte Profunda Estudo ↔ Obsidian (Citações PDF & Vídeo):** Exportação direta de notas Cornell e flashcards SM-2 para o Vault Obsidian e citações clicáveis no Chat que saltam exatamente para a página do PDF ou minuto da aula gravada.
+- **Skills Instaláveis & Marketplace Local:** Diretório de *skills* reutilizáveis que ensinam fluxos completos combinando ferramentas locais e conectores MCP (ex.: Notas Obsidian → Deck Canva → Briefing).
 - **Distribuição Desktop Assinada & Auto-Updater:** Atualizações automáticas via GitHub Releases (`tauri-plugin-updater`) e instaladores Windows assinados com Authenticode para instalação imediata sem avisos do SmartScreen.
 
 ---
