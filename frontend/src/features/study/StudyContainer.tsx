@@ -12,8 +12,12 @@ import {
 } from 'lucide-react';
 import { StudyLandingView } from './StudyLandingView';
 import { StudyLibraryView } from './StudyLibraryView';
-import { StudyReaderView, type StudyReaderToolbarBridge } from './StudyReaderView';
+import type { StudyReaderToolbarBridge } from './StudyReaderView';
 import { StudyVideoReaderView } from './StudyVideoReaderView';
+
+const StudyReaderView = React.lazy(() =>
+  import('./StudyReaderView').then((module) => ({ default: module.StudyReaderView }))
+);
 import { StudySummaryView } from './StudySummaryView';
 import { StudyNotesView } from './StudyNotesView';
 import { StudyQuizView } from './StudyQuizView';
@@ -1104,23 +1108,31 @@ export const StudyContainer: React.FC<StudyContainerProps> = ({
                 onExplain={onExplain ? (text, level) => onExplain(text, level, activeDocument.document_id) : undefined}
               />
             ) : (
-              <StudyReaderView
-                key={activeDocument.document_id}
-                document={activeDocument}
-                hideInternalHeader={true}
-                onToolbarBridgeChange={setReaderBridge}
-                onUpdateProgress={handleUpdateProgress}
-                onSaveHighlight={handleSaveHighlight}
-                onSaveNote={handleSaveNote}
-                readingNotes={readingNotes}
-                highlights={highlights}
-                onTranslate={onTranslate ? (text) => onTranslate(text, activeDocument.document_id) : undefined}
-                onExplain={onExplain ? (text, level) => onExplain(text, level, activeDocument.document_id) : undefined}
-                onSummarizeSection={onSummarizeSection ? (secId) => onSummarizeSection(secId, activeDocument.document_id) : undefined}
-                onExplainMedia={onExplainMedia ? (mId) => onExplainMedia(mId, activeDocument.document_id) : undefined}
-                onAskPaper={onAskPaper ? (q) => onAskPaper(q, activeDocument.document_id) : undefined}
-                onGetDocumentFile={onGetDocumentFile ? handleGetDocumentFile : undefined}
-              />
+              <React.Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center bg-[#080c12] text-xs text-slate-400">
+                    A carregar leitor PDF...
+                  </div>
+                }
+              >
+                <StudyReaderView
+                  key={activeDocument.document_id}
+                  document={activeDocument}
+                  hideInternalHeader={true}
+                  onToolbarBridgeChange={setReaderBridge}
+                  onUpdateProgress={handleUpdateProgress}
+                  onSaveHighlight={handleSaveHighlight}
+                  onSaveNote={handleSaveNote}
+                  readingNotes={readingNotes}
+                  highlights={highlights}
+                  onTranslate={onTranslate ? (text) => onTranslate(text, activeDocument.document_id) : undefined}
+                  onExplain={onExplain ? (text, level) => onExplain(text, level, activeDocument.document_id) : undefined}
+                  onSummarizeSection={onSummarizeSection ? (secId) => onSummarizeSection(secId, activeDocument.document_id) : undefined}
+                  onExplainMedia={onExplainMedia ? (mId) => onExplainMedia(mId, activeDocument.document_id) : undefined}
+                  onAskPaper={onAskPaper ? (q) => onAskPaper(q, activeDocument.document_id) : undefined}
+                  onGetDocumentFile={onGetDocumentFile ? handleGetDocumentFile : undefined}
+                />
+              </React.Suspense>
             )
           ) : (
             <div className="flex h-full flex-col items-center justify-center p-8 text-center bg-[#080c12]">

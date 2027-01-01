@@ -44,15 +44,6 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useAppSession } from '../../context/AppSessionContext';
-import { MissionPlanner } from '../planner';
-import { MissionControlCenter, MissionListView } from '../missions';
-import { StudyContainer } from '../study';
-import { SentinelDashboard } from '../sentinel/SentinelDashboard';
-import { WorkflowStudioView } from '../workflows';
-import { ComputerAgentView } from '../computer';
-import { AgentSwarmView } from '../swarm/AgentSwarmView';
-import { ProactiveAgentsView } from '../proactive/ProactiveAgentsView';
-import { ConnectorsMcpView } from '../mcp/ConnectorsMcpView';
 import { OllamaOnboardingPanel, useOllamaOnboarding } from '../ollama';
 import { Modal } from '../../components/Modal';
 import { ResizableHandle, usePersistedPaneSize } from '../../components/ui';
@@ -70,8 +61,6 @@ import {
   type UnifiedDomain,
   type UnifiedTabType,
 } from './unifiedNavigation.ts';
-import { ProjectArchitectureView } from './ProjectArchitectureView';
-import { ObsidianVaultView } from './ObsidianVaultView';
 import { ProjectsLandingView } from './ProjectsLandingView';
 import { recordRecentProject } from './projectStorage';
 import { useWorkspaceNavStore, workspaceNavStore } from './workspaceNavStore';
@@ -96,6 +85,18 @@ const KANBAN_COLUMNS = [
 
 const TECHNICAL_PROJECT_PATTERN = /(benchmark|fixture|flight-recorder|health-attempt|mission-validation|validation-|stress|scratch|diagnostic)/i;
 const CodeEditor = React.lazy(() => import('./CodeEditor').then((module) => ({ default: module.CodeEditor })));
+const StudyContainer = React.lazy(() => import('../study/StudyContainer').then((module) => ({ default: module.StudyContainer })));
+const ObsidianVaultView = React.lazy(() => import('./ObsidianVaultView').then((module) => ({ default: module.ObsidianVaultView })));
+const ProjectArchitectureView = React.lazy(() => import('./ProjectArchitectureView').then((module) => ({ default: module.ProjectArchitectureView })));
+const MissionPlanner = React.lazy(() => import('../planner/MissionPlanner').then((module) => ({ default: module.MissionPlanner })));
+const MissionControlCenter = React.lazy(() => import('../missions/MissionControlCenter').then((module) => ({ default: module.MissionControlCenter })));
+const MissionListView = React.lazy(() => import('../missions/components/MissionListView').then((module) => ({ default: module.MissionListView })));
+const SentinelDashboard = React.lazy(() => import('../sentinel/SentinelDashboard').then((module) => ({ default: module.SentinelDashboard })));
+const WorkflowStudioView = React.lazy(() => import('../workflows/WorkflowStudioView').then((module) => ({ default: module.WorkflowStudioView })));
+const ComputerAgentView = React.lazy(() => import('../computer/ComputerAgentView').then((module) => ({ default: module.ComputerAgentView })));
+const AgentSwarmView = React.lazy(() => import('../swarm/AgentSwarmView').then((module) => ({ default: module.AgentSwarmView })));
+const ProactiveAgentsView = React.lazy(() => import('../proactive/ProactiveAgentsView').then((module) => ({ default: module.ProactiveAgentsView })));
+const ConnectorsMcpView = React.lazy(() => import('../mcp/ConnectorsMcpView').then((module) => ({ default: module.ConnectorsMcpView })));
 
 function codingStatusMeta(status: string) {
   const normalized = status.toUpperCase();
@@ -141,7 +142,9 @@ function ViewFrame({
       transition={{ duration: 0.16, ease: 'easeOut' }}
       className={`workspace-view h-full overflow-hidden ${className}`}
     >
-      {children}
+      <React.Suspense fallback={<EmptyState icon={Loader2} title="A carregar vista..." />}>
+        {children}
+      </React.Suspense>
     </motion.div>
   );
 }

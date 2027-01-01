@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useAppSession } from './context/AppSessionContext';
-import { HologramCore, WorkspaceViewer } from './features/workspace';
+import { HologramCore } from './features/workspace/HologramCore';
 import { UnifiedAssistantPanel } from './features/assistant/UnifiedAssistantPanel';
 import {
   buildCanonicalAgentDirective,
@@ -12,6 +12,12 @@ import { OllamaHudWatcher } from './features/ollama';
 import { GlobalQuickHubModal } from './features/proactive/GlobalQuickHubModal';
 import { isTauriRuntime } from './transport/JarvisTransport';
 import { motion, AnimatePresence } from 'framer-motion';
+
+const WorkspaceViewer = lazy(() =>
+  import('./features/workspace/WorkspaceViewer').then((module) => ({
+    default: module.WorkspaceViewer,
+  }))
+);
 
 function App() {
   const {
@@ -124,14 +130,22 @@ function App() {
             transition={{ duration: 0.14, ease: 'easeOut' }}
             className="h-full w-full overflow-hidden"
           >
-            <WorkspaceViewer
-              onClose={() => {
-                closeSpatialBoard();
-                if (studyNavigationTarget) {
-                  setDismissedNavNonce(studyNavigationTarget.nonce);
-                }
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#08090c] text-xs text-slate-400">
+                  A abrir área de trabalho...
+                </div>
+              }
+            >
+              <WorkspaceViewer
+                onClose={() => {
+                  closeSpatialBoard();
+                  if (studyNavigationTarget) {
+                    setDismissedNavNonce(studyNavigationTarget.nonce);
+                  }
+                }}
+              />
+            </Suspense>
           </motion.div>
         ) : (
           <motion.div
