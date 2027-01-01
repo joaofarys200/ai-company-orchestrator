@@ -50,9 +50,9 @@ JARVIS OS bridges human natural language direction and deterministic desktop sof
 ## 2. Runtime Architecture & Event Loop
 
 The JARVIS OS desktop runtime uses a native **Tauri 2 + Rust Core** shell orchestrating specialized **Python Domain Workers** over authenticated stdio NDJSON JSON-RPC 2.0 pipes (replacing the legacy Electron shell and `:8001`/`:8000` TCP servers):
-- **Rust Core & Tauri IPC Router (`src-tauri/src/`)**: Manages application lifecycle, Win32 Job Object worker supervision (`workers/supervisor.rs`), single-writer SQLite persistence (`storage/sqlite.rs`), `StudyStore` (`storage/study_store.rs`), and synchronous/streaming command dispatch (`commands/dispatch.rs`).
-- **Ephemeral Loopback Media & Preview Servers (`127.0.0.1:0`)**: Serves range-request PDF/media streams (`protocol/loopback.rs`) gated by `OsRng` bearer tokens and scoped HMAC tickets, plus isolated project previews (`process/preview_server.rs`) and restricted local sandbox previews (`sandbox.py` bound exclusively to `127.0.0.1`).
-- **Domain Worker Pool (`workers/`)**: Launches role-isolated Python production workers (`ai`, `study`, `mission`, `voice`) using Windows `PeekNamedPipe`-safe NDJSON stdio RPC (`workers/common/stdio_rpc.py`) and `DomainWorkerRuntime` (`workers/common/domain_bridge.py`). Knowledge Vault graph/indexing, Sentinel EDR, Permissions HITL, and Workflow Engine orchestration run natively inside the Rust Core (`src-tauri/src/{knowledge,sentinel,commands/permission_dispatch,workflows}/`).
+- **Rust Core & Tauri IPC Router (`src-tauri/src/`)**: Manages application lifecycle, System Tray + Global Shortcut (`Alt+Space`), Win32 Job Object worker supervision (`workers/supervisor.rs`), cross-domain `ActionBus` (`workers/action_bus.rs`), single-writer SQLite v6 persistence (`storage/{sqlite,migrations}.rs`), `StudyStore` (`storage/study_store.rs`), and synchronous/streaming command dispatch (`commands/dispatch.rs`).
+- **Ephemeral Loopback Media, Webhook, OAuth & Preview Servers (`127.0.0.1:0`)**: Serves range-request PDF/media streams, workflow webhooks, and MCP OAuth 2.0 PKCE loopback callbacks (`protocol/loopback.rs`) gated by `OsRng` bearer tokens and scoped HMAC tickets, plus isolated project previews (`process/preview_server.rs`) and restricted local sandbox previews (`sandbox.py` bound exclusively to `127.0.0.1`).
+- **Domain Worker Pool (`workers/`)**: Launches role-isolated Python production workers (`ai`, `study`, `mission`, `voice`) using Windows `PeekNamedPipe`-safe NDJSON stdio RPC (`workers/common/stdio_rpc.py`) and `DomainWorkerRuntime` (`workers/common/domain_bridge.py`). Knowledge Vault graph/indexing, Sentinel EDR, Permissions HITL, Workflow Engine, Native MCP Hub + OAuth (`mcp/`), Proactive Background Agents (`commands/proactive.rs`), and Personal Memory (`commands/memory.rs`) run natively inside the Rust Core (`src-tauri/src/`).
 - **Frontend Transport Abstraction (`frontend/src/transport/`)**: Routes React HUD operations through `JarvisTransport` and `TauriTransportAdapter` onto native Tauri IPC commands and `jarvis:event` streams without requiring localhost WebSocket daemons.
 
 ![Runtime WebSocket Flow](./docs/diagrams/09-runtime-websocket-flow.svg)
@@ -74,6 +74,9 @@ JARVIS OS deploys a specialized multi-agent swarm where each agent operates with
 
 ### Inter-Agent Debate &amp; Consensus Protocol
 When evaluating complex architecture designs or high-impact mission plans, agents initiate structured multi-agent debates (`agents/swarm.py`). Dialogue turns are recorded directly into the SQLite database and streamed live to the Workspace HUD.
+
+### Parallel Agent Swarms Wave Orchestrator
+In addition to structured debates, `services/multi_module_orchestrator/` and `src-tauri/src/commands/swarm.rs` execute parallel subagent waves (Vault + MCP research, code inspection, browser QA, and final synthesis) with adaptive hybrid Gemini/Ollama routing (`llm_swarm.py`), VRAM guardrails, and live wave tracking in `frontend/src/features/swarm/AgentSwarmView.tsx`.
 
 ---
 
@@ -140,7 +143,7 @@ JARVIS OS uses a multi-tier persistence model combining relational speed, filesy
 
 ![Persistence Architecture](./docs/diagrams/10-persistence-architecture.svg)
 
-1. **SQLite (`database.db`)**: WAL-enabled relational storage for rules, decisions, messages, and Kanban cards.
+1. **SQLite (`database.db`, schema v6)**: WAL-enabled relational storage (`src-tauri/src/storage/migrations.rs`) for sessions, messages, projects, compounding/architecture rules, engineering decisions, Workflow DAG state, `app_settings`, `proactive_briefings` (v5), and local `personal_memories` (v6).
 2. **Project Metadata (`workspace/.jarvis/`)**: AST symbol indexes (`ast_index.json`) and coding session checkpoints.
 3. **Obsidian Knowledge Vault (`obsidian_vault/`)**: Human-readable Markdown notes and study guides.
 4. **Sentinel Quarantine (`sentinel/quarantine/`)**: Isolated suspicious binaries with pre-state attributes.

@@ -23,8 +23,8 @@ JARVIS OS (ai-company-orchestrator)
 ├── schemas/                 # 12 canonical JSON Schemas (Draft-07) for core data contracts
 ├── security/                # Security Sentinel baseline/models & runtime safety classifier
 ├── sentinel/                # Sentinel quarantine store and response history audit log
-├── services/                # Specialized engines (StudyService, Lecture synthesizer, WorkflowAiService)
-├── src-tauri/               # Tauri 2 + Rust Core native shell, SQLite writer, Workflows, Sentinel, Knowledge, Job supervisor
+├── services/                # Specialized engines (StudyService, Lecture synthesizer, Parallel Agent Swarms, MCP bridge, Personal Memory, Computer Agent)
+├── src-tauri/               # Tauri 2 + Rust Core native shell, SQLite v6 writer, Workflows, Sentinel, Knowledge, MCP Hub + OAuth PKCE, Proactive Tray daemon, Job supervisor
 ├── tests/                   # Automated pytest suites covering subsystems & stdio worker E2E
 ├── workers/                 # Role-isolated Python production sidecar workers (`ai`, `study`, `mission`, `voice`)
 └── workspace/               # Isolated project code sandboxes and AST metadata (.jarvis/)
@@ -51,10 +51,12 @@ JARVIS OS (ai-company-orchestrator)
 ### 2. `backend/` & `workers/` — Domain Runtime, Dispatcher & Sidecar Workers
 - **Purpose**: Domain dispatcher contracts, multi-provider Model Harness, `runtime_bridge`, canonical `agents/` alias loader, and stdio NDJSON JSON-RPC domain workers (`src-tauri/` hosts the Tauri 2 + Rust Core supervisor & native SQLite/loopback services).
 - **Key Modules**:
-  - `src-tauri/src/lib.rs` & `commands/dispatch.rs`: Tauri 2 native entry point, `RuntimeServices`, and IPC router.
-  - `src-tauri/src/workers/{supervisor,rpc_client}.rs`: Win32 Job Object worker supervisor and JSON-RPC 2.0 pipe client.
-  - `src-tauri/src/storage/{sqlite,study_store,atomic_fs}.rs`: Single-writer SQLite engine, `StudyStore`, and atomic file storage.
-  - `workers/worker_boot.py` & `workers/common/{stdio_rpc,domain_bridge}.py`: Stdio FD-isolated JSON-RPC 2.0 runtime for production workers (`ai`, `study`, `mission`, `voice`) — with `knowledge`, `sentinel`, `permissions`, and `workflows` served natively in `src-tauri/`.
+  - `src-tauri/src/lib.rs` & `commands/dispatch.rs`: Tauri 2 native entry point, System Tray + `Alt+Space` global shortcut, `RuntimeServices`, and IPC router.
+  - `src-tauri/src/workers/{supervisor,rpc_client,action_bus}.rs`: Win32 Job Object worker supervisor, JSON-RPC 2.0 pipe client, and cross-domain `ActionBus`.
+  - `src-tauri/src/storage/{sqlite,migrations,study_store,atomic_fs}.rs`: Single-writer SQLite v6 engine (`proactive_briefings`, `personal_memories`, workflows), `StudyStore`, and atomic file storage.
+  - `src-tauri/src/mcp/{registry,stdio_client,oauth}.rs` & `commands/{mcp,memory,proactive,swarm}.rs`: Native Rust MCP Hub (`stdio` + Streamable HTTP) with loopback OAuth 2.0 PKCE, local Personal Memory, Proactive System Tray daemon, and Parallel Agent Swarms commands.
+  - `workers/worker_boot.py` & `workers/common/{stdio_rpc,domain_bridge}.py`: Stdio FD-isolated JSON-RPC 2.0 runtime for production workers (`ai`, `study`, `mission`, `voice`) — with `knowledge`, `sentinel`, `permissions`, `workflows`, `mcp`, `proactive`, and `memory` served natively in `src-tauri/`.
+  - `services/{multi_module_orchestrator/,mcp_bridge/,mcp_chat_bridge.py,personal_memory.py}`: Parallel Agent Swarms wave orchestrator (hybrid Gemini/Ollama), MCP HTTP/OAuth & chat bridge, and local Personal Memory helper.
   - `backend/runtime_bridge.py`: Decoupled bridge connecting `agents/` and runtime callers without circular legacy `server.py` cycles (retired in Phase 7).
   - `backend/agents/__init__.py`: Dynamic alias finder/loader forwarding imports cleanly to canonical `agents/`.
   - `backend/websocket/{dispatcher,contracts}.py`: Message router and protocol contracts shared across Python workers and Rust IPC.
@@ -86,12 +88,12 @@ JARVIS OS (ai-company-orchestrator)
   - `security/sentinel/collectors/`: Windows collectors for processes, listening ports, tasks, and filesystem.
   - `security/sentinel/response/`: Containment actions (`TERMINATE_PROCESS`, `QUARANTINE_FILE`, `DISABLE_SCHEDULED_TASK`).
   - `security/safety_classifier.py`: Real-time intent classification for dangerous command refusal.
-- **Test Suites**: `tests/test_sentinel.py`, `tests/test_sentinel_response_actions.py`, `tests/test_sentinel_rollback.py`.
+- **Test Suites**: `tests/test_sentinel_watchdog.py`, `tests/test_sentinel_response_actions.py`, `tests/test_sentinel_rollback.py`.
 
 ---
 
 ### 5. `frontend/` — React 19 + Vite + Tailwind + Tauri IPC Desktop HUD
-- **Purpose**: User interface, Monaco code editor, Mission planner, Sentinel watchdog monitor, Study HUD, and Cornell lecture player.
+- **Purpose**: User interface, Monaco code editor, Mission planner, Sentinel watchdog monitor, Study HUD, Cornell lecture player, Agent Swarms, Proactive Agents & Quick Hub, MCP Connectors, Generative UI widgets, Personal Memory, Computer Agent, and Workflow Studio.
 - **Key Components**:
   - `src/transport/{JarvisTransport,TauriTransportAdapter}.ts`: Transport abstraction and pure Tauri IPC adapter (`jarvis:event` + native dialogs/drag-drop/media tickets).
   - `src/context/AppSessionContext.tsx`: React session context decoupling UI panels from transport implementation.
@@ -100,6 +102,12 @@ JARVIS OS (ai-company-orchestrator)
   - `src/features/planner/MissionPlanner.tsx`: Interactive Kanban mission viewer and step runner.
   - `src/features/sentinel/SentinelDashboard.tsx`: Security Sentinel incident triage and approval UI.
   - `src/features/lectures/LecturesPanel.tsx`: Cornell study guide player and interactive quiz evaluator.
+  - `src/features/swarm/AgentSwarmView.tsx`: Parallel Agent Swarms waves monitor and hybrid Gemini/Ollama runner.
+  - `src/features/proactive/{ProactiveAgentsView,GlobalQuickHubModal}.tsx`: Proactive background agents dashboard, briefings inbox, and `Alt+Space` Global Quick Hub.
+  - `src/features/mcp/ConnectorsMcpView.tsx`: MCP connector catalog, tool discovery, and 1-click OAuth 2.0 PKCE setup.
+  - `src/features/genui/GenerativeWidgetRenderer.tsx`: Native React renderer for interactive in-chat Generative UI widgets.
+  - `src/features/memory/PersonalMemoryDrawer.tsx`: Local SQLite Personal Memory browser, pinning, and cloud-context privacy toggle.
+  - `src/features/computer/ComputerAgentView.tsx` & `src/features/workflows/WorkflowStudioView.tsx`: Assisted desktop control HUD and visual DAG Workflow Studio.
 
 ---
 
